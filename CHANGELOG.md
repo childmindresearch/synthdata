@@ -4,6 +4,22 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.35.0 (2026-11-30)
+
+Fixes that let a wide real-data evaluation finish with its privacy results. DOMIAS, `dcr_closer_to_train_share` (and the HPO memorization screen) and synthcity's `data_leakage_*` can give different values than v0.34.0, so use a new experiment id to compare privacy results. Generated data is unchanged: rerunning `synthdata-run --stages evaluate` reuses saved synthetic data and SynthEval checkpoints. The golden references may need a re-record if their privacy values move.
+
+### Fixed
+
+- **SynthEval no longer aborts on an infinite metric value.** SynthEval's own legacy rank refused infinity and stopped the evaluation after every model had finished. The value is now logged with its model and metric and left out of that legacy rank only.
+- **DOMIAS works when the test rows vary in directions the synthetic rows do not** (a column constant in train, categories only the test split has, a collapsed generator). Its density fit failed with "not positive definite" for many models, the train copy included. It now uses only directions with variance in both fitted sets.
+- **One failing privacy evaluator no longer drops the others.** Distances, DOMIAS and Anonymeter each fail on their own, logged with the model; before, a DOMIAS failure also lost Anonymeter and the distance metrics, and the privacy primary metrics dropped out of the ranking.
+- **Test-only categories no longer bias the distance metrics.** The encoder now knows the categories of both train and test; before, a test-only category was coded as all zeros, which made test rows look closer to the synthetic data and pulled `dcr_closer_to_train_share` below 0.5.
+- **synthcity `data_leakage_*` handles a constant synthetic secret** (a collapsed generator): the attacker predicts that one value instead of the metric failing (synthcity fork).
+
+### Changed
+
+- **The report names primary scores below 0** under the primary metrics table: worse than `baseline_marginals` for utility and fairness, worse than a copy of the training rows for privacy. They are results, not errors, and are not clipped.
+
 ## 0.34.0 (2026-11-19)
 
 Extends TabularARGN's compatibility to CUDA 12.8 drivers. Its environment now uses mostlyai-engine 2.6.2 with PyTorch 2.11, so TabularARGN results can differ slightly from v0.33.0: use a new experiment id when comparing TabularARGN runs. Other generators and all metrics are unchanged, and the golden references still match (Linux CUDA, along with the TabularARGN and CDTD tests), so no re-record is needed.

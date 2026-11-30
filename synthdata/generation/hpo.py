@@ -522,7 +522,7 @@ def build_screen_fn(
             or (c == target_column and target_is_categorical)
             or not pd.api.types.is_numeric_dtype(reference_df[c])
         ]
-        encode = _encoder(reference_df, nominal)
+        encode = _encoder(reference_df, nominal, calibration_df)
         sample = reference_df.sample(
             n=min(len(calibration_df), len(reference_df)), random_state=seed
         )

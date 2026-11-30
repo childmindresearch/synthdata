@@ -728,6 +728,24 @@ class TestAlignMetricRows:
         with pytest.raises(RuntimeError, match="no metric result for any model"):
             _align_metric_rows({"m1": empty, "m2": empty})
 
+    def test_infinite_normalised_value_is_left_out_of_the_legacy_rank_only(self, caplog):
+        from synthdata.evaluation.syntheval_eval import _finite_rank_inputs
+
+        good, bad = self._rows(["a", "b"]), self._rows(["a", "b"])
+        good["n_val"] = [0.2, 0.8]
+        bad["val"], bad["n_val"] = [np.inf, 0.3], [np.inf, 0.4]
+        results = {"good": good, "bad": bad}
+        with pytest.raises(ValueError, match="infinity"):
+            aggregate_benchmark_results(results, "linear")
+        with caplog.at_level("WARNING"):
+            values, ranks = aggregate_benchmark_results(_finite_rank_inputs(results), "linear")
+        assert "bad: metric 'a'" in caplog.text
+        assert bad["n_val"].tolist()[0] == np.inf  # the input is not modified
+        assert values.loc["bad", ("a", "value")] == np.inf  # values pass through
+        assert np.isnan(ranks.loc["bad", "a"])
+        assert ranks.loc["good", "b"] == pytest.approx(1.0)
+        assert np.isfinite(ranks["rank"]).all()
+
 
 class TestAverageOvrMissingClasses:
     def test_a_model_missing_one_class_gets_no_macro_value(self):
