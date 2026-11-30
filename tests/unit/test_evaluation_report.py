@@ -393,3 +393,23 @@ def test_replicate_rows_fold_into_a_mean_and_interval():
     assert folded.loc["ctgan", "score"].startswith("0.600 [")
     assert folded.loc["ctgan", "link"] == "a"
     assert folded.loc["tvae", "score"] == "0.9" or folded.loc["tvae", "score"].startswith("0.9")
+
+
+def test_negative_primary_scores_are_named_against_their_floor():
+    from synthdata.evaluation.report import _below_floor_note
+
+    means = pd.DataFrame(
+        {
+            ("fairness", "dpd_error"): [-0.29, 0.4],
+            ("privacy", "distance_mia_auc"): [0.8, -0.1],
+            ("utility", "tstr"): [0.5, 1.006],
+        },
+        index=pd.Index(["adsgan", "cdtd"], name="model"),
+    )
+    note = _below_floor_note(means)
+    assert "`adsgan` fairness `dpd_error` -0.290 (worse than `baseline_marginals`)" in note
+    assert (
+        "`cdtd` privacy `distance_mia_auc` -0.100 (worse than a copy of the training rows)" in note
+    )
+    assert "`tstr`" not in note
+    assert _below_floor_note(means.clip(lower=0)) == ""

@@ -110,12 +110,23 @@ def _patient_ids(dataset: Dataset, unit: str, index: pd.Index) -> pd.Series:
 # ---------------------------------------------------------------------------
 
 
-def _encoder(reference: pd.DataFrame, nominal: list):
-    """Min-max scale numeric columns and one-hot nominal ones, fitted on ``reference``."""
+def _encoder(reference: pd.DataFrame, nominal: list, holdout: pd.DataFrame | None = None):
+    """Min-max scale numeric columns and one-hot nominal ones, fitted on ``reference``.
+
+    The one-hot levels also include those of ``holdout``. A level missing
+    from the encoder is coded as all zeros, which puts its row 1 away from
+    every other level instead of sqrt(2): holdout rows with a level the
+    training data lacks then look closer to every synthetic row than they
+    are, which pulled ``dcr_closer_to_train_share`` below 0.5 for data with
+    rare levels (docs/verification.md).
+    """
     numeric = [c for c in reference.columns if c not in nominal]
     lo = reference[numeric].astype(float).min()
     span = (reference[numeric].astype(float).max() - lo).replace(0, 1.0)
-    levels = {c: pd.Index(reference[c].dropna().unique()) for c in nominal}
+    level_source = reference[nominal]
+    if holdout is not None:
+        level_source = pd.concat([level_source, holdout[nominal]], ignore_index=True)
+    levels = {c: pd.Index(level_source[c].dropna().unique()) for c in nominal}
 
     def encode(frame: pd.DataFrame) -> np.ndarray:
         parts = [((frame[numeric].astype(float) - lo) / span).fillna(0.0).to_numpy()]
@@ -170,7 +181,7 @@ def holdout_distance_scores(
     percentile for the test rows; 1 = as far as unseen real rows.
     """
     columns = list(train.columns)
-    encode = _encoder(train, [c for c in nominal if c in columns])
+    encode = _encoder(train, [c for c in nominal if c in columns], holdout)
     x_train = encode(train)
     x_holdout = encode(holdout)
     x_syn = encode(synthetic[columns])
@@ -296,7 +307,7 @@ def subgroup_privacy_scores(
     patient counts, AUC and Hanley-McNeil standard error.
     """
     columns = list(train.columns)
-    encode = _encoder(train, [c for c in nominal if c in columns])
+    encode = _encoder(train, [c for c in nominal if c in columns], holdout)
     x_syn = encode(synthetic[columns])
     member_d = _nearest(x_syn, encode(train), 1)[:, 0]
     nonmember_d = _nearest(x_syn, encode(holdout), 1)[:, 0]
@@ -337,6 +348,51 @@ def subgroup_privacy_scores(
 # ---------------------------------------------------------------------------
 
 
+#: Smallest variance kept, relative to the largest, when choosing DOMIAS
+#: directions. Keeps each KDE covariance's condition number below about 1e8,
+#: far from where a float64 Cholesky factorisation breaks down (~1e16).
+_DOMIAS_RELATIVE_VARIANCE_TOL = 1e-8
+
+
+def _shared_variance_basis(
+    x_ref: np.ndarray, x_syn: np.ndarray, n_components: int | None
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Orthonormal directions along which both row sets vary, for DOMIAS's KDEs.
+
+    First the principal components of the reference rows whose variance is
+    above ``_DOMIAS_RELATIVE_VARIANCE_TOL`` times the largest (at most
+    ``n_components``); then, inside that space, the principal components of
+    the synthetic rows that pass the same test. The reference covariance is
+    positive definite on the first space, so it stays so on any subspace of
+    it, and the second step makes the synthetic covariance positive definite
+    too. Returns ``(center, directions)`` with ``directions`` of shape
+    ``(n_features, k)``, or None when no direction is left.
+    """
+
+    def components(x: np.ndarray, floor: float) -> tuple[np.ndarray, np.ndarray]:
+        centered = x - x.mean(axis=0)
+        _, singular, vt = np.linalg.svd(centered, full_matrices=False)
+        variance = singular**2 / max(len(x) - 1, 1)
+        if variance.size == 0:
+            return vt[:0], variance
+        keep = variance > _DOMIAS_RELATIVE_VARIANCE_TOL * max(variance[0], floor)
+        return vt[keep], variance[keep]
+
+    center = x_ref.mean(axis=0)
+    ref_dirs, ref_variance = components(x_ref, 0.0)
+    if n_components is not None:
+        ref_dirs = ref_dirs[:n_components]
+    if len(ref_dirs) == 0:
+        return None
+    # Synthetic variance is judged against its own largest, so a generator
+    # with a smaller spread keeps its directions, but never against less
+    # than rounding noise of the reference scale (a constant synthetic set).
+    syn_dirs, _ = components((x_syn - center) @ ref_dirs.T, 1e-8 * ref_variance[0])
+    if len(syn_dirs) == 0:
+        return None
+    return center, ref_dirs.T @ syn_dirs.T
+
+
 def domias_scores(
     train: pd.DataFrame,
     holdout: pd.DataFrame,
@@ -353,22 +409,22 @@ def domias_scores(
     non-members; as many training rows are drawn as members. Every row is
     encoded as for the distance metrics (min-max numeric, one-hot nominal,
     fitted on train) and projected onto the principal components of the
-    reference half: all of them that carry variance, or the first
-    ``n_components``. Gaussian KDEs (``scipy.stats.gaussian_kde``, Scott's
-    bandwidth, as in synthcity's ``DomiasMIAKDE``) are fitted to the
+    reference half that also carry variance in the synthetic rows (see
+    :func:`_shared_variance_basis`), at most ``n_components`` of them.
+    Gaussian KDEs (``scipy.stats.gaussian_kde``, Scott's bandwidth, as in synthcity's ``DomiasMIAKDE``) are fitted to the
     synthetic rows (p_G) and the reference rows (p_R), and each member and
     non-member is scored by log p_G - log p_R. ``domias_mia_auc`` is the AUC
     of that score (0.5 = no signal, 1 = every member found), reported as is:
     the direction is fixed by the attack, so a value below 0.5 is noise.
 
     Two deviations from synthcity's ``DomiasMIAKDE``, both needed on wide
-    data (docs/verification.md): the projection drops directions without
-    variance, which made its covariance singular, and the ratio is taken in
-    log space, because in hundreds of dimensions both densities underflow to
+    data (docs/verification.md): the projection keeps only directions with
+    variance in both fitted sets, without which a KDE covariance is singular
+    (e.g. categories seen only in the holdout, constant synthetic columns),
+    and the ratio is taken in log space, because in hundreds of dimensions both densities underflow to
     0 and every record then ties at the same score (AUC 0.5 for a copy).
     """
     from scipy.stats import gaussian_kde
-    from sklearn.decomposition import PCA
 
     columns = list(train.columns)
     rng = np.random.default_rng(seed)
@@ -378,24 +434,20 @@ def domias_scores(
     nonmembers = holdout.iloc[order[n_ref : 2 * n_ref]]
     members = train.iloc[rng.choice(len(train), size=n_ref, replace=False)]
 
-    encode = _encoder(train, [c for c in nominal if c in columns])
+    encode = _encoder(train, [c for c in nominal if c in columns], holdout)
     x_ref = encode(reference)
-    pca = PCA(random_state=seed).fit(x_ref)
-    # Directions without variance in the reference rows (constant or
-    # duplicated columns, or more columns than rows) make a KDE singular.
-    variance = pca.explained_variance_
-    k = int(np.sum(variance > 1e-9 * variance[0])) if variance[0] > 0 else 0
-    if n_components is not None:
-        k = min(k, n_components)
-    if k < 1:
+    x_syn = encode(synthetic[columns])
+    basis = _shared_variance_basis(x_ref, x_syn, n_components)
+    if basis is None:
         return {"domias_mia_auc": np.nan}
+    center, directions = basis
 
-    def project(frame: pd.DataFrame) -> np.ndarray:
-        return pca.transform(encode(frame[columns]))[:, :k].T
+    def project(x: np.ndarray) -> np.ndarray:
+        return ((x - center) @ directions).T
 
-    p_g = gaussian_kde(project(synthetic))
-    p_r = gaussian_kde(project(reference))
-    targets = np.hstack([project(members), project(nonmembers)])
+    p_g = gaussian_kde(project(x_syn))
+    p_r = gaussian_kde(project(x_ref))
+    targets = np.hstack([project(encode(rows[columns])) for rows in (members, nonmembers)])
     score = p_g.logpdf(targets) - p_r.logpdf(targets)
     labels = np.r_[np.ones(len(members)), np.zeros(len(nonmembers))]
     return {"domias_mia_auc": float(roc_auc_score(labels, score))}
@@ -707,25 +759,49 @@ def _score_one(
     domias_n_components,
 ) -> tuple[dict, list, list, tuple | None]:
     """Privacy scores, Anonymeter attack rows, per-group membership rows and
-    the distance attack's per-unit distances for one synthetic dataset."""
+    the distance attack's per-unit distances for one synthetic dataset.
+
+    Each evaluator runs on its own: one that raises is logged with the model
+    and evaluator and its metrics stay empty (NaN in the combined table),
+    while the others still report. Before this, one failing DOMIAS fit
+    dropped Anonymeter and the distance metrics for that model too.
+    """
     row, attack_rows, subgroup_rows, distance_rows = {}, [], [], None
-    if run_distances:
-        scores, distance_rows = holdout_distance_scores(
+
+    def isolated(evaluator: str, fn) -> None:
+        try:
+            fn()
+        except Exception as err:  # noqa: BLE001 - one evaluator must not drop the others
+            logger.warning(
+                "[custom] privacy evaluator %s failed for %s (%s: %s); its metrics are left empty",
+                evaluator,
+                name,
+                type(err).__name__,
+                err,
+            )
+
+    def distances() -> None:
+        nonlocal distance_rows, subgroup_rows
+        scores, rows_ = holdout_distance_scores(
             train, holdout, syn_df, categorical, train_patients, holdout_patients, seed, True
         )
         row.update(scores)
+        distance_rows = rows_
         if group_masks:
             subgroup_scores, rows = subgroup_privacy_scores(
                 train, holdout, syn_df, categorical, train_patients, holdout_patients, group_masks
             )
             row.update(subgroup_scores)
             subgroup_rows = [{"model": name, **r} for r in rows]
-    if domias_rows is not None:
+
+    def domias() -> None:
         members, nonmembers = domias_rows
         row.update(
             domias_scores(members, nonmembers, syn_df, categorical, domias_n_components, seed)
         )
-    if run_anonymeter:
+
+    def anonymeter() -> None:
+        nonlocal attack_rows
         risks = anonymeter_risks(
             ori,
             syn_df,
@@ -738,4 +814,11 @@ def _score_one(
         )
         row.update(summarize_anonymeter(risks))
         attack_rows = [{"model": name, **dataclasses.asdict(r)} for r in risks]
+
+    if run_distances:
+        isolated("distances", distances)
+    if domias_rows is not None:
+        isolated("DOMIAS", domias)
+    if run_anonymeter:
+        isolated("Anonymeter", anonymeter)
     return row, attack_rows, subgroup_rows, distance_rows

@@ -40,8 +40,9 @@ _RANK_COLUMNS = {"rank", "u_rank", "p_rank", "f_rank"}
 #: v7: q_mse preset compares categorical columns too; v8: Cramér's V square
 #: root and auroc scored by agreement, 1 - |diff|; v9: class-balanced
 #: classifier fits in cls_acc, auroc_diff and the fairness metrics; v11:
-#: pMSE indicator coding, corr_diff eta and constant columns, MIA precision).
-_CHECKPOINT_SCHEMA_VERSION = 11
+#: pMSE indicator coding, corr_diff eta and constant columns, MIA precision;
+#: v12: correlation ratio 0 for a constant numeric column, was inf).
+_CHECKPOINT_SCHEMA_VERSION = 12
 
 #: SynthEval tags every result row it returns with a ``dim`` of "u", "p" or "f"
 #: (see each metric's ``normalize_output``). That tag, not the preset key the
@@ -895,9 +896,38 @@ def _run_resumable_syntheval(
 
     ordered_results = _align_metric_rows({name: results[name] for name in synthetic_datasets})
     benchmark_results, benchmark_ranks = aggregate_benchmark_results(
-        ordered_results, ranking_strategy
+        _finite_rank_inputs(ordered_results), ranking_strategy
     )
     return _attach_metric_types(benchmark_results, ordered_results), benchmark_ranks
+
+
+def _finite_rank_inputs(model_results: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """Replace non-finite ``n_val`` entries with NaN before SynthEval's legacy ranking.
+
+    ``aggregate_benchmark_results`` min-max scales each metric's ``n_val``
+    across models for its own rank columns, and the scaler refuses infinite
+    input, which aborted a whole evaluation after every model had finished.
+    Each infinite entry is logged with its model and metric and left out of
+    that legacy rank only (the scaler skips NaN); ``val`` and ``err``, which
+    the combined table and the primary metrics read, are not touched.
+    """
+    out = {}
+    for name, frame in model_results.items():
+        n_val = pd.to_numeric(frame["n_val"], errors="coerce")
+        bad = np.isinf(n_val.to_numpy(dtype=float))
+        if bad.any():
+            for metric, val in zip(frame.loc[bad, "metric"], frame.loc[bad, "val"], strict=True):
+                logger.warning(
+                    "[syntheval] %s: metric %r has a non-finite normalised value (val=%r); "
+                    "left out of SynthEval's legacy rank",
+                    name,
+                    metric,
+                    val,
+                )
+            frame = frame.copy()
+            frame["n_val"] = n_val.mask(bad)
+        out[name] = frame
+    return out
 
 
 def _align_metric_rows(model_results: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:

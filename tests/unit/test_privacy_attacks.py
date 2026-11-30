@@ -130,6 +130,46 @@ class TestDomias:
         assert copy > 0.9
         assert fresh["domias_mia_auc"] == pytest.approx(0.5, abs=0.08)
 
+    def test_directions_without_synthetic_variance_are_dropped(self):
+        # Wide, near-square data where the reference (holdout) half varies in
+        # directions the synthetic rows do not: a column constant in train but
+        # not in the holdout, and categories only the holdout has. The
+        # synthetic KDE was singular ("not positive definite") on such data.
+        def wide(n, seed, holdout_side):
+            frame = _latent_frame(n, seed, 150, 150)
+            rng = np.random.default_rng(seed + 50)
+            frame["lab"] = rng.normal(size=n) if holdout_side else 1.0
+            levels = [f"h{i}" for i in range(40)] if holdout_side else ["a", "b"]
+            frame["code"] = rng.choice(levels, size=n)
+            return frame
+
+        train, holdout = wide(900, 0, False), wide(700, 1, True)
+        holdout.index = holdout.index + 10_000
+        nominal = [c for c in train.columns if c.startswith("c")]  # includes "code"
+        copy = domias_scores(train, holdout, train, nominal, None, seed=0)["domias_mia_auc"]
+        fresh = domias_scores(train, holdout, wide(900, 2, False), nominal, None, seed=0)
+        # Up to 349 directions from 350 reference rows: the copy is still found.
+        assert copy > 0.75
+        assert fresh["domias_mia_auc"] == pytest.approx(0.5, abs=0.08)
+
+    def test_shared_basis_keeps_both_covariances_positive_definite(self):
+        from synthdata.evaluation.privacy_attacks import _shared_variance_basis
+
+        rng = np.random.default_rng(0)
+        x_ref = rng.normal(size=(50, 6))
+        x_syn = rng.normal(size=(80, 6))
+        x_syn[:, 4:] = 0.0  # no synthetic variance along the last two axes
+        basis = _shared_variance_basis(x_ref, x_syn, None)
+        assert basis is not None
+        center, directions = basis
+        assert directions.shape == (6, 4)
+        assert np.allclose(directions.T @ directions, np.eye(4))
+        for x in (x_ref, x_syn):
+            np.linalg.cholesky(np.cov(((x - center) @ directions).T))
+        assert _shared_variance_basis(x_ref, np.zeros((10, 6)), None) is None
+        two = _shared_variance_basis(x_ref, x_syn, 2)
+        assert two is not None and two[1].shape == (6, 2)
+
     def test_matches_synthcitys_domias_kde(self, narrow, tmp_path):
         """Same AUC as the reference implementation where its densities do not
         underflow. A KDE is affine-invariant, so on numeric columns the
@@ -162,6 +202,62 @@ class TestDomias:
         assert ours > 0.7
         # Agrees up to rounding: its ratio adds 1e-10 to p_R, ours is in log space.
         assert ours == pytest.approx(reference, abs=1e-3)
+
+
+class TestEncoderLevels:
+    def test_holdout_only_levels_get_their_own_column(self):
+        from synthdata.evaluation.privacy_attacks import _encoder
+
+        train = pd.DataFrame({"x": [0.0, 1.0], "code": ["a", "b"]})
+        holdout = pd.DataFrame({"x": [0.5], "code": ["z"]})
+        encode = _encoder(train, ["code"], holdout)
+        # "z" is as far from "a" as "b" is (sqrt 2), not 1 as an all-zero code.
+        z, a, b = encode(holdout)[0], encode(train)[0], encode(train)[1]
+        assert np.linalg.norm(z[1:] - a[1:]) == pytest.approx(np.linalg.norm(b[1:] - a[1:]))
+
+    def test_closer_to_train_share_is_unbiased_with_rare_levels(self):
+        # Independent draws from train's marginals; many levels appear only in
+        # the holdout. All-zero codes for those pulled the share to ~0.42.
+        p = 1 / np.arange(1, 301) ** 1.3
+        p /= p.sum()
+
+        def frame(n, seed):
+            rng = np.random.default_rng(seed)
+            return pd.DataFrame({f"c{j}": rng.choice(300, n, p=p).astype(str) for j in range(30)})
+
+        shares = []
+        for seed in range(4):
+            train, holdout = frame(4000, seed), frame(600, seed + 10)
+            holdout.index += 10**6
+            rng = np.random.default_rng(seed)
+            syn = pd.DataFrame(
+                {c: train[c].to_numpy()[rng.integers(0, len(train), 2000)] for c in train}
+            )
+            shares.append(
+                holdout_distance_scores(
+                    train, holdout, syn, list(train.columns), _ids(train), _ids(holdout), seed
+                )["dcr_closer_to_train_share"]
+            )
+        assert np.mean(shares) == pytest.approx(0.5, abs=0.04)
+
+
+class TestIsolatedEvaluators:
+    def test_a_failing_evaluator_keeps_the_others(self, splits, monkeypatch, caplog):
+        import synthdata.evaluation.privacy_attacks as attacks
+
+        def broken(*args, **kwargs):
+            raise np.linalg.LinAlgError("not positive definite")
+
+        monkeypatch.setattr(attacks, "domias_scores", broken)
+        train, holdout = splits[0], splits[1]
+        with caplog.at_level("WARNING"):
+            row, attack_rows, subgroup_rows, distance_rows = attacks._score_one(
+                "m", train, train, holdout, [], _ids(train), _ids(holdout), None, None,
+                [], [], None, False, True, {}, 0, (train, holdout), None,
+            )  # fmt: skip
+        assert "distance_mia_auc" in row and "domias_mia_auc" not in row
+        assert distance_rows is not None
+        assert "DOMIAS failed for m" in caplog.text
 
 
 class TestSubgroupPrivacy:

@@ -11,6 +11,7 @@ from the evaluation directory, so both writes give the same page.
 
 import os
 from pathlib import Path
+from typing import cast
 
 import pandas as pd
 
@@ -474,6 +475,30 @@ def _untuned_fallbacks(cfg) -> dict[str, str]:
     return untuned_fallbacks(path)
 
 
+def _below_floor_note(means: pd.DataFrame) -> str:
+    """Name the anchored primary scores below 0, so they read as results, not bugs.
+
+    ``means`` has one row per model and ``(type, metric)`` columns. Below 0
+    a model did worse than the baseline anchored at 0: the marginals for
+    utility and fairness, the train copy for privacy. Values are not clipped.
+    """
+    parts = []
+    for key, column in means.items():
+        type_, metric = cast(tuple[str, str], key)
+        floor = "a copy of the training rows" if type_ == "privacy" else "`baseline_marginals`"
+        for model, value in column.items():
+            if pd.notna(value) and value < 0:
+                parts.append(f"`{model}` {type_} `{metric}` {value:.3f} (worse than {floor})")
+    if not parts:
+        return ""
+    return (
+        "Below 0, i.e. worse than the baseline anchored at 0 (a result, not an error; with "
+        "small reference sets check the bootstrap interval before reading it as real): "
+        + "; ".join(parts)
+        + "."
+    )
+
+
 def _primary_lines(combined, ranking_summary, weights: str, paths, links) -> list[str]:
     """How the anchored scores are built, the primary metrics, and the composite for comparison."""
     lines = [
@@ -504,12 +529,15 @@ def _primary_lines(combined, ranking_summary, weights: str, paths, links) -> lis
         )
         if ranking_summary is not None:
             means = means.reindex([m for m in ranking_summary.index if m in means.index])
+        below = _below_floor_note(means)
         means.columns = [f"{t}: {m}" for t, m in means.columns]
         lines += [
             "Primary metrics, anchored (mean over seeds):",
             "",
             _dataframe_to_markdown(means.round(3).reset_index(names="model")),
         ]
+        if below:
+            lines += ["", below]
         if "dropped" in table:
             dropped = table.dropna(subset=["dropped"]).drop_duplicates("metric")
             if not dropped.empty:
