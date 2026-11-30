@@ -18,7 +18,7 @@ A plain-language guide to every number in `report.md` and `combined_evaluation.c
 | `tstr_macro_auprc` (primary), `tstr_macro_f1`, `tstr_balanced_accuracy` | **Train on synthetic, test on real.** A fixed XGBoost classifier learns the target from the synthetic rows and predicts the real holdout. Macro and balanced scores weigh every class equally. Macro AUPRC asks how well each class's patients are ranked above the rest, at every threshold; macro-F1 and balanced accuracy score one decision (the most likely class), so they move when the threshold moves and are reported, not ranked. | Higher is better. The `baseline_train_copy` row is the ceiling (train on real, test on real). Chance level is the class share for AUPRC and about 1 / number of classes for macro-F1 and balanced accuracy. |
 | `tstr_kappa` | Agreement between predictions and truth beyond chance (Cohen's kappa). | 0 = chance, 1 = perfect. Ranked in the legacy composite. |
 | `f1_<class>` | F1 of one class. | Shows which class the synthetic data gets wrong. |
-| `tsts_*` | **Train on synthetic, test on synthetic**: the same classifier fitted and scored inside the synthetic data (80/20 split). | Not ranked. TSTS far above TSTR means the synthetic data holds a pattern that real rows don't share; TSTS near chance means the generator lost the target. |
+| `tsts_*` | **Train on synthetic, test on synthetic**: the same classifier fitted and scored inside the synthetic data (80/20 split; the train copy is split by patient). | Not ranked. TSTS far above TSTR means the synthetic data holds a pattern that real rows don't share; TSTS near chance means the generator lost the target. |
 
 ### Distributions (SynthEval)
 

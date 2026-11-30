@@ -4,6 +4,14 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.35.1 (2026-11-30)
+
+The train copy's TSTS is no longer inflated by patients on both sides of its split. Only `baseline_train_copy`'s `tsts_*` values change, and TSTS is not ranked, so no new experiment id is needed; an evaluate-only rerun recomputes it. The golden references hold the train copy's TSTS, so they may need a re-record.
+
+### Fixed
+
+- **TSTS of `baseline_train_copy` is split by patient** when `data.patient_id_column` is set. Its rows are real encounters, and a row-level 80/20 split put a patient's other encounters on both sides, so the classifier partly recognised patients it had seen. Synthetic rows have no patients and are still split by row.
+
 ## 0.35.0 (2026-11-30)
 
 Fixes that let a wide real-data evaluation finish with its privacy results. DOMIAS, `dcr_closer_to_train_share` (and the HPO memorization screen) and synthcity's `data_leakage_*` can give different values than v0.34.0, so use a new experiment id to compare privacy results. Generated data is unchanged: rerunning `synthdata-run --stages evaluate` reuses saved synthetic data; SynthEval results are recomputed once (new checkpoint version). The golden references may need a re-record if their privacy values move.

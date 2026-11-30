@@ -12,12 +12,15 @@ F1) that the libraries' own classifier metrics do not.
 """
 
 import functools
+import warnings
 
+import numpy as np
 import pandas as pd
 
 from synthdata.compute import run_per_model
 from synthdata.config import ComputeConfig
 from synthdata.data import Dataset
+from synthdata.evaluation.baselines import baseline_name
 from synthdata.evaluation.catalog import (
     FAIRNESS_GAPS_NAME,
     LOG_DISPARITY_METRICS,
@@ -33,7 +36,7 @@ from synthdata.evaluation.privacy_attacks import (
     run_privacy_attack_evaluation,
 )
 from synthdata.evaluation.tstr import TSTRScores, target_classes, tstr_scores
-from synthdata.utils import get_logger
+from synthdata.utils import get_logger, split_replicate_name
 
 logger = get_logger(__name__)
 
@@ -146,6 +149,50 @@ LOG_DISPARITY_MINIMIZE = dict(LOG_DISPARITY_METRICS)
 TSTS_SCORE_FRACTION = 0.2
 
 
+def _grouped_split(
+    frame: pd.DataFrame, target: str, groups: pd.Series, seed: int
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """A TSTS split with no group on both sides: one fold of five from
+    scikit-learn's ``StratifiedGroupKFold`` (about 20%, stratified by the
+    target as far as the groups allow), or ``GroupShuffleSplit`` when there
+    are too few groups for five folds."""
+    from sklearn.model_selection import GroupShuffleSplit, StratifiedGroupKFold
+
+    ids = np.asarray(groups)
+    n_splits = round(1 / TSTS_SCORE_FRACTION)
+    if len(np.unique(ids)) >= n_splits:
+        splitter = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
+        with warnings.catch_warnings():
+            # Warns when a class has fewer groups than folds; the split holds.
+            warnings.simplefilter("ignore", UserWarning)
+            fit_idx, score_idx = next(splitter.split(frame, frame[target], ids))
+    else:
+        splitter = GroupShuffleSplit(n_splits=1, test_size=TSTS_SCORE_FRACTION, random_state=seed)
+        fit_idx, score_idx = next(splitter.split(frame, groups=ids))
+    return frame.iloc[fit_idx], frame.iloc[score_idx]
+
+
+def copy_patient_groups(
+    copy_df: pd.DataFrame, train_df: pd.DataFrame, patient_ids: pd.Series
+) -> pd.Series | None:
+    """Patient id of each row of a train copy, found by matching it to the train rows.
+
+    The copy is drawn from the train rows with a fresh index, so its patients
+    are recovered by row content. Rows that are identical across patients
+    take the first match, which keeps them together. None when a row has no
+    match (the frame is not a copy of these train rows).
+    """
+    columns = list(train_df.columns)
+    train_hash = pd.util.hash_pandas_object(train_df[columns], index=False)
+    lookup = pd.Series(patient_ids.loc[train_df.index].to_numpy(), index=train_hash.to_numpy())
+    lookup = lookup[~lookup.index.duplicated()]
+    copy_hash = pd.util.hash_pandas_object(copy_df[columns], index=False).to_numpy()
+    found = pd.Series(copy_hash).isin(lookup.index).to_numpy()
+    if not found.all():
+        return None
+    return pd.Series(lookup.loc[copy_hash].to_numpy(), index=copy_df.index)
+
+
 def tstr_and_tsts_scores(
     synthetic_df: pd.DataFrame,
     test_df: pd.DataFrame,
@@ -153,6 +200,7 @@ def tstr_and_tsts_scores(
     nominal_columns: list,
     classes: list,
     seeds: list,
+    groups: pd.Series | None = None,
     ordinal: bool = False,
     xgb_params: dict | None = None,
 ) -> tuple[TSTRScores, TSTRScores | None]:
@@ -164,6 +212,11 @@ def tstr_and_tsts_scores(
     than two rows). It says how learnable the target is inside the synthetic
     data; next to TSTR it shows whether that signal carries over to real rows.
     None when the synthetic data has too few rows to split.
+
+    ``groups`` (one patient id per row, aligned with ``synthetic_df``) keeps
+    each patient on one side of the split. Only real rows have patients (the
+    train copy): split by row, a patient's other encounters sit on both
+    sides and the classifier partly recognises people it has seen.
     """
     from sklearn.model_selection import train_test_split
 
@@ -182,9 +235,12 @@ def tstr_and_tsts_scores(
     if len(synthetic_df) < 10:
         return tstr, None
     stratify = synthetic_df[target] if len(counts) > 1 and counts.min() >= 2 else None
-    fit_df, score_df = train_test_split(
-        synthetic_df, test_size=TSTS_SCORE_FRACTION, random_state=seeds[0], stratify=stratify
-    )
+    if groups is not None:
+        fit_df, score_df = _grouped_split(synthetic_df, target, groups, seeds[0])
+    else:
+        fit_df, score_df = train_test_split(
+            synthetic_df, test_size=TSTS_SCORE_FRACTION, random_state=seeds[0], stratify=stratify
+        )
     tsts = tstr_scores(
         fit_df,
         score_df,
@@ -240,6 +296,18 @@ def run_tstr_evaluation(
 
     # Models are scored in parallel processes per compute_cfg; a failed one
     # is logged there and left out.
+    # The train copy's rows belong to patients: keep each on one side of its
+    # TSTS split. Synthetic rows have no patients and are split by row.
+    groups = {}
+    if dataset.patient_ids is not None:
+        for name, syn_df in synthetic_datasets.items():
+            if split_replicate_name(name)[0] == baseline_name("train_copy"):
+                found = copy_patient_groups(syn_df, train_df, dataset.patient_ids)
+                if found is None:
+                    logger.warning(
+                        "[custom] %s: rows not found in train; its TSTS is split by row", name
+                    )
+                groups[name] = found
     run = run_per_model(
         functools.partial(tstr_and_tsts_scores, ordinal=ordinal, xgb_params=xgb_params),
         {
@@ -250,6 +318,7 @@ def run_tstr_evaluation(
                 dataset.nominal_columns,
                 classes,
                 seeds,
+                groups.get(name),
             )
             for name, syn_df in synthetic_datasets.items()
         },
