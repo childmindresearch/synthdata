@@ -159,13 +159,16 @@ class TestDomias:
         x_ref = rng.normal(size=(50, 6))
         x_syn = rng.normal(size=(80, 6))
         x_syn[:, 4:] = 0.0  # no synthetic variance along the last two axes
-        center, directions = _shared_variance_basis(x_ref, x_syn, None)
+        basis = _shared_variance_basis(x_ref, x_syn, None)
+        assert basis is not None
+        center, directions = basis
         assert directions.shape == (6, 4)
         assert np.allclose(directions.T @ directions, np.eye(4))
         for x in (x_ref, x_syn):
             np.linalg.cholesky(np.cov(((x - center) @ directions).T))
         assert _shared_variance_basis(x_ref, np.zeros((10, 6)), None) is None
-        assert _shared_variance_basis(x_ref, x_syn, 2)[1].shape == (6, 2)
+        two = _shared_variance_basis(x_ref, x_syn, 2)
+        assert two is not None and two[1].shape == (6, 2)
 
     def test_matches_synthcitys_domias_kde(self, narrow, tmp_path):
         """Same AUC as the reference implementation where its densities do not

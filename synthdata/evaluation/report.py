@@ -11,6 +11,7 @@ from the evaluation directory, so both writes give the same page.
 
 import os
 from pathlib import Path
+from typing import cast
 
 import pandas as pd
 
@@ -482,7 +483,8 @@ def _below_floor_note(means: pd.DataFrame) -> str:
     utility and fairness, the train copy for privacy. Values are not clipped.
     """
     parts = []
-    for (type_, metric), column in means.items():
+    for key, column in means.items():
+        type_, metric = cast(tuple[str, str], key)
         floor = "a copy of the training rows" if type_ == "privacy" else "`baseline_marginals`"
         for model, value in column.items():
             if pd.notna(value) and value < 0:
