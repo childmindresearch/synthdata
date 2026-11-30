@@ -6,11 +6,12 @@ Each entry says what a user sees change, which config keys or output files are n
 
 ## 0.35.0 (2026-11-30)
 
-Fixes that let a wide real-data evaluation finish with its privacy results. DOMIAS, `dcr_closer_to_train_share` (and the HPO memorization screen) and synthcity's `data_leakage_*` can give different values than v0.34.0, so use a new experiment id to compare privacy results. Generated data is unchanged: rerunning `synthdata-run --stages evaluate` reuses saved synthetic data and SynthEval checkpoints. The golden references may need a re-record if their privacy values move.
+Fixes that let a wide real-data evaluation finish with its privacy results. DOMIAS, `dcr_closer_to_train_share` (and the HPO memorization screen) and synthcity's `data_leakage_*` can give different values than v0.34.0, so use a new experiment id to compare privacy results. Generated data is unchanged: rerunning `synthdata-run --stages evaluate` reuses saved synthetic data; SynthEval results are recomputed once (new checkpoint version). The golden references may need a re-record if their privacy values move.
 
 ### Fixed
 
-- **SynthEval no longer aborts on an infinite metric value.** SynthEval's own legacy rank refused infinity and stopped the evaluation after every model had finished. The value is now logged with its model and metric and left out of that legacy rank only.
+- **`corr_mat_diff` is finite for synthetic data with a constant numeric column** (a collapsed generator; SynthEval fork). Its correlation ratio divided rounding residue by zero and returned infinity, which stopped the evaluation in SynthEval's legacy rank after every model had finished. A constant column now counts as no association. SynthEval checkpoints move to version 12, so saved SynthEval results are recomputed once on resume.
+- **SynthEval no longer aborts on an infinite metric value** (backstop): any infinite value is logged with its model and metric and left out of SynthEval's legacy rank only.
 - **DOMIAS works when the test rows vary in directions the synthetic rows do not** (a column constant in train, categories only the test split has, a collapsed generator). Its density fit failed with "not positive definite" for many models, the train copy included. It now uses only directions with variance in both fitted sets.
 - **One failing privacy evaluator no longer drops the others.** Distances, DOMIAS and Anonymeter each fail on their own, logged with the model; before, a DOMIAS failure also lost Anonymeter and the distance metrics, and the privacy primary metrics dropped out of the ranking.
 - **Test-only categories no longer bias the distance metrics.** The encoder now knows the categories of both train and test; before, a test-only category was coded as all zeros, which made test rows look closer to the synthetic data and pulled `dcr_closer_to_train_share` below 0.5.
