@@ -752,7 +752,7 @@ def _utility_section(cfg, extras, paths: _Paths, links: _Links) -> str:
             "class the synthetic data gets wrong pulls them down; `f1_<class>` shows which "
             "class. The `baseline_train_copy` rows are the same classifier fitted on real "
             "training rows (train on real, test on real): the ceiling. `tsts_*` columns fit "
-            "and score the classifier inside each synthetic dataset (80/20 split): a TSTS far "
+            "and score the classifier inside each synthetic dataset (80/20 split, by patient for the train copy): a TSTS far "
             "above TSTR means the synthetic data holds a signal that does not carry over to "
             "real rows; TSTS is reported, not ranked.",
             "",

@@ -207,3 +207,49 @@ class TestRunTstrEvaluation:
     def test_log_disparity_selection_by_name_leaves_tstr_out(self, tstr_dataset):
         selection = FrameworkSelectionConfig(metrics=["log_disparity"])
         assert run_tstr_evaluation({}, tstr_dataset, selection, 1, 0) == {}
+
+
+class TestTstsPatientSplit:
+    @staticmethod
+    def _encounters(n_patients: int, per_patient: int, seed: int) -> tuple[pd.DataFrame, pd.Series]:
+        # Each patient has a fingerprint shared by all their encounters and a
+        # random target of their own: the target is learnable only by
+        # recognising the patient, never across patients.
+        rng = np.random.default_rng(seed)
+        ids = np.repeat(np.arange(n_patients), per_patient)
+        fingerprint = rng.normal(size=(n_patients, 4))[ids]
+        frame = pd.DataFrame(fingerprint + 0.01 * rng.normal(size=fingerprint.shape))
+        frame.columns = [f"x{i}" for i in range(4)]
+        frame["target"] = rng.integers(0, 3, n_patients)[ids]
+        return frame, pd.Series(ids, index=frame.index)
+
+    def test_grouped_split_keeps_each_patient_on_one_side(self):
+        from synthdata.evaluation.custom_eval import _grouped_split
+
+        frame, ids = self._encounters(200, 4, 0)
+        fit, score = _grouped_split(frame, "target", ids, seed=0)
+        assert not set(ids.loc[fit.index]) & set(ids.loc[score.index])
+        assert len(score) / len(frame) == pytest.approx(0.2, abs=0.05)
+        # Too few patients for five folds: a group shuffle split instead.
+        fit, score = _grouped_split(frame.head(12), "target", ids.head(12), seed=0)
+        assert not set(ids.loc[fit.index]) & set(ids.loc[score.index])
+
+    def test_patient_split_removes_the_recognition_signal(self):
+        frame, ids = self._encounters(300, 4, 1)
+        test = frame.head(30)  # TSTR is not under test here
+        _, by_row = tstr_and_tsts_scores(frame, test, "target", [], [0, 1, 2], [0])
+        _, by_patient = tstr_and_tsts_scores(frame, test, "target", [], [0, 1, 2], [0], ids)
+        assert by_row.balanced_accuracy > 0.7  # recognises patients seen in fit
+        assert by_patient.balanced_accuracy == pytest.approx(1 / 3, abs=0.1)
+
+    def test_copy_patients_are_recovered_by_row(self):
+        from synthdata.evaluation.custom_eval import copy_patient_groups
+
+        frame, ids = self._encounters(50, 3, 2)
+        frame.index, ids.index = frame.index + 100, ids.index + 100
+        copy = frame.sample(n=90, random_state=0).reset_index(drop=True)
+        found = copy_patient_groups(copy, frame, ids)
+        assert found is not None
+        expected = frame.reset_index().merge(copy.reset_index(), on=list(frame.columns))
+        assert (found.loc[expected["index_y"]].to_numpy() == ids.loc[expected["index_x"]]).all()
+        assert copy_patient_groups(copy + 1.0, frame, ids) is None
