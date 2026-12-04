@@ -16,6 +16,7 @@ from synthdata.data import (
     decode_ordinal_columns,
     encode_ordinal_columns,
     identifier_like_columns,
+    in_reference_order,
     label_encode_non_numeric_columns,
     load_dataset,
     load_variable_schema,
@@ -716,3 +717,20 @@ def test_numeric_looking_text_stays_text(tmp_path):
     back = read_like(path, real)
     pd.testing.assert_frame_equal(back, real)
     np.searchsorted(np.sort(back["y"].unique()), real["y"].to_numpy())
+
+
+def test_in_reference_order_puts_columns_in_the_real_order():
+    reference = pd.DataFrame(columns=["a", "b", "target", "c"])
+    frame = pd.DataFrame({"extra": [9], "c": [3], "a": [1], "target": [0], "b": [2]})
+    aligned = in_reference_order(frame, reference)
+    assert list(aligned.columns) == ["a", "b", "target", "c", "extra"]
+    assert aligned.iloc[0].to_dict() == {"a": 1, "b": 2, "target": 0, "c": 3, "extra": 9}
+    # Missing columns are not invented; the output checks report them.
+    assert list(in_reference_order(frame.drop(columns="b"), reference).columns) == [
+        "a",
+        "target",
+        "c",
+        "extra",
+    ]
+    ordered = frame[["a", "b", "target", "c", "extra"]]
+    assert in_reference_order(ordered, reference) is ordered

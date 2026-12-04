@@ -56,7 +56,9 @@ def known_answer_run(imputed_run, tmp_path_factory) -> tuple[pd.DataFrame, dict]
         dataset,
         {
             "copy": copied,
-            "copy_twin": copied.copy(),
+            # Same rows with the columns reversed: every metric must match by
+            # name, so its scores must equal the copy's.
+            "copy_twin": copied[copied.columns[::-1]].copy(),
             "shuffle": shuffled,
             "shuffle__rep1": reshuffled,
         },

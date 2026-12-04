@@ -413,3 +413,32 @@ def test_negative_primary_scores_are_named_against_their_floor():
     )
     assert "`tstr`" not in note
     assert _below_floor_note(means.clip(lower=0)) == ""
+
+
+def test_ranking_marks_every_candidate_on_or_off_the_pareto_front(make_config, make_dataset):
+    combined = _combined_table()
+    summary = pd.DataFrame(
+        {
+            "rank": [1, 2, 3],
+            "n_replicates": [3, 3, 3],
+            "overall_mean": [0.6, 0.4, 0.2],
+            "overall_ci_low": [0.5, 0.3, 0.1],
+            "overall_ci_high": [0.7, 0.5, 0.3],
+            "tied_with_best": [True, False, float("nan")],
+            "diff_vs_best": [0.0, 0.2, 0.4],
+            "diff_ci_low": [0.0, 0.1, 0.3],
+            "diff_ci_high": [0.0, 0.3, 0.5],
+            "pareto_front": [True, False, False],
+        },
+        index=pd.Index(["model_a", "model_b", "baseline_marginals"], name="model"),
+    )
+    text = build_evaluation_report(
+        make_config(), make_dataset(), combined, {"ranking_summary": summary}
+    )
+    table = _section(text, "2. Ranking").split("| Pareto |")[1].split("\n\n")[0]
+    rows = {
+        line.split("|")[2].strip(): line.split("|")[-2].strip()
+        for line in table.splitlines()
+        if line.startswith("| ") and not line.startswith("| ---")
+    }
+    assert rows == {"model_a": "yes", "model_b": "no", "baseline_marginals": ""}

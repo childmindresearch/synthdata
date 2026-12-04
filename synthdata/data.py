@@ -1485,6 +1485,23 @@ def migrate_legacy_imputation_layout(dataset: Dataset) -> None:
         )
 
 
+def in_reference_order(frame: pd.DataFrame, reference: pd.DataFrame) -> pd.DataFrame:
+    """Return ``frame`` with its columns in ``reference``'s order.
+
+    Columns the reference lacks keep their relative order after the shared
+    ones; columns ``frame`` lacks are not added (the output checks report
+    both). Several metric libraries match columns by position, not by name:
+    scikit-learn refuses a predict frame whose columns are permuted, and
+    distance, nearest-neighbour and privacy metrics that convert to arrays
+    would silently compare different columns.
+    """
+    shared = [c for c in reference.columns if c in frame.columns]
+    order = shared + [c for c in frame.columns if c not in reference.columns]
+    if list(frame.columns) == order:
+        return frame
+    return frame[order]
+
+
 def read_like(path: Path, reference: pd.DataFrame) -> pd.DataFrame:
     """Read a data CSV the pipeline wrote, with ``reference``'s text columns kept as text.
 

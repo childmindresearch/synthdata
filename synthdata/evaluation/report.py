@@ -591,13 +591,16 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
                 }
             )
         if "diff_ci_low" in ranking_summary.columns:
-            for entry, (_, row) in zip(rows, ranking_summary.iterrows(), strict=True):
+            for entry, (model, row) in zip(rows, ranking_summary.iterrows(), strict=True):
                 if not pd.isna(row.get("diff_vs_best")):
                     entry["behind best"] = (
                         f"{row['diff_vs_best']:.3f} [{row['diff_ci_low']:.3f}, {row['diff_ci_high']:.3f}]"
                     )
-                if "pareto_front" in row and bool(row["pareto_front"]):
-                    entry["Pareto"] = "yes"
+                if "pareto_front" in row:
+                    # Baselines are references, not candidates: blank, as in "tied with best".
+                    entry["Pareto"] = (
+                        "" if is_baseline(model) else ("yes" if bool(row["pareto_front"]) else "no")
+                    )
             explanation = (
                 "Each score is the mean over seed replicates with a 95% percentile interval from "
                 f"{cfg.evaluation.ranking_bootstrap} bootstrap draws; each draw resamples the "
