@@ -19,7 +19,7 @@ from filelock import FileLock
 from synthdata import gpu_slots
 from synthdata.compute import logged_usage, resolve_workers, run_per_model
 from synthdata.config import Config
-from synthdata.data import Dataset, read_like, remask_synthetic
+from synthdata.data import Dataset, in_reference_order, read_like, remask_synthetic
 from synthdata.generation import cart_fill, class_quota, numeric_format
 from synthdata.generation import hpo as hpo_mod
 from synthdata.generation import synthcity_backend as sc
@@ -579,6 +579,7 @@ def run_generation(
                 df.attrs.pop("class_sampling", None)
                 _record_class_sampling(name, report)
         df = numeric_format.apply_format(df, _numeric_format())
+        df = in_reference_order(df, dataset.train_df)
         df.to_csv(path, index=False)
         _write_released(name, df, overwrite=True, replicate_seed=replicate_seed)
         synthetic_datasets[name] = df

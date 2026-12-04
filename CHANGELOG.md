@@ -4,6 +4,16 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.36.0 (2026-12-04)
+
+Synthetic data with columns in a different order from the real splits is now evaluated correctly. TabPFN's standard mode wrote the target as its last column, so SynthEval's `auroc_diff` failed for `tabpfn_standard_*` models, and metrics that compare columns by position could pair different columns. Results change only for models whose saved columns were out of order (the TabPFN standard mode); use a new experiment id to compare them with older runs. Generated data need not be regenerated: an evaluate-only rerun reorders saved data on load, and SynthEval recomputes only the reordered models (their checkpoint fingerprint includes column order). Golden references are unaffected.
+
+### Fixed
+
+- **Every synthetic dataset and baseline is put in the real train split's column order** before any evaluator (synthcity, SynthEval, custom, privacy) sees it. Columns are matched by name; a missing or extra column is still reported by the `columns_match` output check.
+- **TabPFN standard mode returns the real column order** (the target was appended last), and the generate stage saves every model's data in that order.
+- **Report ranking table**: the Pareto column says "no" for candidates off the utility-privacy front instead of `NaN`, and is blank for the baselines, which are references rather than candidates.
+
 ## 0.35.1 (2026-11-30)
 
 The train copy's TSTS is no longer inflated by patients on both sides of its split. Only `baseline_train_copy`'s `tsts_*` values change, and TSTS is not ranked, so no new experiment id is needed; an evaluate-only rerun recomputes it. The golden references hold the train copy's TSTS, so they may need a re-record.

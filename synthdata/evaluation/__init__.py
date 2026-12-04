@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from synthdata.config import Config
-from synthdata.data import Dataset
+from synthdata.data import Dataset, in_reference_order
 from synthdata.evaluation import (
     artifacts,
     baselines,
@@ -88,7 +88,13 @@ def run_evaluation(
         logger.info(
             "Generated/loaded %d synthetic datasets (baselines): %s", len(built), sorted(built)
         )
-    selected_datasets = {**selected_datasets, **built}
+    # Every framework below gets the real splits' column order: scikit-learn
+    # refuses permuted feature names, and metrics that drop to arrays would
+    # silently compare different columns.
+    selected_datasets = {
+        name: in_reference_order(frame, train_df)
+        for name, frame in {**selected_datasets, **built}.items()
+    }
     model_names = sorted(selected_datasets)
     logger.info("Evaluating %d models: %s", len(model_names), model_names)
 

@@ -11,7 +11,11 @@ import numpy as np
 import pandas as pd
 import torch
 
-from synthdata.data import decode_label_encoded_columns, label_encode_non_numeric_columns
+from synthdata.data import (
+    decode_label_encoded_columns,
+    in_reference_order,
+    label_encode_non_numeric_columns,
+)
 from synthdata.utils import get_logger
 
 logger = get_logger(__name__)
@@ -308,6 +312,9 @@ def generate_tabpfn_standard(
 
     synthetic_data = decode_label_encoded_columns(synthetic_encoded, category_maps)
     synthetic_data[target_column] = target_values
+    # The label is drawn after the features, so it would otherwise come last
+    # whatever its place in the real table.
+    synthetic_data = in_reference_order(synthetic_data, train_df)
 
     return synthetic_data, experiment
 
