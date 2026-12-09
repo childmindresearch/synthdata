@@ -4,6 +4,19 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.36.1 (2026-12-09)
+
+Agent instructions brought back in step with the code and with how PRs are checked. No pipeline behaviour, config key or output changes; results stay comparable and no golden re-record is needed.
+
+### Changed
+
+- **AGENTS.md**: the HPO invariant describes the current objective setting (`generation.hpo.objective`, default `auto`) instead of a fixed macro-F1 averaged over seeds; the pull-request section asks for the same checks CI runs (ruff, ty, unit tests, CPU integration tier) before every push; four project rules are added (no granular dataset details in the repository, class-balanced `sample_weight` for every predictive fit, no compute-motivated filters that could hide data problems, assumptions stated in the PR).
+- **`synthdata/generation/hpo.py`** module docstring no longer calls macro-F1 the default objective.
+
+### Added
+
+- **`.claude/skills/verify/SKILL.md`**: a skill coding agents load to run the pre-push checks in CI's order, with the platform notes that go with them.
+
 ## 0.36.0 (2026-12-04)
 
 Synthetic data with columns in a different order from the real splits is now evaluated correctly. TabPFN's standard mode wrote the target as its last column, so SynthEval's `auroc_diff` failed for `tabpfn_standard_*` models, and metrics that compare columns by position could pair different columns. Results change only for models whose saved columns were out of order (the TabPFN standard mode); use a new experiment id to compare them with older runs. Generated data need not be regenerated: an evaluate-only rerun reorders saved data on load, and SynthEval recomputes only the reordered models (their checkpoint fingerprint includes column order). Golden references are unaffected.

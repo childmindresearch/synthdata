@@ -2,10 +2,11 @@
 
 Provides:
 - ``build_hpo_eval_fn``: scores a candidate synthetic DataFrame on the tuning
-  split. The default objective is TSTR macro-F1 of a fixed XGBoost
-  (:mod:`synthdata.evaluation.tstr`); privacy is reported by evaluation, not
-  optimized. It also computes the sanity screens that Optuna treats as
-  constraints (``screen_violations``).
+  split. The objective is a TSTR score of a fixed XGBoost
+  (:mod:`synthdata.evaluation.tstr`); the default ``hpo.objective: auto``
+  picks it per model from ``objective_candidates`` (``choose_objective``).
+  Privacy is reported by evaluation, not optimized. It also computes the
+  sanity screens that Optuna treats as constraints (``screen_violations``).
 - ``score_candidate``: records a candidate's screens and logged scores on its
   Optuna trial and returns the objective value.
 - ``hpo_score``/``build_synthetic_eval_fn``: the older direction-aware
