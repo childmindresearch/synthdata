@@ -7,9 +7,13 @@ SynthData generates synthetic versions of a clinical table and evaluates them fo
 ## Rules
 
 - Never say where the target dataset comes from or what event it was released for, in code, docs, configs, commit messages or PR text. It is not public; call it "the simulated clinical dataset" or "the clinical dataset".
+- Keep granular details of the simulated or real dataset out of the repository: no build scripts, and no column, level or transform descriptions in commits, the changelog, docs or PR text. The simulated data mirrors the real table, so details leak its structure. Only the config is committed.
 - Never commit data. `data/` and `output/` are git-ignored and the `no-data-files` pre-commit hook (also run in CI) refuses data files. Hepatitis is the only dataset whose schema is committed (`configs/schemas/`).
 - Every change to how a generator or metric behaves compared with its paper or library goes in [docs/verification.md](docs/verification.md), in that model's or metric's row, with the reason and the evidence (known-answer check, upstream issue, paper section). Mark it Fixed, Deviation, Open or Unranked as the legend at the top of that file describes.
 - Prefer library code over custom code. Fix upstream bugs in the forks (below), not with monkey-patches here. Custom code needs a stated reason and a test against a reference.
+- Fit every predictive model with class-balanced `sample_weight` (HPO, TRTR ceiling, holdout TSTR), so scores are comparable across fits.
+- Do not add thresholds, caps or filters to save compute unless you have confirmed they cannot hide a problem in the data; say how you confirmed it.
+- State the assumptions behind a change in the PR description.
 - Never force-push or rewrite history on shared branches. Never modify `feat/final-release-evaluation` (old refactor, kept only as reference).
 - Keep the user manual in step with the code: a change to a config key, CLI flag, stage or output file updates the matching section of `docs/user-manual.md` in the same PR, and the option's docstring in `synthdata/config.py`.
 
@@ -57,7 +61,7 @@ Break any of these and results are invalid even if every test runs:
 
 - Split by patient (60/20/20 search-train, tuning, holdout), stratified. No patient spans splits.
 - Imputers are fitted on training rows only: search-train for HPO, all train for final fits. Holdout never reaches imputation, HPO or generation (canary tests in `test_reproducibility_and_leakage.py` check this).
-- HPO fits on search-train and scores on tuning: macro-F1 of a fixed XGBoost, train-on-synthetic test-on-real, averaged over 3 seeds. Trials failing constraint screens (copies, missing categories or classes, out-of-range values, `protected_share_gap`) are never selected; if none pass, the model falls back to synthcity defaults.
+- HPO fits on search-train and scores on tuning with a train-on-synthetic, test-on-real objective of a fixed XGBoost (`generation.hpo.objective`, default `auto`, picked per model from `objective_candidates` by a fixed rule; see `choose_objective` in `generation/hpo.py`). Trials failing constraint screens (copies, missing categories or classes, out-of-range values, `protected_share_gap`) are never selected; if none pass, the model falls back to synthcity defaults.
 - Evaluation uses the holdout, next to two baselines (copy of train, independent marginals) that must land where expected (`checks.csv`).
 - Seeds are fixed everywhere, including SynthEval's random metrics. Same config and `cores_per_worker` give identical numbers.
 - Ranks use only metrics that separate a copy of train from an independent draw; copy-blind metrics are reported but unranked (see verification.md).
@@ -75,6 +79,6 @@ Break any of these and results are invalid even if every test runs:
 ## Pull requests
 
 - Use the conventional-commit style seen in the log: `fix(evaluation): ...`, `feat(generation): ...`, `docs(manual): ...`, `test(integration): ...`.
-- Open PRs as drafts against `main`. Before pushing, run ruff and the unit tests; run the integration suite when a stage's behaviour changes.
+- Open PRs as drafts against `main`. Before every push, run what CI runs: `ruff check`, `ruff format --check`, `ty check`, the unit tests and the CPU integration tier (commands above, or the `verify` skill in `.claude/skills/verify/`). Skipping the type check or the integration tier has broken PRs before. GPU, sidecar and golden checks run on the Linux GPU box; say in the PR which checks ran and where.
 - Describe what a reader would see change, and link the verification.md row for metric or generator changes.
 - Every PR bumps `version` in `pyproject.toml` (and the `synthdata` entry in `uv.lock`) and adds an entry to [CHANGELOG.md](CHANGELOG.md): minor for new features, changed results or config edits users must make, patch for fixes that don't. The entry says what users see change, which config keys or output files moved, and whether a new experiment id or golden re-record is needed.
