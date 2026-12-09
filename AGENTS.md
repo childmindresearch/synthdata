@@ -23,7 +23,7 @@ SynthData generates synthetic versions of a clinical table and evaluates them fo
 - `scripts/`: CLI entry points (`synthdata-impute`, `-generate`, `-evaluate`, `-plot`, `-run`, `-dashboard`), plus `profile_hpo.py`, `hpo_analysis.py`, `gpu_concurrency.py`.
 - `configs/`: `config_hepatitis.yaml` (quick, public), `config_sim.yaml` (simulated clinical data, ~680 columns), `config_loris.yaml` (~1090 columns).
 - `submodules/synthcity`, `submodules/syntheval`: our forks `alperkent-cmi/synthcity` and `alperkent-cmi/syntheval`, installed editable. A fix there is a commit on the fork's `main`, then a submodule bump here.
-- `tests/unit/`, `tests/integration/` (real CLIs on the committed fixture `tests/integration/fixtures/clinic.csv`; see its README).
+- `tests/unit/` (`test_properties.py` holds the Hypothesis property tests of the invariants below), `tests/integration/` (real CLIs on the committed fixture `tests/integration/fixtures/clinic.csv`; see its README).
 - `notebooks/`: legacy or exploratory, not part of the pipeline. Older legacy code (`apps/presidio`, `scripts/document_pipeline`, the `ydata` notebook) was deleted in 0.8.2 to clear security alerts; restore it from git history (tag `legacy-archive`) rather than re-adding it.
 
 ## Commands
@@ -34,6 +34,7 @@ uv sync --group dev --extra tabpfn        # plain `uv sync --group dev` removes 
 uv run pre-commit install
 
 uv run ruff check . && uv run ruff format --check .
+uv run pre-commit run no-data-files --all-files                           # refuses data files, as CI
 uv run ty check                                                           # type check; CI fails on errors only
 uv run pytest -m "not integration and not slow and not network"           # unit, as CI
 uv run --with catboost==1.2.10 pytest tests/integration \
@@ -57,7 +58,7 @@ One YAML file per dataset is the single source of truth; `synthdata/config.py` d
 
 ## Pipeline invariants
 
-Break any of these and results are invalid even if every test runs:
+Break any of these and results are invalid even if every test runs. When you change the split, an imputer, the column handling before evaluation or the distance privacy scores, extend the matching property in `tests/unit/test_properties.py` (derandomized, bounded examples, generated data only) rather than adding one more fixed example:
 
 - Split by patient (60/20/20 search-train, tuning, holdout), stratified. No patient spans splits.
 - Imputers are fitted on training rows only: search-train for HPO, all train for final fits. Holdout never reaches imputation, HPO or generation (canary tests in `test_reproducibility_and_leakage.py` check this).
@@ -68,7 +69,7 @@ Break any of these and results are invalid even if every test runs:
 
 ## Pitfalls
 
-- TabPFN unsupervised generation costs roughly columns squared; hours per fit on the simulated data (~680 columns; 6.5 h with upstream's 3 permutations, we now use 1) and very long on LORIS (~1090). Turn `generation.tabpfn.enabled` off for wide data.
+- TabPFN unsupervised generation costs roughly columns squared; hours per fit on the simulated data (~680 columns; 6.5 h with upstream's 3 permutations, the backend uses 1) and very long on LORIS (~1090). Turn `generation.tabpfn.enabled` off for wide data.
 - DomiasMIA_prior fails on wide data (singular KDE) and is opt-in only.
 - On wide, small datasets (LORIS) HPO trials can all fail screens because generators are undertrained in short budgets; check `hpo` logs before trusting `_hpo` models.
 - `torch` results differ by OS and device, so compare numbers only within one platform.
@@ -79,6 +80,6 @@ Break any of these and results are invalid even if every test runs:
 ## Pull requests
 
 - Use the conventional-commit style seen in the log: `fix(evaluation): ...`, `feat(generation): ...`, `docs(manual): ...`, `test(integration): ...`.
-- Open PRs as drafts against `main`. Before every push, run what CI runs: `ruff check`, `ruff format --check`, `ty check`, the unit tests and the CPU integration tier (commands above, or the `verify` skill in `.claude/skills/verify/`). Skipping the type check or the integration tier has broken PRs before. GPU, sidecar and golden checks run on the Linux GPU box; say in the PR which checks ran and where.
+- Open PRs as drafts against `main`. Before every push, run what CI runs: `ruff check`, `ruff format --check`, the `no-data-files` pre-commit hook, `ty check`, the unit tests and the CPU integration tier (commands above, or the `verify` skill in `.claude/skills/verify/`). Skipping the type check or the integration tier has broken PRs before. GPU, sidecar and golden checks run on the Linux GPU box; say in the PR which checks ran and where.
 - Describe what a reader would see change, and link the verification.md row for metric or generator changes.
 - Every PR bumps `version` in `pyproject.toml` (and the `synthdata` entry in `uv.lock`) and adds an entry to [CHANGELOG.md](CHANGELOG.md): minor for new features, changed results or config edits users must make, patch for fixes that don't. The entry says what users see change, which config keys or output files moved, and whether a new experiment id or golden re-record is needed.
