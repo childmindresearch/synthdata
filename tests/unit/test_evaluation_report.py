@@ -2,6 +2,7 @@
 generation from a combined table + extras dict.
 """
 
+import re
 from pathlib import Path
 
 import pandas as pd
@@ -442,3 +443,84 @@ def test_ranking_marks_every_candidate_on_or_off_the_pareto_front(make_config, m
         if line.startswith("| ") and not line.startswith("| ---")
     }
     assert rows == {"model_a": "yes", "model_b": "no", "baseline_marginals": ""}
+
+
+def test_split_table_pools_levels_under_the_minimum_cell_count(make_config, make_dataset):
+    """report.md is a shareable file: it names no level that few rows hold."""
+    cfg = make_config()
+    dataset = make_dataset()
+    split = pd.DataFrame(
+        {
+            "split": ["train"] * 5 + ["holdout"] * 4,
+            "column": ["target", "target", "target", "target", "(all)"]
+            + ["target", "target", "target", "(all)"],
+            "level": ["common", "RARE_A", "RARE_B", "RARE_C", "3 patients"]
+            + ["common", "RARE_A", "other", "2 patients"],
+            "n_rows": [90, 4, 3, 3, 100, 40, 2, 8, 50],
+            "share": [0.9, 0.04, 0.03, 0.03, 1.0, 0.8, 0.04, 0.16, 1.0],
+        }
+    )
+    split.to_csv(Path(dataset.data_dir) / "split_report.csv", index=False)
+    data = _section(
+        build_evaluation_report(cfg, dataset, _combined_table(), {}), "6. Data and preparation"
+    )
+    assert "RARE" not in data
+    assert "| train | target | common | 90 | 0.9 |" in data
+    # Three levels pooled: together they reach the minimum, so their sum is shown.
+    assert "| train | target | (3 level(s) under 5 rows) | 10 | 0.1 |" in data
+    # One level pooled: its count stays banded.
+    assert "| holdout | target | (1 level(s) under 5 rows) | <5 |  |" in data
+    assert "| holdout | target | other | 8 | 0.16 |" in data
+    # The total line is not a level and is never pooled.
+    assert "| train | (all) | 3 patients | 100 | 1 |" in data
+
+    cfg.disclosure.min_cell_count = 10
+    strict = _section(
+        build_evaluation_report(cfg, dataset, _combined_table(), {}), "6. Data and preparation"
+    )
+    assert "| holdout | target | (2 level(s) under 10 rows) | 10 | 0.2 |" in strict
+
+
+def test_subgroups_under_the_minimum_count_are_not_named(make_config, make_dataset):
+    cfg = make_config()
+    combined = _combined_table()
+    combined[("custom", "fairness", "subgroup_distance_mia_auc_gap")] = [0.2, 0.02]
+    subgroups = pd.DataFrame(
+        {
+            "model": ["model_a", "model_a", "model_b", "model_b"],
+            "column": ["sex"] * 4,
+            "group": ["F", "M"] * 2,
+            "n_train_patients": [40, 6] * 2,
+            "n_test_patients": pd.array([12, 3] * 2, dtype="Int64"),
+            "distance_mia_auc": [0.7, float("nan"), 0.51, float("nan")],
+            "auc_se": [0.08, float("nan"), 0.09, float("nan")],
+        }
+    )
+    extras = {"selected_datasets": {}, "privacy_result": {"subgroups": subgroups}}
+    part = _section(build_evaluation_report(cfg, make_dataset(), combined, extras), "5. Fairness")
+    assert "sex = F 40/12" in part and "sex = M" not in part
+
+
+def test_file_index_gives_every_file_its_tier(make_config, make_dataset):
+    cfg = make_config()
+    dataset = make_dataset()
+    eval_dir = Path(cfg.evaluation.output_dir)
+    eval_dir.mkdir(parents=True)
+    (eval_dir / "tstr_holdout.csv").write_text("model\n")
+    generation = Path(cfg.generation.output_dir)
+    (generation / "released").mkdir(parents=True)
+    (generation / "model_a.csv").write_text("a\n")
+    (generation / "released" / "model_a.csv").write_text("a\n")
+    (Path(dataset.data_dir) / "train.csv").write_text("a\n")
+    (Path(dataset.data_dir) / "split_report.csv").write_text("split\n")
+    (imputation_output_dir(cfg) / "data_readiness_levels.csv").write_text("check\n")
+    index = _section(build_evaluation_report(cfg, dataset, _combined_table(), {}), "7. File index")
+    assert "| File | Tier | What it holds |" in index
+    for tier in ("real-rows", "synthetic-rows", "real-detail", "aggregate", "no-data"):
+        assert f"| `{tier}` |" in index  # the legend
+    assert "| [tstr_holdout.csv](tstr_holdout.csv) | `aggregate` |" in index
+    assert re.search(r"\| \[model_a.csv\]\([^)]+\) \| `synthetic-rows` \|", index)
+    assert re.search(r"\| \[released\]\([^)]+\) \| `synthetic-rows` \|", index)
+    assert re.search(r"\| \[train.csv\]\([^)]+\) \| `real-rows` \|", index)
+    assert re.search(r"\| \[split_report.csv\]\([^)]+\) \| `real-detail` \|", index)
+    assert re.search(r"\| \[data_readiness_levels.csv\]\([^)]+\) \| `real-detail` \|", index)

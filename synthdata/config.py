@@ -1210,6 +1210,31 @@ class PlotsConfig:
 
 
 # ---------------------------------------------------------------------------
+# Disclosure control of output files
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class DisclosureConfig:
+    """What the ``aggregate`` output files may show (see :mod:`synthdata.sensitivity`).
+
+    Every output file has a sensitivity tier, listed in
+    ``sensitivity_index.csv``. Files of the ``aggregate`` tier are the ones
+    meant to leave the data environment, so they print no count of fewer than
+    ``min_cell_count`` real rows and name no level that fewer than that many
+    rows hold. Files of the ``real-detail`` tier keep the exact values. This
+    changes what is printed, never what is computed.
+    """
+
+    #: Smallest count of real rows (or patients) an ``aggregate`` file shows
+    #: exactly; smaller ones read ``<5`` or are left blank. 5 is the limit the
+    #: readiness check and the log-disparity test already use for a cell too
+    #: small to trust; set it to your data environment's output rule (10 and
+    #: 11 are common). 1 turns suppression off.
+    min_cell_count: int = 5
+
+
+# ---------------------------------------------------------------------------
 # Experiment tracking
 # ---------------------------------------------------------------------------
 
@@ -1259,6 +1284,8 @@ class Config:
     compute: ComputeConfig = dataclasses.field(default_factory=ComputeConfig)
     plots: PlotsConfig = dataclasses.field(default_factory=PlotsConfig)
     experiment: ExperimentConfig = dataclasses.field(default_factory=ExperimentConfig)
+    #: Small-count suppression in the output files meant to be shared (see DisclosureConfig).
+    disclosure: DisclosureConfig = dataclasses.field(default_factory=DisclosureConfig)
 
     #: Populated by load_config(); not read from YAML.
     config_path: Path | None = None
@@ -1312,6 +1339,7 @@ _NESTED_DATACLASSES = {
     (Config, "plots"): PlotsConfig,
     (Config, "compute"): ComputeConfig,
     (Config, "experiment"): ExperimentConfig,
+    (Config, "disclosure"): DisclosureConfig,
     (ImputationConfig, "refidiff"): RefiDiffConfig,
     (ImputationConfig, "miceforest"): MiceForestConfig,
     (ImputationConfig, "missforest"): MissForestConfig,
@@ -1594,6 +1622,11 @@ def _validate(cfg: Config) -> None:
     _validate_split(cfg)
     if cfg.device not in ("auto", "cpu", "cuda", "mps"):
         raise ValueError(f"device must be one of auto/cpu/cuda/mps, got {cfg.device!r}")
+    min_cell = cfg.disclosure.min_cell_count
+    if isinstance(min_cell, bool) or not isinstance(min_cell, int) or min_cell < 1:
+        raise ValueError(
+            f"disclosure.min_cell_count must be a whole number of at least 1, got {min_cell!r}"
+        )
     if cfg.imputation.method not in IMPUTATION_METHODS:
         raise ValueError(
             f"imputation.method must be one of {IMPUTATION_METHODS}, got {cfg.imputation.method!r}"

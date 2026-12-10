@@ -13,6 +13,7 @@ from synthdata.data_readiness import save_readiness_report
 from synthdata.experiment import dataset_plots_dir
 from synthdata.imputation import run_imputation, save_validation_report
 from synthdata.missing_blocks import save_blocks_report
+from synthdata.sensitivity import write_index_safely
 from synthdata.utils import get_logger, set_global_seed
 
 logger = get_logger("run_imputation")
@@ -59,6 +60,7 @@ def main() -> None:
         if cfg.imputation.enabled and validation_df is not None:
             save_imputation_plots(cfg, dataset, validation_df, plots_dir)
 
+    write_index_safely(cfg, data_dir=dataset.data_dir)
     logger.info(
         "Done. Imputed data cached under %s (dataset version=%s)",
         dataset.paths()["full_imputed"].parent,

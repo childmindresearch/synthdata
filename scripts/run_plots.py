@@ -29,6 +29,7 @@ import pandas as pd
 from synthdata.config import load_config
 from synthdata.data import load_dataset, load_imputed_splits
 from synthdata.experiment import dataset_plots_dir, load_experiment
+from synthdata.sensitivity import write_index_safely
 from synthdata.utils import get_logger, set_global_seed
 
 logger = get_logger("run_plots")
@@ -156,6 +157,7 @@ def main() -> None:
             "plots", artifacts={"plots_dir": str(experiment.plots_dir)}, sections=sorted(sections)
         )
 
+    write_index_safely(cfg, experiment, dataset.data_dir)
     logger.info("Done. Figures saved under %s", cfg.plots.output_dir)
 
 

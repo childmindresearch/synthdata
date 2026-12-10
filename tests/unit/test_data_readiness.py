@@ -138,3 +138,66 @@ def test_missingness_indicators_are_left_out(make_dataset):
     dataset.missing_indicator_columns = {"ind_a__missing": "a", "ind_b__missing": "b"}
     findings = assess(dataset, DataReadinessConfig(min_rows_per_column=None))
     assert not set(findings["column"]) & {"ind_a__missing", "ind_b__missing"}
+
+
+def test_shared_findings_name_no_level_and_band_small_counts(make_dataset):
+    """data_readiness.csv is the shareable file; the levels go to a second table."""
+    from synthdata.data_readiness import LEVEL_COLUMNS, assess_with_levels
+
+    df = _frame()
+    df["rare"] = np.where(np.arange(N) < 3, "ZEBRA", "common")
+    dataset = make_dataset(df=df, nominal_columns=["cat", "rare"], protected_columns=["cat"])
+    test_rows = dataset.test_df.index
+    dataset.test_df.loc[test_rows[:2], "cat"] = 9  # a level train never has
+    dataset.test_df.loc[test_rows[2:], "cat"] = 0  # so levels 1 and 2 have no test row
+    cfg = DataReadinessConfig(min_rows_per_column=None)
+    findings, levels = assess_with_levels(dataset, cfg, min_cell_count=5)
+    pd.testing.assert_frame_equal(findings, assess(dataset, cfg, min_cell_count=5))
+
+    text = findings.to_csv(index=False)
+    assert "ZEBRA" not in text and "has " not in text and "levels " not in text
+    small = findings[findings["check"] == "small_group"]
+    assert set(small["value"]) == {"<5"}
+    assert small["action"].str.contains(r"in test: \d+ group\(s\)").all()
+    unseen = findings[findings["check"] == "unseen_category"]
+    assert unseen["action"].str.endswith("(in test)").all()
+
+    assert list(levels.columns) == LEVEL_COLUMNS
+    rare = levels[levels["check"] == "rare_categories"]
+    assert rare[["column", "level"]].values.tolist() == [["rare", "ZEBRA"]]
+    assert 0 < int(rare["n_rows"].iloc[0]) <= 3  # its train rows, exactly
+    unseen_levels = levels[levels["check"] == "unseen_category"]
+    assert unseen_levels[["split", "level", "n_rows"]].values.tolist() == [["test", 9, 2]]
+    groups = levels[(levels["check"] == "small_group") & (levels["column"] == "cat")]
+    assert {1, 2} <= set(groups["level"]) and (groups["n_rows"] < 5).all()
+
+    # A stricter output rule bands more; 1 turns banding off.
+    df2 = _frame()
+    df2["target"] = np.where(np.arange(N) < 30, 1, 0)
+    ds2 = make_dataset(df=df2, nominal_columns=["cat"])
+    wide = DataReadinessConfig(min_rows_per_column=None, min_group_rows=20)
+    exact = assess(ds2, wide, min_cell_count=1)
+    exact_small = exact[exact["check"] == "small_group"]
+    assert len(exact_small) and exact_small["value"].str.fullmatch(r"\d+").all()
+    banded = assess(ds2, wide, min_cell_count=20)
+    assert set(banded.loc[banded["check"] == "small_group", "value"]) == {"<20"}
+
+
+def test_near_zero_variance_ratio_does_not_give_a_small_count_away(make_dataset):
+    df = _frame()
+    df["nzv"] = np.where(np.arange(N) < 2, 1, 0)  # 398 against 2
+    findings = _findings(make_dataset, df, nominal=["cat", "nzv"])
+    value = findings.loc[
+        (findings["check"] == "near_zero_variance") & (findings["column"] == "nzv"), "value"
+    ]
+    assert len(value) == 1 and str(value.iloc[0]).startswith(">")
+
+
+def test_levels_file_is_written_next_to_the_findings(make_config, make_dataset):
+    cfg = make_config()
+    df = _frame()
+    df["rare"] = np.where(np.arange(N) < 3, "ZEBRA", "common")
+    save_readiness_report(cfg, make_dataset(df=df, nominal_columns=["cat", "rare"]))
+    folder = next(Path(cfg.generation.output_dir).parent.rglob("data_readiness.csv")).parent
+    assert "ZEBRA" not in (folder / "data_readiness.csv").read_text()
+    assert "ZEBRA" in (folder / "data_readiness_levels.csv").read_text()

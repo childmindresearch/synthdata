@@ -202,3 +202,64 @@ def test_conditions_name_values_bounds_and_blanks():
     # A split on blanks alone (threshold infinity) reads as answered / blank.
     assert _condition("visits", [(np.inf, True)], x, levels, False) == "visits answered"
     assert _condition("visits", [(np.inf, False)], x, levels, True) == "visits blank"
+
+
+def test_shareable_summary_quotes_no_value_and_blanks_small_counts():
+    from synthdata.missing_blocks import SUMMARY_COLUMNS, shareable_summary
+
+    frame = _clinic()
+    frame["rare_gap"] = 1.0
+    frame.loc[frame.index[:3], "rare_gap"] = np.nan  # missing in 3 rows only
+    table = describe_patterns(frame, [*FEATURES, "rare_gap"], 0.0, exclude_from_rules=["target"])
+    summary = shareable_summary(table, min_cell_count=5)
+    assert list(summary.columns) == SUMMARY_COLUMNS
+    assert "rule" not in summary.columns and "summary" not in summary.columns
+
+    skip = table.set_index("columns").loc["freq_a; freq_b"]
+    shared = summary.set_index("columns")
+    # The detailed file names the value; the summary names only the column.
+    assert "uses_substances = no" in skip["rule"]
+    assert shared.loc["freq_a; freq_b", "rule_columns"] == "uses_substances"
+    assert "= no" not in summary.to_csv(index=False)
+    assert shared.loc["freq_a; freq_b", "missing_rows"] == skip["missing_rows"]
+    assert shared.loc["freq_a; freq_b", "check_rule"] == skip["check_rule"]
+    # Three missing rows: the count and both shares, which would give it away, are blank.
+    assert table.set_index("columns").loc["rare_gap", "missing_rows"] == 3
+    assert shared.loc["rare_gap", ["missing_rows", "missing_share", "whole_share"]].isna().all()
+    exact = shareable_summary(table, min_cell_count=1).set_index("columns")
+    assert exact.loc["rare_gap", "missing_rows"] == 3
+
+
+def test_shareable_summary_blanks_a_share_that_gives_a_small_count_away():
+    from synthdata.missing_blocks import SUMMARY_COLUMNS, shareable_summary
+
+    table = pd.DataFrame(
+        {
+            "columns": ["a; b", "c; d", "e"],
+            "missing_rows": [100, 100, 998],
+            "missing_share": [0.1, 0.1, 0.998],  # of 1000 rows
+            "whole_share": [0.98, 1.0, 1.0],
+        }
+    ).reindex(columns=[*SUMMARY_COLUMNS, "rule", "summary"])
+    shared = shareable_summary(table, min_cell_count=5).set_index("columns")
+    # 98 of 100 rows miss the whole block, so 2 rows do not: the share is blank.
+    assert pd.isna(shared.loc["a; b", "whole_share"])
+    assert shared.loc["a; b", "missing_share"] == 0.1
+    assert shared.loc["c; d", "whole_share"] == 1.0
+    # 998 of 1000 rows miss the column, so 2 rows have it.
+    assert pd.isna(shared.loc["e", "missing_share"])
+    assert shared.loc["e", "missing_rows"] == 998
+
+
+def test_summary_file_is_written_next_to_the_table(make_config, make_dataset, tmp_path):
+    from synthdata.missing_blocks import BLOCKS_FILENAME, SUMMARY_FILENAME, save_blocks_report
+
+    cfg = make_config()
+    df = _clinic(200).drop(columns=["target"]).assign(target=lambda d: d["age"].gt(40).astype(int))
+    dataset = make_dataset(df=df, nominal_columns=["uses_substances"])
+    save_blocks_report(cfg, dataset, tmp_path)
+    assert (tmp_path / BLOCKS_FILENAME).exists()
+    written = pd.read_csv(tmp_path / SUMMARY_FILENAME)
+    assert "rule" not in written.columns and len(written) == len(
+        pd.read_csv(tmp_path / BLOCKS_FILENAME)
+    )

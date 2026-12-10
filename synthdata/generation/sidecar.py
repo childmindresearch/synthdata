@@ -7,6 +7,14 @@ the train rows to parquet and a JSON spec, runs
 ``uv run --project <env> --no-sync python <runner> --train ... --spec ... --out ...``,
 streams its output to the log, and reads the synthetic rows back.
 
+The parquet is a copy of real rows, so the pipeline writes it under the data
+folder (:func:`scratch_dir_for`, ``<data_dir>/scratch/``), next to the splits
+it was read from and under the same access rules, not in the system temp
+folder. It is removed when the fit ends, also on an error. A run that is
+killed outright (out of memory, a cluster time limit) cannot remove it, so
+each fit first removes what dead runs on this machine left behind
+(:func:`remove_stale_scratch`).
+
 Parquet needs one type per column, so categorical columns travel as strings:
 :func:`encode_categories` writes them, :func:`decode_categories` maps them
 back to the train values and casts numeric columns back to their train dtypes.
@@ -15,6 +23,7 @@ back to the train values and casts numeric columns back to their train dtypes.
 import json
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 from pathlib import Path
@@ -27,6 +36,70 @@ from synthdata.utils import get_logger
 logger = get_logger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+#: Folder under the dataset's data folder for the train copies handed to a runner.
+SCRATCH_DIRNAME = "scratch"
+_SCRATCH_PREFIX = "synthdata_"
+_OWNER_FILENAME = "owner.json"
+
+
+def scratch_dir_for(data_dir: str | Path) -> Path:
+    """``<data_dir>/scratch``: where a runner's copy of the train rows is written."""
+    return Path(data_dir) / SCRATCH_DIRNAME
+
+
+def _process_is_alive(pid: int) -> bool:
+    # psutil rather than os.kill(pid, 0), which sends a real signal on Windows.
+    import psutil
+
+    return psutil.pid_exists(pid)
+
+
+def remove_stale_scratch(scratch_dir: str | Path) -> list[Path]:
+    """Remove the scratch folders of runs that are no longer alive; return them.
+
+    Each scratch folder records the machine and process that made it. One is
+    removed only when it was made on this machine by a process that no longer
+    exists. A folder from another machine (a shared drive), or with no
+    readable owner record, is left alone and reported, since a run may still
+    be using it. This assumes that runs sharing a data folder under one host
+    name also share its process table, which holds for cluster jobs on a node
+    and for Apptainer; two containers given the same host name but separate
+    process tables would not see each other's processes.
+    """
+    root = Path(scratch_dir)
+    removed = []
+    if not root.is_dir():
+        return removed
+    for folder in sorted(root.glob(f"{_SCRATCH_PREFIX}*")):
+        if not folder.is_dir():
+            continue
+        try:
+            owner = json.loads((folder / _OWNER_FILENAME).read_text(encoding="utf-8"))
+            host, pid = owner["host"], int(owner["pid"])
+        except (OSError, ValueError, KeyError, TypeError):
+            logger.warning(
+                "Scratch folder %s holds a copy of train rows and has no owner record; "
+                "remove it by hand if no run is using it",
+                folder,
+            )
+            continue
+        if host != socket.gethostname():
+            logger.warning(
+                "Scratch folder %s holds a copy of train rows left by a run on %s; remove "
+                "it by hand if that run has ended",
+                folder,
+                host,
+            )
+            continue
+        if _process_is_alive(pid):
+            continue
+        shutil.rmtree(folder, ignore_errors=True)
+        removed.append(folder)
+        logger.warning(
+            "Removed %s: a copy of train rows left behind by a run that was killed", folder
+        )
+    return removed
 
 
 def resolve_env_dir(env_dir: str | Path) -> Path:
@@ -75,9 +148,20 @@ def decode_categories(
 
 
 def run_in_env(
-    env_dir: str | Path, runner: str, train_df: pd.DataFrame, spec: dict, model: str
+    env_dir: str | Path,
+    runner: str,
+    train_df: pd.DataFrame,
+    spec: dict,
+    model: str,
+    scratch_dir: str | Path | None = None,
 ) -> pd.DataFrame:
-    """Run ``<env_dir>/<runner>`` on ``train_df`` with ``spec`` and return its synthetic rows."""
+    """Run ``<env_dir>/<runner>`` on ``train_df`` with ``spec`` and return its synthetic rows.
+
+    The train rows are written under ``scratch_dir`` (the pipeline passes
+    :func:`scratch_dir_for` of the data folder) in a folder only this user can
+    read, removed when the fit ends. With no ``scratch_dir`` the system temp
+    folder is used, which suits tests and data that is not sensitive.
+    """
     env = resolve_env_dir(env_dir)
     script = env / runner
     if not script.exists():
@@ -86,8 +170,24 @@ def run_in_env(
     if uv is None:
         raise RuntimeError(f"{model} runs through uv (uv run --project {env_dir})")
 
-    with tempfile.TemporaryDirectory(prefix=f"synthdata_{model}_") as tmp:
+    if scratch_dir is not None:
+        scratch_dir = Path(scratch_dir)
+        try:
+            scratch_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=scratch_dir):
+                pass
+        except OSError as exc:
+            raise RuntimeError(
+                f"{model} runs in its own environment and needs to write a copy of the train "
+                f"rows to {scratch_dir} (under data.data_dir, so real rows never go to the "
+                f"system temp folder), which is not writable: {exc}"
+            ) from exc
+        remove_stale_scratch(scratch_dir)
+    with tempfile.TemporaryDirectory(prefix=f"{_SCRATCH_PREFIX}{model}_", dir=scratch_dir) as tmp:
         tmp = Path(tmp)
+        (tmp / _OWNER_FILENAME).write_text(
+            json.dumps({"host": socket.gethostname(), "pid": os.getpid()}), encoding="utf-8"
+        )
         train_df.to_parquet(tmp / "train.parquet", index=False)
         (tmp / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
         cmd = [

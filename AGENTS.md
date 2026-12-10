@@ -15,12 +15,14 @@ SynthData generates synthetic versions of a clinical table and evaluates them fo
 - Do not add thresholds, caps or filters to save compute unless you have confirmed they cannot hide a problem in the data; say how you confirmed it.
 - State the assumptions behind a change in the PR description.
 - Never force-push or rewrite history on shared branches. Never modify `feat/final-release-evaluation` (old refactor, kept only as reference).
+- Every output file has a sensitivity tier (`synthdata/sensitivity.py`: `real-rows`, `synthetic-rows`, `real-detail`, `aggregate`, `no-data`). A new or renamed output file needs a rule there in the same PR, or `test_every_output_file_has_a_sensitivity_tier` fails. Give it `aggregate` only if it prints no count under `disclosure.min_cell_count` real rows (use `band_count`, `suppress_small`, `band_share` or `drop_small_groups`), names no level that fewer rows hold and quotes no single real value; otherwise `real-detail`, with a shareable cut next to it if people need one outside. Do not pool or hide values in the `real-detail` files and plots to make them shareable: that would hide rare-level failures from the people checking the data.
+- Never write real rows outside `data.data_dir` (not to the system temp folder, not to the output folders). A step that runs in its own environment gets its file copy under `<data_dir>/scratch`: always pass `scratch_dir` to `sidecar.run_in_env`.
 - Keep the user manual in step with the code: a change to a config key, CLI flag, stage or output file updates the matching section of `docs/user-manual.md` in the same PR, and the option's docstring in `synthdata/config.py`.
 
 ## Layout
 
-- `synthdata/`: the pipeline. `config.py` (every option, with docs), `data.py` (load, clean, patient split), `data_readiness.py`, `imputation/`, `generation/` (`hpo.py`, `synthcity_backend.py`, `tabpfn_backend.py`, `class_quota.py`), `evaluation/` (`syntheval_eval.py`, `synthcity_eval.py`, `custom_eval.py`, `tstr.py`, `privacy_attacks.py`, `baselines.py`, `checks.py`, `report.py`), `compute.py` and `gpu_slots.py` (parallelism), `dashboard.py`, `plotting/`.
-- `scripts/`: CLI entry points (`synthdata-impute`, `-generate`, `-evaluate`, `-plot`, `-run`, `-dashboard`), plus `profile_hpo.py`, `hpo_analysis.py`, `gpu_concurrency.py`.
+- `synthdata/`: the pipeline. `config.py` (every option, with docs), `data.py` (load, clean, patient split), `data_readiness.py`, `imputation/`, `generation/` (`hpo.py`, `synthcity_backend.py`, `tabpfn_backend.py`, `class_quota.py`), `evaluation/` (`syntheval_eval.py`, `synthcity_eval.py`, `custom_eval.py`, `tstr.py`, `privacy_attacks.py`, `baselines.py`, `checks.py`, `report.py`), `compute.py` and `gpu_slots.py` (parallelism), `sensitivity.py` (tier of every output file, `sensitivity_index.csv`, export), `dashboard.py`, `plotting/`.
+- `scripts/`: CLI entry points (`synthdata-impute`, `-generate`, `-evaluate`, `-plot`, `-run`, `-dashboard`, `-export`), plus `profile_hpo.py`, `hpo_analysis.py`, `gpu_concurrency.py`.
 - `configs/`: `config_hepatitis.yaml` (quick, public), `config_sim.yaml` (simulated clinical data, ~680 columns), `config_loris.yaml` (~1090 columns).
 - `submodules/synthcity`, `submodules/syntheval`: our forks `alperkent-cmi/synthcity` and `alperkent-cmi/syntheval`, installed editable. A fix there is a commit on the fork's `main`, then a submodule bump here.
 - `tests/unit/` (`test_properties.py` holds the Hypothesis property tests of the invariants below), `tests/integration/` (real CLIs on the committed fixture `tests/integration/fixtures/clinic.csv`; see its README).
@@ -54,7 +56,7 @@ uv run synthdata-run --config configs/config_sim.yaml --detach            # long
 
 ## Config
 
-One YAML file per dataset is the single source of truth; `synthdata/config.py` defines and documents every key, and an unknown or renamed key raises. Main sections: `data` (paths, target, column roles from the variable schema, split, readiness), `imputation`, `generation` (models, `n_samples` where null = train size, `match_class_prior`, `n_replicates`, `hpo`), `compute` (workers, cores, memory, GPU slots), `evaluation` (metric lists, `class_averaging`, ranking weights), `plots`. Column types come only from the variable schema, never from guessing.
+One YAML file per dataset is the single source of truth; `synthdata/config.py` defines and documents every key, and an unknown or renamed key raises. Main sections: `data` (paths, target, column roles from the variable schema, split, readiness), `imputation`, `generation` (models, `n_samples` where null = train size, `match_class_prior`, `n_replicates`, `hpo`), `compute` (workers, cores, memory, GPU slots), `evaluation` (metric lists, `class_averaging`, ranking weights), `plots`, `disclosure` (`min_cell_count`, the smallest real count the shareable files print). Column types come only from the variable schema, never from guessing.
 
 ## Pipeline invariants
 
