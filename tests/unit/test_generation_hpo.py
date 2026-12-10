@@ -554,3 +554,21 @@ def test_an_interrupted_probe_resumes_with_new_start_up_trials(tmp_path):
     run_study("hpo_x", _auto_objective(), _auto_cfg(), tmp_path, 0, headroom=_AUTO_HEADROOM)
     draws = _draws("hpo_x", tmp_path)
     assert len(draws) == 8 and len(set(draws)) == 8
+
+
+def test_a_resumed_probe_and_the_main_study_do_not_share_a_stream(tmp_path):
+    # The probe is killed in its last start-up trial (left RUNNING) after one
+    # trial failed. Resumed, it holds four trials; the main study then also
+    # holds four (three counted by TPE), so both samplers are seeded for the
+    # same count and must still differ.
+    from synthdata.generation.hpo import create_study
+
+    probe = create_study("hpo_x_probe", _auto_cfg(), tmp_path, 0, random=True)
+    probe.optimize(_auto_objective(fail_calls=(2,)), n_trials=3, catch=(RuntimeError,))
+    killed = probe.ask()
+    killed.suggest_float("x", 0, 1)
+    killed.suggest_int("k", 1, 100)
+
+    run_study("hpo_x", _auto_objective(), _auto_cfg(), tmp_path, 0, headroom=_AUTO_HEADROOM)
+    draws = _draws("hpo_x", tmp_path)
+    assert len(draws) == 8 and len(set(draws)) == 8

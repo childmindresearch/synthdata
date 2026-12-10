@@ -1119,14 +1119,17 @@ def make_sampler(
     position, so a sampler that joins a study part-way (a resumed search, or
     the main study after the start-up trials were copied in) would draw the
     earlier random trials again, param for param. With ``n_existing > 0`` the
-    stream is therefore seeded from ``(seed, n_existing)`` through
+    stream is therefore seeded from ``(seed, n_existing, random)`` through
     ``numpy.random.SeedSequence``, which gives a new stream that is still a
-    function of the config seed and the point of the interruption. With no
-    earlier trials the seed is used as is, so an uninterrupted search is
-    unchanged.
+    function of the config seed and the point of the interruption. ``random``
+    is part of it because TPE's start-up draws come from a random sampler
+    with the TPE sampler's seed: a resumed probe and the main study can hold
+    the same number of trials and must not share a stream. With no earlier
+    trials the seed is used as is, so an uninterrupted search is unchanged.
     """
     if n_existing > 0:
-        seed = int(np.random.SeedSequence([seed, n_existing]).generate_state(1)[0])
+        entropy = [seed, n_existing, int(random)]
+        seed = int(np.random.SeedSequence(entropy).generate_state(1)[0])
     if random:
         return optuna.samplers.RandomSampler(seed=seed)
     with warnings.catch_warnings():
@@ -1168,9 +1171,9 @@ def create_study(
     )
     if n_existing := len(study.trials):
         study.sampler = make_sampler(hpo_cfg, seed, n_existing, random=random)
-        logger.info(
-            "[%s] resuming a study with %d trial(s); the sampler continues with a new "
-            "random stream seeded from the seed and that count",
+        logger.debug(
+            "[%s] loaded a study with %d trial(s); its sampler gets a new random "
+            "stream seeded from the seed and that count",
             study_name,
             n_existing,
         )
@@ -1425,7 +1428,12 @@ def warm_start_params(hpo_cfg: HPOConfig, study_name: str) -> list[dict]:
         key=lambda t: t.user_attrs[metric],
         reverse=True,
     )
-    return [dict(t.params) for t in ranked[: int(cfg.get("top_k", 3))]]
+    # With the values the trial held unsearched (hpo.search_params), so the
+    # config that is tried again is the one that scored well.
+    return [
+        {**t.user_attrs.get(HELD_PARAMS_ATTR, {}), **t.params}
+        for t in ranked[: int(cfg.get("top_k", 3))]
+    ]
 
 
 def _refit_top_k(
