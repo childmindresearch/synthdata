@@ -1390,14 +1390,29 @@ def choose_objective(
     return next(n for n in eligible if table[n]["reliability"] == top), table
 
 
+#: The trial system attribute in which Optuna's constrained samplers keep a
+#: trial's constraint values (``optuna.samplers._base._CONSTRAINTS_KEY``; a
+#: unit test checks the name against the installed Optuna).
+OPTUNA_CONSTRAINTS_KEY = "constraints"
+
+
 def _copy_trials(source: optuna.Study, target: optuna.Study, objective: str) -> None:
-    """Add ``source``'s finished trials to ``target`` valued by ``objective``."""
+    """Add ``source``'s finished trials to ``target`` valued by ``objective``.
+
+    Completed and pruned trials get the constraint values Optuna would have
+    stored had they run in ``target``: a constrained sampler writes them to a
+    system attribute after each trial it runs, and the probe's random sampler
+    does not. Without them TPE ranks a copied trial below every trial with
+    constraint values, whatever its score.
+    """
+    counted = (optuna.trial.TrialState.COMPLETE, optuna.trial.TrialState.PRUNED)
     for t in source.trials:
         if not t.state.is_finished():
             continue
         value = None
         if t.state == optuna.trial.TrialState.COMPLETE:
             value = t.user_attrs.get(objective, t.value)
+        system_attrs = {OPTUNA_CONSTRAINTS_KEY: _trial_constraints(t)} if t.state in counted else {}
         target.add_trial(
             optuna.trial.create_trial(
                 state=t.state,
@@ -1405,6 +1420,7 @@ def _copy_trials(source: optuna.Study, target: optuna.Study, objective: str) -> 
                 params=t.params,
                 distributions=t.distributions,
                 user_attrs=t.user_attrs,
+                system_attrs=system_attrs,
                 intermediate_values=t.intermediate_values,
             )
         )

@@ -572,3 +572,33 @@ def test_a_resumed_probe_and_the_main_study_do_not_share_a_stream(tmp_path):
     run_study("hpo_x", _auto_objective(), _auto_cfg(), tmp_path, 0, headroom=_AUTO_HEADROOM)
     draws = _draws("hpo_x", tmp_path)
     assert len(draws) == 8 and len(set(draws)) == 8
+
+
+def test_copied_start_up_trials_carry_constraint_values_for_tpe(tmp_path):
+    # Optuna's constrained TPE reads a trial's constraint values from a system
+    # attribute that only a sampler with constraints_func writes. The probe's
+    # random sampler does not, so the copies had none and TPE ranked every
+    # start-up trial, whatever its score, below any main-study trial.
+    import warnings
+
+    from optuna.samplers._base import _CONSTRAINTS_KEY
+
+    from synthdata.generation.hpo import OPTUNA_CONSTRAINTS_KEY
+
+    assert OPTUNA_CONSTRAINTS_KEY == _CONSTRAINTS_KEY
+    objective = _auto_objective(fail_calls=(2,))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        run_study("hpo_x", objective, _auto_cfg(), tmp_path, 0, headroom=_AUTO_HEADROOM)
+    assert not [w for w in caught if "constraint values" in str(w.message)]
+
+    study = optuna.load_study(study_name="hpo_x", storage=default_storage_url(tmp_path))
+    copied, native = study.trials[:4], study.trials[4:]
+    assert [t.state.name for t in copied] == ["COMPLETE", "FAIL", "COMPLETE", "COMPLETE"]
+    for trial in copied:
+        if trial.state == optuna.trial.TrialState.FAIL:
+            assert _CONSTRAINTS_KEY not in trial.system_attrs
+        else:
+            assert trial.system_attrs[_CONSTRAINTS_KEY] == _trial_constraints(trial)
+    # The same form Optuna stores for a trial the constrained sampler ran.
+    assert all(t.system_attrs[_CONSTRAINTS_KEY] == _trial_constraints(t) for t in native)
