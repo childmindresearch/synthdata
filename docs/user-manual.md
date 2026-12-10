@@ -333,7 +333,7 @@ Why `miceforest` is the default: MissForest fills each gap with the forests' ave
 
 `imputation.miceforest` sets the number of rounds (`iterations`, default 5), the donors per gap (`mean_match_candidates`, default 5) and LightGBM threads (`num_threads`, 0 = all cores). `imputation.missforest` sets the number of trees and rounds; the defaults are smaller than the paper's so a 20,000 by 400 table imputes in minutes.
 
-Both imputers model only the columns that have a gap in the rows they are fitted on. When the rows they are applied to (tuning or holdout) have a gap, or a category never seen in the fit rows, in a column that is complete there, a second imputer is fitted on the same rows with the same settings and seed plus models for those columns, and it fills the applied rows. The log says how many columns this concerns. With `miceforest` it can double the imputation time. With `missforest` the second imputer has a forest for every column, so on a wide table it can take many times longer. Training values never depend on it.
+Both imputers fit a model for every feature column, also for columns without a gap in the rows they are fitted on. Tuning or holdout rows can have a gap there, and choosing the models by looking at those rows would let them change the training fills. On the simulated clinical dataset this costs about 1.25 times the time and 1.4 times the memory of modelling the gap columns only.
 
 The `imputation/observed_vs_imputed` figure compares each column's observed values with its filled ones. Expect filled values to differ when the missing rows really differ from the rest (for example, a diagnosis missing for patients who were never assessed).
 

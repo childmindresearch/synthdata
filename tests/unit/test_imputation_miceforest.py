@@ -184,8 +184,9 @@ def test_holdout_gaps_in_a_train_complete_column_never_move_training_fills(
     """Which columns the applied rows have gaps in decides only how those rows are filled.
 
     ``x`` and ``colour`` are complete in the fit rows. Blanking them in the
-    applied rows needs two more models; before this fix those models went into
-    the one kernel and shifted its random draws, so every training fill moved.
+    applied rows needs two more models. Before this fix the kernel got those
+    models only when the applied rows had such gaps, and they shifted its
+    random draws, so every training fill moved. Now every column always has one.
     """
     from synthdata.imputation.pipeline import _fit_and_apply
 

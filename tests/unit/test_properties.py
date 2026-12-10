@@ -295,12 +295,12 @@ def test_holdout_rows_never_change_imputed_training_values(method, exact):
     default imputer (miceforest) and the two scikit-learn ones.
 
     Assumes: the same seed and config for both runs; a small table with two
-    continuous columns, one ordinal and one nominal. When the holdout has a
-    gap or an unseen level in a column that is complete in the training rows,
-    miceforest and missforest fit a second imputer with the extra models for
-    the holdout; the property shows that the training values come from the
-    first one and do not move. (Before that, miceforest used one kernel for
-    both, and this property failed as soon as a training column was complete.)
+    continuous columns, one ordinal and one nominal. miceforest and
+    missforest model every column, so a holdout with a gap or an unseen level
+    in a column that is complete in the training rows needs nothing the
+    training rows did not already decide. (Before that, miceforest's model set
+    followed the holdout's gaps, and this property failed as soon as a
+    training column was complete.)
     Comparison is exact for ``simple`` and ``miceforest``.
     For ``missforest`` it allows 1e-9: scikit-learn's random forest averages
     its trees in threads (``n_jobs=-1``) in whatever order they finish, so two

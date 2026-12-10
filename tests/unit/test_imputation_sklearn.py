@@ -80,11 +80,12 @@ class TestMissForest:
     def test_gaps_in_a_train_complete_nominal_column_are_predicted_from_the_row(
         self, make_config, make_dataset
     ):
-        """A column complete in the fit rows still gets a forest when applied rows need one.
+        """A column complete in the fit rows has a forest for gaps in applied rows.
 
         ``band`` has three levels of about a third each and follows ``x``. With
-        scikit-learn's ``skip_complete=True`` every applied gap got the first
-        level, "high" (the median of each one-hot indicator is 0).
+        scikit-learn's ``skip_complete=True``, used before this fix, every
+        applied gap got the first level, "high" (the median of each one-hot
+        indicator is 0).
         """
         from synthdata.imputation.pipeline import _fit_and_apply
 
@@ -101,11 +102,6 @@ class TestMissForest:
         fit_df = _blank(frame.iloc[:300], "y", list(range(0, 300, 10)))
         truth = frame.iloc[300:]
         apply_to = _blank(truth, "band", truth.index)
-
-        state, _ = sklearn_backend.fit(
-            fit_df, features, dataset.categorical_columns, dataset.nominal_columns, "missforest", 0
-        )
-        assert set(sklearn_backend.transform(state, apply_to)["band"]) == {"high"}
 
         fit_imputed, applied = _fit_and_apply(cfg, dataset, fit_df, apply_to, "cpu")
         assert (applied["band"] == truth["band"]).mean() > 0.9
