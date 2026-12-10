@@ -824,8 +824,16 @@ def decode_label_encoded_columns(df: pd.DataFrame, category_maps: dict) -> pd.Da
     return decoded
 
 
-def mask_outliers_as_missing(df: pd.DataFrame, columns: list, threshold: float) -> pd.DataFrame:
+def mask_outliers_as_missing(
+    df: pd.DataFrame, columns: list, threshold: float, fit_index: pd.Index | None = None
+) -> pd.DataFrame:
     """Set numeric values beyond ``threshold`` std-devs of their column mean to NaN.
+
+    The mean and standard deviation come from the rows in ``fit_index`` (all
+    rows when ``None``) and the rule is then applied to every row, like any
+    other preprocessing step fitted on training rows. The log reports how
+    many cells were masked, never the values: the most extreme
+    values of a column are the ones most likely to identify a patient.
 
     Plain (non-robust) mean/std, not a robust median/MAD-based z-score: many of
     this kind of column are zero-/mode-inflated ordinal-ish measures (e.g. a
@@ -857,19 +865,22 @@ def mask_outliers_as_missing(df: pd.DataFrame, columns: list, threshold: float) 
         if col not in out.columns or not pd.api.types.is_numeric_dtype(out[col]):
             continue
         series = out[col]
-        mean = series.mean()
-        std = series.std()
+        fitted = series if fit_index is None else series.loc[fit_index]
+        mean = fitted.mean()
+        std = fitted.std()
         if not std or np.isnan(std):
             continue
         z = (series - mean).abs() / std
         outliers = z > threshold
         if outliers.any():
+            n_fit = int(outliers.sum() if fit_index is None else outliers.loc[fit_index].sum())
             logger.info(
-                "Masking %d outlier value(s) in %r as missing (|z| > %.1f, e.g. %s)",
+                "Masking %d outlier value(s) in %r as missing (|z| > %.1f; %d of them in the "
+                "rows the mean and standard deviation come from)",
                 int(outliers.sum()),
                 col,
                 threshold,
-                series[outliers].tolist()[:5],
+                n_fit,
             )
             out.loc[outliers, col] = np.nan
     return out
@@ -1278,14 +1289,6 @@ def load_dataset(cfg: Config) -> Dataset:
     columns_to_cast = categorical_columns + ([target_column] if target_is_categorical else [])
     df = cast_integer_like_columns(df, columns_to_cast)
 
-    if cfg.data.outlier_zscore_threshold is not None and cfg.data.outlier_columns:
-        outlier_columns = [
-            c
-            for c in cfg.data.outlier_columns
-            if c in feature_columns and c not in categorical_columns
-        ]
-        df = mask_outliers_as_missing(df, outlier_columns, cfg.data.outlier_zscore_threshold)
-
     for key in ("quasi_identifier_columns", "sensitive_columns", "protected_columns"):
         missing = [c for c in getattr(cfg.data, key) or [] if c not in df.columns]
         if missing:
@@ -1318,6 +1321,18 @@ def load_dataset(cfg: Config) -> Dataset:
     train_only, tuning_index, holdout_index = split_by_patient(
         df, patient_ids, fractions, seed=cfg.seed, strata=strata
     )
+    if cfg.data.outlier_zscore_threshold is not None and cfg.data.outlier_columns:
+        # After the split, with the mean and standard deviation of the
+        # search-train rows only, so no tuning or holdout value decides what
+        # is masked. The split itself is drawn from the recorded values.
+        outlier_columns = [
+            c
+            for c in cfg.data.outlier_columns
+            if c in feature_columns and c not in categorical_columns
+        ]
+        df = mask_outliers_as_missing(
+            df, outlier_columns, cfg.data.outlier_zscore_threshold, fit_index=train_only
+        )
     missing_indicator_columns = {}
     missing_block_columns = {}
     indicator_only_values = pd.DataFrame(index=df.index)

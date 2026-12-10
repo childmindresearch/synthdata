@@ -220,9 +220,14 @@ def _train_and_two_holdouts(draw):
     The holdouts differ in size (down to one row), values, share of missing
     cells (none to all) and nominal levels (including one the training rows
     never have), which are the ways holdout rows could reach a fitted imputer.
+    In some cases one or two training columns have no gap at all, so a
+    holdout with gaps there needs models the training rows alone would not.
     """
     rng = np.random.default_rng(draw(st.integers(0, 2**31 - 1)))
-    train = _clinic_like(rng, draw(st.integers(24, 40)), ("a", "b", "c"), 0.25)
+    n_train = draw(st.integers(24, 40))
+    train = _clinic_like(rng, n_train, ("a", "b", "c"), 0.25)
+    complete = draw(st.lists(st.sampled_from(FEATURES), max_size=2, unique=True))
+    train[complete] = _clinic_like(rng, n_train, ("a", "b", "c"), 0.0)[complete]
     # Every column needs an observed training value to be imputed at all.
     for column in FEATURES:
         if train[column].isna().all():
@@ -290,10 +295,13 @@ def test_holdout_rows_never_change_imputed_training_values(method, exact):
     default imputer (miceforest) and the two scikit-learn ones.
 
     Assumes: the same seed and config for both runs; a small table with two
-    continuous columns, one ordinal and one nominal. miceforest is told which
-    columns the holdout needs a model for, so which columns are modelled does
-    depend on the holdout; the property shows that this does not move any
-    training value. Comparison is exact for ``simple`` and ``miceforest``.
+    continuous columns, one ordinal and one nominal. When the holdout has a
+    gap or an unseen level in a column that is complete in the training rows,
+    miceforest and missforest fit a second imputer with the extra models for
+    the holdout; the property shows that the training values come from the
+    first one and do not move. (Before that, miceforest used one kernel for
+    both, and this property failed as soon as a training column was complete.)
+    Comparison is exact for ``simple`` and ``miceforest``.
     For ``missforest`` it allows 1e-9: scikit-learn's random forest averages
     its trees in threads (``n_jobs=-1``) in whatever order they finish, so two
     runs on identical input already differ in the last bit (about 1e-16), with

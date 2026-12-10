@@ -271,7 +271,7 @@ Stage 1 runs inside `synthdata-impute`. It loads the data, cleans it, assigns co
 - `data.source` is `uci` (download by `uci_id`), `csv` or `parquet` (read `data.path`).
 - `data.drop_columns` removes columns no model should see, such as free text or encounter numbers.
 - `data.drop_rows_missing_target: true` drops rows with no target value. Every later stage needs a known target.
-- `data.outlier_zscore_threshold` with `data.outlier_columns` turns sentinel codes (such as a lone 999 in a 0 to 30 scale) into missing values. List only columns you know contain such codes.
+- `data.outlier_zscore_threshold` with `data.outlier_columns` turns sentinel codes (such as a lone 999 in a 0 to 30 scale) into missing values. List only columns you know contain such codes. The mean and standard deviation that define "far" come from the search-train rows only, after the split; the same rule then masks tuning and holdout cells, which are imputed like any other gap. The log counts masked cells and does not print their values.
 - The variable schema (`data.variable_schema_path`) must list every remaining feature and the target exactly once. The run stops if a column is missing, duplicated or no longer in the data.
 
 ### Data readiness check
@@ -333,6 +333,8 @@ Why `miceforest` is the default: MissForest fills each gap with the forests' ave
 
 `imputation.miceforest` sets the number of rounds (`iterations`, default 5), the donors per gap (`mean_match_candidates`, default 5) and LightGBM threads (`num_threads`, 0 = all cores). `imputation.missforest` sets the number of trees and rounds; the defaults are smaller than the paper's so a 20,000 by 400 table imputes in minutes.
 
+Both imputers model only the columns that have a gap in the rows they are fitted on. When the rows they are applied to (tuning or holdout) have a gap, or a category never seen in the fit rows, in a column that is complete there, a second imputer is fitted on the same rows with the same settings and seed plus models for those columns, and it fills the applied rows. The log says how many columns this concerns. It can double the imputation time; training values never depend on it.
+
 The `imputation/observed_vs_imputed` figure compares each column's observed values with its filled ones. Expect filled values to differ when the missing rows really differ from the rest (for example, a diagnosis missing for patients who were never assessed).
 
 ### No leakage from held-out rows
@@ -346,7 +348,7 @@ In both cases the rows being scored never influence how values are filled. `impu
 
 ### Rounding
 
-`round_to_int_default: true` rounds every imputed feature to a whole number unless `round_rules` gives it a number of decimals (for example `{BILIRUBIN: 2}`). Set it to `false` when your features are genuinely continuous.
+`round_to_int_default: true` rounds every imputed value to a whole number unless `round_rules` gives its column a number of decimals (for example `{BILIRUBIN: 2}`). Only the cells the imputer filled are rounded; recorded values are never changed. Set it to `false` when your features are genuinely continuous: with `true`, a column whose recorded values have decimals gets whole-number fills and a warning.
 
 ### Missingness indicators
 

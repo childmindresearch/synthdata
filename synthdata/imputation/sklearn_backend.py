@@ -93,8 +93,19 @@ def fit(
     method: str,
     seed: int,
     missforest_cfg: MissForestConfig | None = None,
+    model_complete: bool = False,
 ) -> tuple[FittedImputer, pd.DataFrame]:
-    """Fit the imputer on ``fit_df`` and return it with ``fit_df`` imputed."""
+    """Fit the imputer on ``fit_df`` and return it with ``fit_df`` imputed.
+
+    ``model_complete`` (missforest only) also fits a forest for every column
+    that is complete in ``fit_df``, which is scikit-learn's default
+    (``skip_complete=False``). It is needed when rows passed to
+    :func:`transform` have gaps in such a column: without a forest,
+    scikit-learn fills them with the column's median alone, and for a one-hot
+    encoded nominal column every indicator's median is 0 unless one category
+    has most of the rows, so the fill would be the first category whatever
+    the row looks like.
+    """
     categorical = set(categorical_columns)
     categories = {
         column: pd.Index(sorted(fit_df[column].dropna().unique()))
@@ -128,7 +139,7 @@ def fit(
             max_iter=cfg.max_iter,
             n_nearest_features=cfg.n_nearest_features,
             initial_strategy="median",
-            skip_complete=True,
+            skip_complete=not model_complete,
             keep_empty_features=True,
             random_state=seed,
         ).fit(encoded)

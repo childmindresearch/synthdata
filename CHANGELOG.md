@@ -4,6 +4,26 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.38.0 (2026-12-10)
+
+Four imputation fixes from the 2026-12-09 pipeline review. Imputed data can change, so the imputation cache is rebuilt on the next run and results need a new experiment id. Reasons and evidence are in `docs/verification.md` (Imputation table).
+
+### Fixed
+
+- **miceforest (default imputer): holdout gaps no longer move training fills.** When the tuning or holdout rows had a gap, or an unseen category, in a column that is complete in the rows the imputer is fitted on, the extra models shifted the kernel's random draws and every imputed training value changed, as with another seed. Training rows are now filled by a kernel that depends on them alone; a second kernel with the same rows, settings and seed plus the extra models fills the other rows. Imputation can take up to twice as long when this applies (the log says for how many columns). Results change only for data where it applies.
+- **missforest: gaps in a column that is complete in the fit rows are predicted.** Such gaps in tuning or holdout rows were filled with the column median alone, which for a nominal column with more than two levels meant the alphabetically first level in every gap. They now get a forest's prediction, through a second imputer as above.
+- **Rounding touches imputed cells only.** `imputation.round_rules` and `round_to_int_default` used to round recorded values as well; with the default `round_to_int_default: true`, a continuous column without a rule became whole numbers in every row. Recorded values are now kept as recorded. A warning names columns that get whole-number fills next to recorded decimals.
+- **Outlier masking (`data.outlier_zscore_threshold`, opt-in) uses search-train statistics.** The mean and standard deviation came from all rows before the split, holdout included. They now come from the search-train rows after the split, and the rule is applied to every row. The log reports counts and no longer prints masked values.
+
+### Changed
+
+- The imputation cache key has a revision field, so imputed files written by earlier versions are rebuilt.
+- `docs/user-manual.md`, `docs/verification.md`, the config docstrings and AGENTS.md describe the behaviour above. No config key or output file was added, renamed or removed.
+
+### Needs running
+
+- Golden regression check and re-record on the Linux GPU box if the fixture's numbers moved.
+
 ## 0.36.2 (2026-12-09)
 
 Property-based tests of the pipeline invariants. No pipeline behaviour, config key or output changes; results stay comparable and no golden re-record is needed.

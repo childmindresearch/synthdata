@@ -605,6 +605,69 @@ class TestMaskOutliersAsMissing:
         assert np.isnan(out["x"].iloc[-1])  # 999 masked
         assert out["x"].iloc[-2] == 30  # legitimate boundary value kept
 
+    def test_statistics_come_from_the_fit_rows_only(self, caplog):
+        # Rows 0-25 are the fit rows. A holdout sentinel is masked by their
+        # mean and standard deviation; with the holdout's extreme rows in the
+        # statistics, the fit rows' 30 would survive or fall depending on them.
+        fit_values = [0] * 20 + [1] * 5 + [30]
+        fit_index = pd.RangeIndex(len(fit_values))
+        calm = pd.DataFrame({"x": [*fit_values, 1, 0]})
+        wild = pd.DataFrame({"x": [*fit_values, 999, -999]})
+        with caplog.at_level(logging.INFO, logger="synthdata.data"):
+            out_calm = mask_outliers_as_missing(calm, ["x"], 3.0, fit_index=fit_index)
+            out_wild = mask_outliers_as_missing(wild, ["x"], 3.0, fit_index=fit_index)
+        pd.testing.assert_series_equal(out_calm.loc[fit_index, "x"], out_wild.loc[fit_index, "x"])
+        assert out_wild["x"].iloc[-2:].isna().all()
+        assert out_calm["x"].iloc[-2:].notna().all()
+        # The log counts masked cells and never prints a value.
+        assert "999" not in caplog.text
+        assert "outlier value(s)" in caplog.text
+
+    def test_load_dataset_masks_with_search_train_statistics(self, tmp_path):
+        from synthdata.config import Config, DataConfig
+        from synthdata.data import load_dataset
+
+        rng = np.random.default_rng(0)
+        n = 200
+        frame = pd.DataFrame(
+            {
+                "days": rng.integers(0, 30, n).astype(float),
+                "other": rng.normal(size=n),
+                "target": rng.integers(0, 2, n),
+            }
+        )
+
+        def load(values):
+            path = tmp_path / "raw.csv"
+            values.to_csv(path, index=False)
+            cfg = Config(
+                name="outliers",
+                data=DataConfig(
+                    source="csv",
+                    path=str(path),
+                    target_column="target",
+                    nominal_columns=[],
+                    data_dir=str(tmp_path / "derived"),
+                    outlier_zscore_threshold=4.0,
+                    outlier_columns=["days"],
+                ),
+            )
+            return load_dataset(cfg)
+
+        plain = load(frame)
+        assert plain.full_df["days"].notna().all()
+        holdout, search_train = plain.test_df.index, plain.search_train_df.index
+        # Sentinels in the holdout: masked there, and no training cell changes.
+        shifted = frame.copy()
+        shifted.loc[holdout[:3], "days"] = 999.0
+        loaded = load(shifted)
+        assert loaded.test_df.index.equals(holdout)
+        assert loaded.full_df.loc[holdout[:3], "days"].isna().all()
+        pd.testing.assert_frame_equal(loaded.train_df, plain.train_df)
+        # A sentinel in the search-train rows is masked as before.
+        shifted.loc[search_train[0], "days"] = 999.0
+        assert np.isnan(load(shifted).full_df.loc[search_train[0], "days"])
+
 
 class TestLoadLocalFile:
     """``_load_local_file`` dispatches on the file extension (CSV vs. Parquet),
