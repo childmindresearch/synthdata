@@ -35,7 +35,7 @@ from synthdata.evaluation.privacy_attacks import (
     protected_group_masks,
     run_privacy_attack_evaluation,
 )
-from synthdata.evaluation.tstr import TSTRScores, target_classes, tstr_scores
+from synthdata.evaluation.tstr import TSTRScores, _label_codes, target_classes, tstr_scores
 from synthdata.utils import get_logger, split_replicate_name
 
 logger = get_logger(__name__)
@@ -211,15 +211,15 @@ def tstr_and_tsts_scores(
     by the target with the first seed (unstratified when a class has fewer
     than two rows). It says how learnable the target is inside the synthetic
     data; next to TSTR it shows whether that signal carries over to real rows.
-    None when the synthetic data has too few rows to split.
+    None when the synthetic data has too few rows to split, holds a single
+    class, or the TSTS fit fails: TSTS is an unranked diagnostic and never
+    costs a model its TSTR (see :func:`_tsts_scores`).
 
     ``groups`` (one patient id per row, aligned with ``synthetic_df``) keeps
     each patient on one side of the split. Only real rows have patients (the
     train copy): split by row, a patient's other encounters sit on both
     sides and the classifier partly recognises people it has seen.
     """
-    from sklearn.model_selection import train_test_split
-
     tstr = tstr_scores(
         synthetic_df,
         test_df,
@@ -231,17 +231,45 @@ def tstr_and_tsts_scores(
         xgb_params=xgb_params,
         keep_rows=True,
     )
+    try:
+        tsts = _tsts_scores(
+            synthetic_df, target, nominal_columns, classes, seeds, groups, ordinal, xgb_params
+        )
+    except Exception as err:  # noqa: BLE001 -- an unranked diagnostic must not cost the ranked TSTR
+        logger.warning(
+            "[custom] TSTS could not be scored (%s: %s); TSTR is kept", type(err).__name__, err
+        )
+        tsts = None
+    return tstr, tsts
+
+
+def _tsts_scores(
+    synthetic_df, target, nominal_columns, classes, seeds, groups, ordinal, xgb_params
+) -> TSTRScores | None:
+    """TSTS of one synthetic dataset; None when it cannot be split or says nothing.
+
+    Rows whose target is outside ``classes`` are left out first, as TSTR
+    leaves them out of its fit. With one class left there is nothing to
+    learn: every score-side row has that class, the macro scores average
+    over the classes present and would read as a perfect 1.
+    """
+    from sklearn.model_selection import train_test_split
+
+    valid = _label_codes(synthetic_df[target], classes).notna().to_numpy()
+    if not valid.all():
+        synthetic_df = synthetic_df[valid]
+        groups = groups[valid] if groups is not None else None
     counts = synthetic_df[target].value_counts()
-    if len(synthetic_df) < 10:
-        return tstr, None
-    stratify = synthetic_df[target] if len(counts) > 1 and counts.min() >= 2 else None
+    if len(synthetic_df) < 10 or len(counts) < 2:
+        return None
+    stratify = synthetic_df[target] if counts.min() >= 2 else None
     if groups is not None:
         fit_df, score_df = _grouped_split(synthetic_df, target, groups, seeds[0])
     else:
         fit_df, score_df = train_test_split(
             synthetic_df, test_size=TSTS_SCORE_FRACTION, random_state=seeds[0], stratify=stratify
         )
-    tsts = tstr_scores(
+    return tstr_scores(
         fit_df,
         score_df,
         target,
@@ -251,7 +279,6 @@ def tstr_and_tsts_scores(
         ordinal=ordinal,
         xgb_params=xgb_params,
     )
-    return tstr, tsts
 
 
 def run_tstr_evaluation(

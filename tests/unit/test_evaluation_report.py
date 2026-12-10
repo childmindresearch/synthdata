@@ -4,6 +4,7 @@ generation from a combined table + extras dict.
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -442,3 +443,66 @@ def test_ranking_marks_every_candidate_on_or_off_the_pareto_front(make_config, m
         if line.startswith("| ") and not line.startswith("| ---")
     }
     assert rows == {"model_a": "yes", "model_b": "no", "baseline_marginals": ""}
+
+
+def _bootstrap_summary(combined):
+    """A ranking summary with bootstrap columns, as evaluation saves it."""
+    from synthdata.evaluation.combine import summarize_replicates
+
+    models = sorted({name.split("__")[0] for name in combined.index})
+    rng = np.random.default_rng(0)
+    draws = {
+        dim: pd.DataFrame({m: rng.normal(1.0 - 0.3 * i, 0.01, 200) for i, m in enumerate(models)})
+        for dim in ("overall", "utility", "privacy")
+    }
+    return summarize_replicates(combined, draws=draws)
+
+
+def test_report_rebuilt_from_disk_keeps_the_bootstrap_ranking(make_config, make_dataset):
+    # synthdata-plot rebuilds the report without the in-memory summary. It
+    # used to recompute Student-t intervals and Welch ties from the combined
+    # table, so the rewritten report disagreed with ranking_summary.csv.
+    cfg = make_config()
+    dataset = make_dataset()
+    combined = pd.DataFrame(index=["a", "a__rep1", "b", "b__rep1", "c", "c__rep1"])
+    combined[("__all__", "overall", "rank")] = [1.0, 1.02, 0.7, 0.72, 0.4, 0.42]
+    combined[("__all__", "utility", "rank")] = [1.0, 1.02, 0.7, 0.72, 0.4, 0.42]
+    combined[("__all__", "privacy", "rank")] = [1.0, 1.02, 0.7, 0.72, 0.4, 0.42]
+    combined.columns = pd.MultiIndex.from_tuples(combined.columns)
+    summary = _bootstrap_summary(combined)
+    eval_dir = Path(cfg.evaluation.output_dir)
+    eval_dir.mkdir(parents=True, exist_ok=True)
+    summary.to_csv(eval_dir / "ranking_summary.csv")
+    first = build_evaluation_report(cfg, dataset, combined, {"ranking_summary": summary})
+    # What run_plots passes: the generation folder's datasets, no summary.
+    rebuilt = build_evaluation_report(
+        cfg, dataset, combined, {"selected_datasets": {"a": None, "stray": None}}
+    )
+    assert _section(rebuilt, "2. Ranking") == _section(first, "2. Ranking")
+    assert "bootstrap draws" in _section(rebuilt, "2. Ranking")
+    assert "Welch" not in _section(rebuilt, "2. Ranking")
+    assert "behind best" in _section(rebuilt, "2. Ranking")
+    assert "**Models evaluated (6)**" in rebuilt
+    assert "stray" not in rebuilt
+
+    # A summary of other models is not this evaluation's: recompute, as before.
+    summary.rename(index={"c": "other"}).to_csv(eval_dir / "ranking_summary.csv")
+    fallback = build_evaluation_report(cfg, dataset, combined, {})
+    assert "Welch" in _section(fallback, "2. Ranking")
+
+
+def test_report_says_which_primary_metrics_had_no_noise_model():
+    from synthdata.evaluation.report import _noise_note
+
+    kept = pd.DataFrame(
+        {
+            "metric": ["tstr_macro_auprc", "anonymeter_inference_risk", "corr_mat_diff", "other"],
+            "noise_model": ["holdout resample", "attack sampling", "seed replicates only", "none"],
+        }
+    )
+    text = "\n".join(_noise_note(kept))
+    assert "`tstr_macro_auprc`: holdout resample" in text
+    assert "`corr_mat_diff` has no noise model of its own" in text
+    assert "`other` is the same number in every bootstrap draw" in text
+    assert _noise_note(kept.drop(columns="noise_model")) == []
+    assert _noise_note(kept.assign(noise_model=None)) == []

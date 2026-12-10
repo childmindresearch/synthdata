@@ -30,7 +30,7 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 
-from synthdata.utils import get_logger
+from synthdata.utils import category_labels, get_logger
 
 logger = get_logger(__name__)
 
@@ -194,7 +194,12 @@ def _encode(
 
     def encode(df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
-        df[one_hot] = df[one_hot].astype(str)
+        # Codes are matched as labels with 1 and 1.0 the same category: as
+        # plain text, a fit set holding a nominal column as floats and scored
+        # rows holding it as integers share no level, and the scored rows'
+        # one-hot columns for it would all be 0.
+        for column in one_hot:
+            df[column] = category_labels(df[column])
         return pd.get_dummies(df, columns=one_hot, dtype=float)
 
     x_train = encode(train)

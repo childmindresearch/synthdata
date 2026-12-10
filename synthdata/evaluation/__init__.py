@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from synthdata.config import Config
-from synthdata.data import Dataset, in_reference_order
+from synthdata.data import Dataset, in_reference_dtypes, in_reference_order
 from synthdata.evaluation import (
     artifacts,
     baselines,
@@ -38,6 +38,21 @@ def select_models(
             "Requested evaluation models not found among generated datasets: %s", missing
         )
     return {k: v for k, v in synthetic_datasets.items() if k in cfg.evaluation.models}
+
+
+def _write_or_remove(table: pd.DataFrame | None, path: Path, **to_csv) -> None:
+    """Write ``table`` to ``path``, or delete the file when there is nothing to write.
+
+    The report and the model cards read these tables back from the folder.
+    A table an earlier evaluation of the same experiment wrote, and this one
+    did not (its evaluator is now off, or failed for every model), would
+    otherwise be shown next to the new results as if it belonged to them.
+    """
+    if table is not None and not table.empty:
+        table.to_csv(path, **to_csv)
+    elif path.exists():
+        logger.info("[evaluation] removing %s, left by an earlier evaluation", path.name)
+        path.unlink()
 
 
 def run_evaluation(
@@ -90,9 +105,11 @@ def run_evaluation(
         )
     # Every framework below gets the real splits' column order: scikit-learn
     # refuses permuted feature names, and metrics that drop to arrays would
-    # silently compare different columns.
+    # silently compare different columns. Numeric columns also get the real
+    # dtype where no value changes, so integer codes stored as floats are
+    # not read as other categories by metrics that compare text or hashes.
     selected_datasets = {
-        name: in_reference_order(frame, train_df)
+        name: in_reference_dtypes(in_reference_order(frame, train_df), train_df, name)
         for name, frame in {**selected_datasets, **built}.items()
     }
     model_names = sorted(selected_datasets)
@@ -153,8 +170,7 @@ def run_evaluation(
         benchmark_results, benchmark_ranks = syntheval_eval.merge_binary_target_results(
             benchmark_results, benchmark_ranks, ovr_results, ovr_ranks
         )
-        if ovr_per_class is not None and not ovr_per_class.empty:
-            ovr_per_class.to_csv(output_dir / "ovr_per_class.csv")
+    _write_or_remove(ovr_per_class, output_dir / "ovr_per_class.csv")
 
     if eval_cfg.class_averaging == "binary" and eval_cfg.binary_target.enabled:
         binary_results, binary_ranks = syntheval_eval.run_binary_target_syntheval_evaluation(
@@ -186,8 +202,7 @@ def run_evaluation(
         xgb_params=eval_cfg.xgboost_params,
     )
     tstr_table = custom_eval.build_tstr_table(tstr_result)
-    if not tstr_table.empty:
-        tstr_table.to_csv(output_dir / "tstr_holdout.csv")
+    _write_or_remove(tstr_table, output_dir / "tstr_holdout.csv")
 
     privacy_result = custom_eval.run_privacy_evaluation(
         selected_datasets,
@@ -198,11 +213,9 @@ def run_evaluation(
         compute_cfg=cfg.compute,
     )
     privacy_attacks_table = (privacy_result or {}).get("attacks")
-    if privacy_attacks_table is not None and not privacy_attacks_table.empty:
-        privacy_attacks_table.to_csv(output_dir / "privacy_attacks.csv", index=False)
+    _write_or_remove(privacy_attacks_table, output_dir / "privacy_attacks.csv", index=False)
     privacy_subgroups_table = (privacy_result or {}).get("subgroups")
-    if privacy_subgroups_table is not None and not privacy_subgroups_table.empty:
-        privacy_subgroups_table.to_csv(output_dir / "privacy_subgroups.csv", index=False)
+    _write_or_remove(privacy_subgroups_table, output_dir / "privacy_subgroups.csv", index=False)
 
     fairness_gap_result = custom_eval.run_fairness_gap_evaluation(
         selected_datasets,
@@ -213,11 +226,14 @@ def run_evaluation(
         xgb_params=eval_cfg.xgboost_params,
     )
     fairness_gap_table = fairness_gaps.build_fairness_gap_table(fairness_gap_result)
-    if not fairness_gap_table.empty:
-        fairness_gap_table.to_csv(output_dir / "fairness_gaps.csv")
-        fairness_gaps.build_fairness_gap_detail(fairness_gap_result).to_csv(
-            output_dir / "fairness_gaps_by_group.csv", index=False
-        )
+    _write_or_remove(fairness_gap_table, output_dir / "fairness_gaps.csv")
+    _write_or_remove(
+        fairness_gaps.build_fairness_gap_detail(fairness_gap_result)
+        if not fairness_gap_table.empty
+        else None,
+        output_dir / "fairness_gaps_by_group.csv",
+        index=False,
+    )
 
     combined = combine.build_combined_table(
         synthcity_results,
@@ -235,6 +251,7 @@ def run_evaluation(
     draws = None
     spec = combined.attrs.get("primary_spec")
     if spec is not None:
+        rows = None
         if eval_cfg.ranking_bootstrap > 0:
             holdout_keys = (
                 dataset.patient_ids.loc[test_df.index].to_numpy()
@@ -270,7 +287,23 @@ def run_evaluation(
                 )
                 draws = bootstrap(combined) if "primary_spec" in combined.attrs else None
         if "primary_spec" in combined.attrs:
-            primary.primary_table(combined).to_csv(output_dir / primary.PRIMARY_FILENAME)
+            # Which noise each kept metric had in the draws, so a reader can
+            # tell a separation that was tested from one that rests on the
+            # baselines' order alone.
+            noise = primary.noise_models(combined.attrs["primary_spec"], rows, list(combined.index))
+            combined.attrs["primary_noise"] = noise
+            untested = sorted(m for m, label in noise.items() if label == primary.NOISE_NONE)
+            if untested and rows is not None:
+                logger.warning(
+                    "[ranking] no noise estimate for the baselines' gap on %s (one seed "
+                    "replicate and no noise model of its own): its scale rests on the "
+                    "baselines' order alone",
+                    untested,
+                )
+    _write_or_remove(
+        primary.primary_table(combined) if "primary_spec" in combined.attrs else None,
+        output_dir / primary.PRIMARY_FILENAME,
+    )
     combined.to_csv(output_dir / "combined_evaluation.csv")
     directions = combined.attrs.get("metric_directions")
     if directions is not None:
@@ -287,6 +320,7 @@ def run_evaluation(
             cfg.generation.match_class_prior,
             screens=cfg.generation.hpo.constraints,
             seed=cfg.seed,
+            baselines=list(eval_cfg.baselines),
         )
         if eval_cfg.dependency_rules:
             from synthdata.dependencies import evaluate_rules
@@ -299,7 +333,7 @@ def run_evaluation(
                 )
             except Exception as exc:  # noqa: BLE001 -- a check must never stop the evaluation
                 logger.warning("[checks] dependency rules could not be scored: %s", exc)
-        checks_table.to_csv(output_dir / "checks.csv", index=False)
+    _write_or_remove(checks_table, output_dir / "checks.csv", index=False)
 
     artifact_manifest = artifacts.persist_evaluation_artifacts(
         output_dir,

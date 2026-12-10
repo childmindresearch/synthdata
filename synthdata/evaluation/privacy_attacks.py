@@ -36,7 +36,7 @@ from synthdata.compute import run_per_model
 from synthdata.config import ComputeConfig
 from synthdata.data import Dataset
 from synthdata.evaluation.primary import mia_rows
-from synthdata.utils import get_logger
+from synthdata.utils import category_labels, get_logger
 
 logger = get_logger(__name__)
 
@@ -473,19 +473,19 @@ class AttackRisk:
     #: False when Anonymeter flags the analysis as untrustworthy: the attack
     #: did no better than random guessing, or the control attack always won.
     reliable: bool
+    #: The counts behind the rates: attacks run on the training targets and
+    #: how many succeeded, the same for the control targets, and the
+    #: confidence level of the estimate. The ranking bootstrap redraws the
+    #: risk from them (evaluation.primary.anonymeter_risk_draws).
+    n_attacks: int | None = None
+    n_success: int | None = None
+    n_control_attacks: int | None = None
+    n_control_success: int | None = None
+    confidence_level: float | None = None
 
 
-def _as_labels(series: pd.Series) -> pd.Series:
-    """Categorical codes as strings, with 1.0 and 1 the same label."""
-
-    def _label(value):
-        if pd.isna(value):
-            return "nan"
-        if isinstance(value, float | np.floating) and float(value).is_integer():
-            return str(int(value))
-        return str(value)
-
-    return series.map(_label)
+#: Categorical codes as strings, with 1.0 and 1 the same label.
+_as_labels = category_labels
 
 
 def _anonymeter_frame(frame: pd.DataFrame, categorical: list) -> pd.DataFrame:
@@ -514,6 +514,11 @@ def _risk(evaluator, attack: str, secret: str | None, confidence_level: float) -
         baseline_rate=baseline_rate,
         control_rate=control_rate,
         reliable=attack_rate > baseline_rate and control_rate < 1,
+        n_attacks=int(results.n_attacks_ori),
+        n_success=int(results.n_success),
+        n_control_attacks=int(results.n_attacks_control),
+        n_control_success=int(results.n_control),
+        confidence_level=float(confidence_level),
     )
 
 

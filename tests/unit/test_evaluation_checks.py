@@ -151,3 +151,49 @@ def test_baseline_checks_read_the_composite_when_the_primary_scores_rank():
     table = pd.DataFrame(_baseline_checks(combined))
     assert len(table) == 2
     assert (table["status"] == "warn").all(), table
+
+
+def _with_metrics(scores: dict, privacy_metric: dict) -> pd.DataFrame:
+    """As ``_combined`` plus one raw privacy metric column."""
+    frame = _combined(scores)
+    frame[("custom", "privacy", "distance_mia_auc")] = pd.Series(privacy_metric)
+    return frame
+
+
+def test_a_configured_baseline_that_is_absent_is_reported_not_skipped():
+    from synthdata.evaluation.checks import _baseline_checks
+
+    combined = _combined({"ctgan": (0.6, 0.6, 0.7), "tvae": (0.5, 0.5, 0.6)})
+    # Callers that do not pass the configured baselines get no row, as before.
+    assert _baseline_checks(combined) == []
+    rows = pd.DataFrame(_baseline_checks(combined, ["train_copy", "marginals"]))
+    assert sorted(rows["check"]) == [
+        "train_copy_beats_marginals_on_tstr",
+        "train_copy_beats_marginals_on_utility",
+        "train_copy_has_the_lowest_privacy",
+    ]
+    assert (rows["status"] == "warn").all()
+    assert rows["detail"].str.startswith("check could not run").all()
+    # A run configured without baselines has nothing to check.
+    assert _baseline_checks(combined, []) == []
+
+
+def test_a_copy_that_no_privacy_metric_scored_does_not_pass_the_privacy_check():
+    from synthdata.evaluation.checks import _baseline_checks
+
+    scores = {
+        # Its missing metrics score worst, so the composite puts it at 0.
+        "baseline_train_copy": (1.0, 0.0, 0.8),
+        "baseline_marginals": (0.0, 1.0, 0.5),
+        "ctgan": (0.6, 0.6, 0.7),
+    }
+    scored = {"baseline_train_copy": 0.9, "baseline_marginals": 0.5, "ctgan": 0.6}
+    ran = pd.DataFrame(_baseline_checks(_with_metrics(scores, scored), ["train_copy", "marginals"]))
+    assert (ran["status"] == "pass").all()
+    failed = {**scored, "baseline_train_copy": np.nan}
+    rows = pd.DataFrame(
+        _baseline_checks(_with_metrics(scores, failed), ["train_copy", "marginals"])
+    )
+    privacy = rows[rows["check"] == "train_copy_has_the_lowest_privacy"].iloc[0]
+    assert privacy["status"] == "warn"
+    assert "baseline_train_copy has no privacy metric" in privacy["detail"]

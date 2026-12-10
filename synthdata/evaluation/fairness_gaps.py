@@ -81,6 +81,8 @@ class FairnessGaps:
     holdout_pred: np.ndarray | None = None
     real_pred: np.ndarray | None = None
     masks: dict = dataclasses.field(default_factory=dict)
+    #: Number of target classes the gap errors average over.
+    n_classes: int | None = None
 
 
 def balanced_accuracy_interval(
@@ -198,6 +200,7 @@ def fairness_gap_scores(
         holdout_pred=y_syn,
         real_pred=np.asarray(real_predictions),
         masks={key: np.asarray(mask, dtype=bool) for key, mask in masks.items()},
+        n_classes=len(classes),
     )
 
 

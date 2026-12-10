@@ -5,8 +5,9 @@ baselines, what to be careful about), then walks through ranking, utility,
 privacy evidence, fairness and data preparation, embedding every plot that
 exists and linking every table behind it. A file index at the end lists every
 output of the run. ``synthdata-evaluate`` writes it and ``synthdata-plot``
-rewrites it once the plots exist; tables the caller did not pass are read back
-from the evaluation directory, so both writes give the same page.
+rewrites it once the plots exist; tables the caller did not pass (the
+ranking summary with its bootstrap intervals among them) are read back from
+the evaluation directory, so both writes give the same page.
 """
 
 import os
@@ -25,7 +26,12 @@ from synthdata.evaluation.combine import (
 )
 from synthdata.evaluation.fairness_gaps import FAIRNESS_GAP_METRICS, FAIRNESS_SIGNAL_COLUMN
 from synthdata.evaluation.model_cards import CARDS_DIRNAME, write_model_cards
-from synthdata.evaluation.primary import PRIMARY_FILENAME, primary_table
+from synthdata.evaluation.primary import (
+    NOISE_NONE,
+    NOISE_SEEDS,
+    PRIMARY_FILENAME,
+    primary_table,
+)
 from synthdata.evaluation.privacy_attacks import (
     ANONYMETER_METRICS,
     MEMBERSHIP_METRICS,
@@ -161,9 +167,38 @@ class _Paths:
         self.manifest = Path(manifest) if manifest else None
 
 
+def _saved_ranking_summary(evaluation_dir: Path, combined: pd.DataFrame) -> pd.DataFrame | None:
+    """``ranking_summary.csv`` as evaluation wrote it, or None when it is missing,
+    unreadable or not about the models of ``combined``."""
+    path = evaluation_dir / "ranking_summary.csv"
+    if not path.exists():
+        return None
+    try:
+        summary = pd.read_csv(path, index_col=0)
+    except (ValueError, pd.errors.ParserError) as exc:
+        logger.warning("[report] could not read %s: %s", path, exc)
+        return None
+    models = {split_replicate_name(str(name))[0] for name in combined.index}
+    if "overall_mean" not in summary.columns or set(summary.index.astype(str)) != models:
+        logger.warning(
+            "[report] %s does not list the models of the evaluation table; the ranking "
+            "intervals are recomputed from the seed replicates",
+            path,
+        )
+        return None
+    summary.index.name = "model"
+    return summary
+
+
 def _load_extras(evaluation_dir: Path, combined: pd.DataFrame, extras: dict) -> dict:
     """Fill tables the caller did not pass from the files evaluation wrote."""
     extras = dict(extras)
+    if extras.get("ranking_summary") is None:
+        # The summary evaluation saved holds the ranking bootstrap's intervals,
+        # ties and Pareto columns, which cannot be rebuilt from the combined
+        # table. Recomputing here gave a report rewritten by synthdata-plot
+        # Student-t intervals and Welch ties in their place.
+        extras["ranking_summary"] = _saved_ranking_summary(evaluation_dir, combined)
     if extras.get("ranking_summary") is None and (
         ("__all__", "overall", "rank") in combined.columns
     ):
@@ -550,6 +585,7 @@ def _primary_lines(combined, ranking_summary, weights: str, paths, links) -> lis
                     )
                     + ".",
                 ]
+        lines += _noise_note(kept)
         lines += [
             "",
             f"Raw values and anchors: {links.maybe(paths.evaluation / PRIMARY_FILENAME)}.",
@@ -569,6 +605,42 @@ def _primary_lines(combined, ranking_summary, weights: str, paths, links) -> lis
         f"{links.maybe(paths.evaluation / 'combined_evaluation.csv')} (every metric, raw and "
         "per-group scores).",
     ]
+    return lines
+
+
+def _noise_note(kept: pd.DataFrame) -> list:
+    """Which noise the ranking bootstrap gave each primary metric (``noise_model``
+    of ``primary_metrics.csv``), and which metrics' scale it could not test."""
+    if "noise_model" not in kept or kept["noise_model"].isna().all():
+        return []
+    noise = kept.dropna(subset=["noise_model"]).drop_duplicates("metric")
+    noise = dict(zip(noise["metric"], noise["noise_model"], strict=True))
+    lines = [
+        "",
+        "Noise each primary metric carries in the bootstrap (on top of the seed replicates): "
+        + "; ".join(f"`{m}`: {label}" for m, label in noise.items())
+        + ".",
+    ]
+    seeds_only = [m for m, label in noise.items() if label == NOISE_SEEDS]
+    untested = [m for m, label in noise.items() if label == NOISE_NONE]
+    if seeds_only:
+        lines += [
+            "",
+            "**Read with care:** "
+            + ", ".join(f"`{m}`" for m in seeds_only)
+            + " has no noise model of its own, so its interval and the test that its two "
+            "baselines are separated see only the spread between seed replicates.",
+        ]
+    if untested:
+        lines += [
+            "",
+            "**Read with care:** "
+            + ", ".join(f"`{m}`" for m in untested)
+            + " is the same number in every bootstrap draw (no noise model of its own, or the "
+            "bootstrap is off, and one seed replicate per baseline), so its scale was accepted "
+            "on the order of the two baselines alone, however small their gap. Compare the "
+            "anchors in the file below before relying on its anchored score.",
+        ]
     return lines
 
 
@@ -605,7 +677,8 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
                 "Each score is the mean over seed replicates with a 95% percentile interval from "
                 f"{cfg.evaluation.ranking_bootstrap} bootstrap draws; each draw resamples the "
                 "holdout patients (the same resample for every model) and each model's seed "
-                'replicates, then recomputes every score. "Behind best" is the best '
+                "replicates, redraws the Anonymeter risks from their attack counts, then "
+                'recomputes every score. "Behind best" is the best '
                 "candidate's overall score minus this model's, with its interval from the same "
                 'draws (a paired difference). "Tied with best" is yes when the one-sided 95% '
                 'bound of that difference reaches 0. "Pareto" marks the candidates no other '
@@ -1281,7 +1354,10 @@ def build_evaluation_report(
     """
     report_dir = Path(report_dir) if report_dir else Path(cfg.evaluation.output_dir)
     extras = _load_extras(report_dir, combined, extras)
-    model_names = sorted(extras.get("selected_datasets", {}) or combined.index.tolist())
+    # The evaluated datasets, baselines included: the caller's
+    # ``selected_datasets`` is the generation folder when synthdata-plot
+    # rewrites the report, which is not the same list.
+    model_names = sorted(str(m) for m in combined.index)
     paths = _Paths(cfg, dataset, experiment, report_dir)
     links = _Links(report_dir)
     sections = [
