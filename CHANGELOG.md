@@ -26,6 +26,22 @@ Fix: evaluation looked patients up for the wrong rows whenever it read the imput
 
 - The golden runs hold `baseline_train_copy`'s TSTS values, so they need re-recording on the Linux GPU box (see `tests/integration/README.md`).
 
+## 0.37.0 (2026-12-09)
+
+The distance privacy scores now handle exact ties as their definitions say. Scores change only where rows coincide exactly, or almost, across train, test and synthetic data; elsewhere results stay comparable. No config key or output file changes.
+
+### Fixed
+
+- **Exact ties and zero distances in the distance privacy scores** (`dcr_closer_to_train_share`, `distance_mia_auc`, `dcr_holdout_ratio`, `nndr_holdout_ratio`, the subgroup privacy gap, and the HPO memorization screen): scikit-learn's default neighbour search for wide tables returned distances that should be exactly 0 or exactly equal off by about 1e-8 to 1e-6, so a synthetic row equally near a training and a test row was counted for one side instead of half, tied members and non-members were ranked (an AUC of 0 where 0.5 is correct, on a small table of copies), and a ratio could be infinity where 1 is correct. Every distance is now computed directly on the two rows with scikit-learn's `DistanceMetric`. The default search still proposes the candidates, and any row whose candidates cannot be proven complete is searched directly, so the results equal a fully direct search without its cost on wide tables. One search on 4 cores: 10,000 by 10,000 rows of 3,000 columns about 3 s before, 4.7 s now (52 s fully direct); 8,000 by 8,000 rows of 68 columns 0.1 s before, 0.8 s now. Narrow tables are several times slower than before but still take seconds; a reference made of a few repeated rows (a collapsed generator) is the slow case, at about 5 s for 8,000 rows. Details and the rounding bound: `docs/verification.md`, row "holdout-referenced DCR and NNDR" (Open in 0.36.2, now Fixed).
+
+### Changed
+
+- **Property tests**: `test_distance_scores_match_a_naive_reference` now includes exact and near-exact copies of training rows, and `test_distance_scores_match_a_naive_reference_with_ties` generates tables whose rows repeat within and across the splits. Both fail on the old search. `test_nearest_matches_direct_pairwise_distances` and new unit tests (`TestNearestIsExact`) check the search against scikit-learn's direct pairwise distances, for every candidate-list setting.
+
+### Comparability
+
+- The integration fixture's metrics are unchanged to 6 significant digits on Linux CPU, so that golden reference stands; the Linux CUDA golden check still has to be run on the GPU box. On generated tables where real records repeat across splits, `distance_mia_auc` moved by up to 0.03. Runs on tables with duplicate rows across splits (small or mostly categorical data) should be re-evaluated before comparing these scores with new runs; a new experiment id is only needed for those.
+
 ## 0.36.2 (2026-12-09)
 
 Property-based tests of the pipeline invariants. No pipeline behaviour, config key or output changes; results stay comparable and no golden re-record is needed.

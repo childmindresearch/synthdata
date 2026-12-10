@@ -3,13 +3,17 @@
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.metrics import DistanceMetric
 
+import synthdata.evaluation.privacy_attacks as privacy_attacks
 from synthdata.config import FrameworkSelectionConfig, PrivacyAttacksConfig
 from synthdata.evaluation.combine import _privacy_attack_frames
 from synthdata.evaluation.custom_eval import run_privacy_evaluation
 from synthdata.evaluation.privacy_attacks import (
     AttackRisk,
+    _expansion_error_bound,
     _hanley_mcneil_se,
+    _nearest,
     _one_row_per_patient,
     domias_scores,
     holdout_distance_scores,
@@ -77,6 +81,107 @@ class TestHoldoutDistances:
             train, holdout, copy, NOMINAL, patients, _ids(holdout), seed=0
         )
         assert scores["distance_mia_auc"] > 0.6
+
+
+class TestNearestIsExact:
+    """``_nearest`` against scikit-learn's direct pairwise distances (docs/verification.md)."""
+
+    @staticmethod
+    def _direct(reference, query, k):
+        distances = DistanceMetric.get_metric("euclidean").pairwise(query, reference)
+        return np.sort(distances, axis=1)[:, :k]
+
+    @staticmethod
+    def _wide(seed):
+        """A wide table, searched by scikit-learn's dot-product formula, with twins."""
+        rng = np.random.default_rng(seed)
+        reference = rng.normal(size=(400, 60))
+        query = rng.normal(size=(300, 60))
+        reference[200:210] = reference[0]  # ten identical reference rows
+        query[:100] = reference[:100]  # exact twins, the first of the repeated row
+        query[100:150] = reference[100:150] + 1e-9  # near copies
+        return reference, query
+
+    @pytest.mark.parametrize("k", [1, 2])
+    def test_matches_direct_distances_on_a_wide_table_with_twins(self, k):
+        reference, query = self._wide(0)
+        got = _nearest(reference, query, k)
+        np.testing.assert_array_equal(got, self._direct(reference, query, k))
+        assert (got[:100, 0] == 0).all()
+        if k == 2:
+            assert got[0, 1] == 0  # the repeated row's second neighbour is a twin too
+
+    def test_rows_within_rounding_error_of_each_other_are_searched_directly(self, monkeypatch):
+        """More near-identical reference rows than either candidate list holds.
+
+        Three hundred reference rows lie within 1e-9 of one point and the
+        query is within 1e-9 of one of them. The fast search cannot order
+        them, so no candidate list is proven complete; the row has to reach
+        the direct search and come back equal to direct pairwise distances.
+        """
+        rng = np.random.default_rng(1)
+        reference = rng.normal(size=(600, 40))
+        centre = rng.normal(size=40)
+        reference[:300] = centre + 1e-9 * rng.normal(size=(300, 40))
+        query = np.vstack([reference[17] + 1e-9 * rng.normal(size=40), rng.normal(size=(5, 40))])
+
+        direct_searches = []
+        real = privacy_attacks.NearestNeighbors
+
+        def spy(*args, **kwargs):
+            if kwargs.get("algorithm") == "brute":
+                direct_searches.append(kwargs)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(privacy_attacks, "NearestNeighbors", spy)
+        for k in (1, 2):
+            np.testing.assert_array_equal(
+                _nearest(reference, query, k), self._direct(reference, query, k)
+            )
+        assert len(direct_searches) == 2
+
+    def test_a_wider_candidate_list_settles_moderate_ties(self, monkeypatch):
+        """Thirty tied reference rows: the second, wider list proves itself; no direct search."""
+        rng = np.random.default_rng(2)
+        reference = rng.normal(size=(600, 40))
+        reference[:30] = reference[0]
+        query = reference[:5] + 0.01
+
+        direct_searches = []
+        real = privacy_attacks.NearestNeighbors
+
+        def spy(*args, **kwargs):
+            if kwargs.get("algorithm") == "brute":
+                direct_searches.append(kwargs)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(privacy_attacks, "NearestNeighbors", spy)
+        for k in (1, 2):
+            got = _nearest(reference, query, k)
+            np.testing.assert_array_equal(got, self._direct(reference, query, k))
+        assert got[0, 0] == got[0, 1] > 0
+        assert not direct_searches
+
+    def test_fewer_reference_rows_than_neighbours(self):
+        reference = np.array([[0.0, 0.0], [3.0, 4.0]])
+        query = np.array([[0.0, 0.0]])
+        np.testing.assert_array_equal(_nearest(reference[:1], query, 2), [[0.0]])
+        np.testing.assert_array_equal(_nearest(reference, query, 2), [[0.0, 5.0]])
+
+    def test_rounding_bound_holds_for_the_default_search(self):
+        """The completeness check's bound on the default search's squared-distance error."""
+        from sklearn.neighbors import NearestNeighbors
+
+        for seed, scale in [(0, 1.0), (1, 1e3), (2, 1e-3)]:
+            reference, query = self._wide(seed)
+            reference, query = reference * scale, query * scale
+            search = NearestNeighbors(n_neighbors=10, algorithm="brute").fit(reference)
+            approximate, index = search.kneighbors(query)
+            exact = np.take_along_axis(
+                DistanceMetric.get_metric("euclidean").pairwise(query, reference), index, axis=1
+            )
+            bound = _expansion_error_bound(reference, query)[:, None]
+            assert (np.abs(approximate**2 - exact**2) <= bound).all()
 
 
 def _latent_frame(n: int, seed: int, n_numeric: int, n_binary: int) -> pd.DataFrame:

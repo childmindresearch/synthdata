@@ -29,7 +29,7 @@ import warnings
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import DistanceMetric, roc_auc_score
 from sklearn.neighbors import NearestNeighbors
 
 from synthdata.compute import run_per_model
@@ -142,10 +142,79 @@ def _encoder(reference: pd.DataFrame, nominal: list, holdout: pd.DataFrame | Non
     return encode
 
 
+#: Sizes of the candidate lists :func:`_nearest` tries, as neighbours beyond
+#: the ``k`` asked for. Only a speed setting: every row's list is proven to
+#: hold its true nearest rows, or the row is searched exactly.
+_SHORTLIST_EXTRA = (8, 256)
+
+
+def _expansion_error_bound(reference: np.ndarray, query: np.ndarray) -> np.ndarray:
+    """Per query row, a bound on the squared-distance error of the dot-product formula.
+
+    Four times ``(d + 4) * eps * (|x| + max |y|)^2``; see :func:`_nearest`.
+    """
+    largest_norm = np.sqrt(np.einsum("ij,ij->i", reference, reference).max())
+    query_norm = np.sqrt(np.einsum("ij,ij->i", query, query))
+    return 4 * (reference.shape[1] + 4) * np.finfo(float).eps * (query_norm + largest_norm) ** 2
+
+
 def _nearest(reference: np.ndarray, query: np.ndarray, k: int) -> np.ndarray:
-    """Euclidean distances from each query row to its ``k`` nearest reference rows."""
-    nn = NearestNeighbors(n_neighbors=min(k, len(reference))).fit(reference)
-    return nn.kneighbors(query)[0]
+    """Exact Euclidean distances from each query row to its ``k`` nearest reference rows.
+
+    Each returned distance is ``sqrt(sum((x - y) ** 2))`` computed directly on
+    the two rows (scikit-learn ``DistanceMetric``), so identical rows are at
+    exactly 0 and a row equally far from two identical rows gets two equal
+    distances. scikit-learn's default search for wide tables does not give
+    that: it expands the square into dot products and is off by up to about
+    1e-6 for distances near zero, which broke exact ties in the scores built
+    on these distances (docs/verification.md, "holdout-referenced DCR and
+    NNDR"). A fully direct search is exact but was about 17 times slower on
+    a wide table, so the default search is used to propose candidates only:
+
+    1. the default search returns ``k + 8`` candidates per query row with
+       approximate distances;
+    2. the candidates' distances are recomputed directly and sorted;
+    3. a row keeps that result only if its list provably holds the true
+       ``k`` nearest: the list is the whole reference, or its ``k``-th
+       direct distance is 0, or its ``k``-th squared direct distance is
+       below the last candidate's squared approximate distance by more than
+       the rounding error the expanded formula can make (below);
+    4. the rows left (more reference rows than the list holds within rounding
+       error of the ``k``-th, as with repeated rows or all-categorical
+       tables) repeat steps 1 to 3 with ``k + 256`` candidates, and any still
+       left are searched with the direct metric over the whole reference.
+
+    Rounding bound: for rows of ``d`` columns the computed ``|x|^2 - 2 x.y +
+    |y|^2`` differs from the true squared distance by at most
+    ``(d + 2) * eps * (|x| + |y|)^2`` to first order (Higham, *Accuracy and
+    Stability of Numerical Algorithms*, 2002, section 3.1: a computed dot
+    product of length ``d`` is within ``d * eps * |x| |y|`` whatever the
+    order of summation). The check uses four times that with ``d + 4`` terms
+    to cover the square root, the squaring back and the direct distance's
+    own rounding.
+    """
+    k = min(k, len(reference))
+    exact = DistanceMetric.get_metric("euclidean")
+    search = NearestNeighbors().fit(reference)
+    bound = _expansion_error_bound(reference, query)
+    distances = np.empty((len(query), k))
+    rows = np.arange(len(query))
+    for extra in _SHORTLIST_EXTRA:
+        n_candidates = min(len(reference), k + extra)
+        approximate, candidates = search.kneighbors(query[rows], n_neighbors=n_candidates)
+        for row, listed in zip(rows, candidates, strict=True):
+            direct = exact.pairwise(query[row : row + 1], reference[listed])[0]
+            distances[row] = np.sort(direct)[:k]
+        if n_candidates == len(reference):
+            return distances
+        kth = distances[rows, -1]
+        proven = (kth == 0) | (kth**2 < approximate[:, -1] ** 2 - bound[rows])
+        rows = rows[~proven]
+        if not len(rows):
+            return distances
+    search = NearestNeighbors(n_neighbors=k, algorithm="brute", metric=exact).fit(reference)
+    distances[rows] = search.kneighbors(query[rows])[0]
+    return distances
 
 
 def _nndr(distances: np.ndarray) -> np.ndarray:
@@ -179,7 +248,11 @@ def holdout_distance_scores(
     synthetic data (a distance membership attack; 0.5 = no signal).
     ``dcr_holdout_ratio`` / ``nndr_holdout_ratio``: the 5th percentile of
     the synthetic rows' DCR (NNDR) to all training rows over the same
-    percentile for the test rows; 1 = as far as unseen real rows.
+    percentile for the test rows; 1 = as far as unseen real rows. When the
+    test rows' percentile is exactly 0 (they have exact twins in train), the
+    ratio is 1 if the synthetic rows' is 0 as well and infinity otherwise.
+
+    Distances are exact (:func:`_nearest`), so coinciding rows tie exactly.
     """
     columns = list(train.columns)
     encode = _encoder(train, [c for c in nominal if c in columns], holdout)

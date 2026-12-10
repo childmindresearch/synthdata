@@ -12,7 +12,8 @@ Hypothesis generate many small tables and look for one that breaks the claim:
 * column order: a frame with permuted columns comes back identical to the
   frame in the reference order, so every evaluator is handed the same input;
 * one custom metric (the holdout-referenced distance scores) against a naive
-  pure-Python reference.
+  pure-Python reference, on continuous data and on data full of exact ties,
+  and its neighbour search against scikit-learn's direct pairwise distances.
 
 Every test is derandomized (Hypothesis derives its examples from the test's
 source, not from a random seed), has no example database and no deadline, and
@@ -28,12 +29,14 @@ import math
 import tempfile
 import warnings
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pandas as pd
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from sklearn.metrics import DistanceMetric
 
 from synthdata.config import Config, DataConfig, split_fold_count
 from synthdata.data import (
@@ -43,7 +46,8 @@ from synthdata.data import (
     split_by_patient,
     stratification_key,
 )
-from synthdata.evaluation.privacy_attacks import holdout_distance_scores
+from synthdata.evaluation import privacy_attacks
+from synthdata.evaluation.privacy_attacks import _nearest, holdout_distance_scores
 from synthdata.imputation.pipeline import _impute_splits, run_imputation
 
 pytestmark = pytest.mark.unit
@@ -569,9 +573,12 @@ def _naive_distance_scores(train, holdout, synthetic, nominal, train_patients, h
         return ordered[below] + (position - below) * (ordered[above] - ordered[below])
 
     def ratio(position):
-        return fifth_percentile([pair[position] for pair in syn_pairs]) / fifth_percentile(
-            [pair[position] for pair in holdout_pairs]
-        )
+        value = fifth_percentile([pair[position] for pair in syn_pairs])
+        reference = fifth_percentile([pair[position] for pair in holdout_pairs])
+        if reference == 0:
+            # Holdout rows with exact twins in train: as close as unseen rows get.
+            return 1.0 if value == 0 else math.inf
+        return value / reference
 
     return {
         "dcr_closer_to_train_share": closer / len(x_syn),
@@ -585,14 +592,14 @@ def _naive_distance_scores(train, holdout, synthetic, nominal, train_patients, h
 def _distance_cases(draw):
     """Train, holdout and synthetic tables of continuous and nominal columns, plus patient ids.
 
-    Continuous values are drawn from a normal distribution, so no two rows
-    coincide and no two distances tie. Narrow and wide tables are both drawn
-    because scikit-learn picks its neighbour search by the number of columns.
-    Synthetic rows are independent draws, near copies of training rows, or a
-    mix, so the scores cover their whole range. A near copy is moved by 0.02
-    to 0.1 in every continuous column: scikit-learn's brute-force search is
-    off by about 1e-8 in a distance, which is a visible relative error only
-    for distances near zero (see the test's docstring).
+    Continuous values are drawn from a normal distribution. Narrow and wide
+    tables are both drawn because scikit-learn picks its neighbour search by
+    the number of columns. Synthetic rows are independent draws, copies of
+    training rows, or a mix, so the scores cover their whole range. A copy is
+    exact, moved by about 1e-9 in every continuous column, or moved by 0.02
+    to 0.1: the first two give zero and near-zero distances, where
+    scikit-learn's default search for wide tables is off by more than the
+    distance itself.
     """
     rng = np.random.default_rng(draw(st.integers(0, 2**31 - 1)))
     n_numeric = draw(st.sampled_from([1, 2, 5, 17, 24]))
@@ -607,9 +614,11 @@ def _distance_cases(draw):
     train, holdout, synthetic = frame(n_train), frame(n_holdout), frame(n_syn)
     numeric = [f"x{j}" for j in range(n_numeric)]
     copied = rng.random(n_syn) < draw(st.sampled_from([0.0, 0.5, 1.0]))
+    closeness = draw(st.sampled_from([0.0, 1e-8, 1.0]))
     for row in np.flatnonzero(copied):
         source = train.iloc[rng.integers(n_train)].copy()
         offset = rng.uniform(0.02, 0.1, n_numeric) * rng.choice([-1.0, 1.0], n_numeric)
+        offset *= closeness
         source[numeric] = source[numeric].astype(float) + offset
         synthetic.iloc[row] = source
     # Several encounters per patient; the holdout has at least as many
@@ -627,28 +636,72 @@ def _distance_cases(draw):
     return train, holdout, synthetic, nominal, train_patients, holdout_patients
 
 
-@_property(max_examples=60)
-@given(case=_distance_cases(), seed=st.integers(0, 1000))
-def test_distance_scores_match_a_naive_reference(case, seed):
-    """``holdout_distance_scores`` agrees with a loop-based reference on tie-free data.
+@st.composite
+def _tied_distance_cases(draw):
+    """Tables built to tie: few distinct rows, repeated within and across the three tables.
 
-    The implementation is custom code on scikit-learn's ``NearestNeighbors``
-    and feeds a primary privacy metric (``distance_mia_auc``), so it is the
-    metric checked here. The share and the AUC are compared exactly, the two
-    ratios to 1e-6.
+    Each holdout and synthetic row is, by a drawn share, an exact copy of a
+    training row (a twin across splits), and training rows repeat each other.
+    Nominal columns have three levels. Numeric columns are of one of two
+    kinds per table:
 
-    Assumes: complete data (as after imputation), continuous columns without
-    repeated values, synthetic rows at least 0.02 away from every real row in
-    each continuous column before scaling, at least as many holdout patients as training patients
-    (so the reference sample is all of train and ``seed`` must not matter).
-    Does not cover exact ties, zero distances and distances very close to
-    zero, i.e. rows that coincide or nearly coincide across train, holdout
-    and synthetic data: there the implementation and this reference can
-    disagree, which is recorded as an open item in docs/verification.md
-    (row "holdout-referenced DCR and NNDR"). It also
-    does not check the random training sample drawn when train has more
-    patients than the holdout.
+    * continuous (normal draws): distances tie only through identical rows,
+      and identical rows give identical distances whatever the arithmetic.
+      These are the tables scikit-learn's dot-product formula got wrong;
+    * a grid of whole numbers from 0 to 4, with an all-0 and an all-4
+      training row, so the min-max scaled values are multiples of 1/4.
+      Squares and sums of such values are exact in floating point in any
+      order, so distances between different rows that are equal on paper are
+      equal as computed, in the implementation and in the reference alike.
+      Only a few columns vary per table, or no two wide rows would be near.
+
+    Narrow and wide tables are both drawn; scikit-learn searches the wide
+    ones (17 and 24 numeric columns) with the dot-product formula.
     """
+    rng = np.random.default_rng(draw(st.integers(0, 2**31 - 1)))
+    n_numeric = draw(st.sampled_from([0, 1, 2, 17, 24]))
+    n_nominal = draw(st.integers(0 if n_numeric else 1, 2))
+    n_train, n_holdout, n_syn = (draw(st.integers(low, 14)) for low in (4, 3, 1))
+    grid = draw(st.booleans())
+    n_varying = min(n_numeric, draw(st.sampled_from([1, 2, 3])))
+
+    def frame(n_rows):
+        if grid:
+            columns = {f"x{j}": np.zeros(n_rows) for j in range(n_numeric)}
+            for j in rng.choice(n_numeric, n_varying, replace=False) if n_numeric else []:
+                columns[f"x{j}"] = rng.integers(0, 5, n_rows).astype(float)
+        else:
+            columns = {f"x{j}": rng.normal(size=n_rows) for j in range(n_numeric)}
+        columns.update({f"c{j}": rng.choice(list("abc"), n_rows) for j in range(n_nominal)})
+        return pd.DataFrame(columns)
+
+    numeric = [f"x{j}" for j in range(n_numeric)]
+    train = frame(n_train)
+    if grid:
+        train.loc[0, numeric] = 0.0
+        train.loc[1, numeric] = 4.0
+    for row in np.flatnonzero(rng.random(n_train) < draw(st.sampled_from([0.0, 0.3, 0.6]))):
+        if row > 1:
+            train.iloc[row] = train.iloc[rng.integers(n_train)]
+
+    def with_twins(table, share):
+        for row in np.flatnonzero(rng.random(len(table)) < share):
+            table.iloc[row] = train.iloc[rng.integers(n_train)]
+        return table
+
+    holdout = with_twins(frame(n_holdout), draw(st.sampled_from([0.0, 0.3, 1.0])))
+    synthetic = with_twins(frame(n_syn), draw(st.sampled_from([0.0, 0.5, 1.0])))
+    train_patients = pd.Series(rng.integers(0, max(1, n_train // 2), n_train))
+    while len(holdout) < train_patients.nunique():
+        holdout = pd.concat([holdout, with_twins(frame(1), 0.5)], ignore_index=True)
+    holdout_patients = pd.Series(np.arange(len(holdout)) + 100)
+    if draw(st.booleans()) and len(holdout) > train_patients.nunique():
+        holdout_patients.iloc[-1] = holdout_patients.iloc[0]
+    nominal = [f"c{j}" for j in range(n_nominal)]
+    return train, holdout, synthetic, nominal, train_patients, holdout_patients
+
+
+def _assert_scores_match_the_reference(case, seed):
     train, holdout, synthetic, nominal, train_patients, holdout_patients = case
     got = holdout_distance_scores(
         train, holdout, synthetic, nominal, train_patients, holdout_patients, seed=seed
@@ -657,7 +710,122 @@ def test_distance_scores_match_a_naive_reference(case, seed):
         train, holdout, synthetic, nominal, train_patients, holdout_patients
     )
     assert set(got) == set(want)
-    assert got["dcr_closer_to_train_share"] == want["dcr_closer_to_train_share"]
+    assert got["dcr_closer_to_train_share"] == pytest.approx(
+        want["dcr_closer_to_train_share"], abs=1e-12
+    )
     assert got["distance_mia_auc"] == pytest.approx(want["distance_mia_auc"], abs=1e-12)
-    assert got["dcr_holdout_ratio"] == pytest.approx(want["dcr_holdout_ratio"], rel=1e-6)
-    assert got["nndr_holdout_ratio"] == pytest.approx(want["nndr_holdout_ratio"], rel=1e-6)
+    assert got["dcr_holdout_ratio"] == pytest.approx(want["dcr_holdout_ratio"], rel=1e-12)
+    assert got["nndr_holdout_ratio"] == pytest.approx(want["nndr_holdout_ratio"], rel=1e-12)
+
+
+@_property(max_examples=60)
+@given(case=_distance_cases(), seed=st.integers(0, 1000))
+def test_distance_scores_match_a_naive_reference(case, seed):
+    """``holdout_distance_scores`` agrees with a loop-based reference on continuous data.
+
+    The implementation is custom code on scikit-learn's neighbour search and
+    feeds a primary privacy metric (``distance_mia_auc``), so it is the
+    metric checked here. The share and the AUC are compared to 1e-12 (far
+    below one row's or one pair's weight; the two sides add the same terms in
+    a different order) and the two ratios to a relative 1e-12 (the percentile
+    is interpolated by NumPy in one and by hand in the other).
+
+    Assumes: complete data (as after imputation), continuous columns, at
+    least as many holdout patients as training patients (so the reference
+    sample is all of train and ``seed`` must not matter). Synthetic rows may
+    be exact or near-exact (1e-9) copies of training rows. Ties between
+    different real rows are in the next test. Does not check the random
+    training sample drawn when train has more patients than the holdout.
+    """
+    _assert_scores_match_the_reference(case, seed)
+
+
+@_property(max_examples=150)
+@given(case=_tied_distance_cases(), seed=st.integers(0, 1000))
+def test_distance_scores_match_a_naive_reference_with_ties(case, seed):
+    """The same agreement on tables full of exact ties and zero distances.
+
+    Rows repeat within train and have exact twins in the holdout and the
+    synthetic data, so a synthetic row is often equally near a training and
+    a holdout row (counted half in the share), members and non-members tie
+    in the attack (AUC 0.5 when all do), and the 5th-percentile distances
+    are exactly 0 (ratio 1 when both are, infinity when only the holdout's
+    is). Before v0.37.0 this test failed: the default neighbour search
+    returned zero and equal distances off by about 1e-8 or more.
+
+    Assumes: complete data, the patient assumption of the test above, and
+    ties of two kinds: identical rows, or different rows whose values make
+    floating-point sums of squares exact (one-hot nominal columns, numeric
+    columns on a grid of multiples of 1/4 after scaling). Does not cover
+    distances between different rows that are equal on paper but whose
+    floating-point sums round differently (for example values scaled by
+    1/3): there a tie is not well defined for any implementation.
+    """
+    _assert_scores_match_the_reference(case, seed)
+
+
+@st.composite
+def _neighbour_cases(draw):
+    """A reference and a query matrix with twins, near twins and tied rows, and ``k``.
+
+    Tables are narrow or wide (scikit-learn searches the wide ones with its
+    dot-product formula) and of one of four kinds: values on a small grid
+    (many rows equally far apart); continuous reference rows with query rows
+    that are exact copies or copies moved by about 1e-9 or 1e-5; a few
+    centres repeated exactly or to within 1e-10 or 1e-7 (more rows within
+    rounding error of each other than a candidate list holds); or one row
+    repeated through half of both tables.
+    """
+    rng = np.random.default_rng(draw(st.integers(0, 2**31 - 1)))
+    d = draw(st.sampled_from([1, 3, 16, 20, 60]))
+    n, m = draw(st.integers(1, 60)), draw(st.integers(1, 20))
+    kind = draw(st.sampled_from(["grid", "copies", "clusters", "repeats"]))
+    if kind == "grid":
+        reference = rng.integers(0, 3, (n, d)) / draw(st.sampled_from([1.0, 2.0, 3.0, 7.0]))
+        query = rng.integers(0, 3, (m, d)).astype(float)
+    elif kind == "copies":
+        reference = rng.normal(size=(n, d))
+        jitter = rng.choice([0.0, 1e-9, 1e-5], (m, 1)) * rng.normal(size=(m, d))
+        query = reference[rng.integers(0, n, m)] + jitter
+    elif kind == "clusters":
+        centres = rng.normal(size=(3, d)) * draw(st.sampled_from([1.0, 100.0]))
+        jitter = rng.choice([0.0, 1e-10, 1e-7], (n, 1)) * rng.normal(size=(n, d))
+        reference = centres[rng.integers(0, 3, n)] + jitter
+        query = reference[rng.integers(0, n, m)].copy()
+    else:
+        reference, query = rng.normal(size=(n, d)), rng.normal(size=(m, d))
+        reference[: n // 2] = reference[0]
+        query[: m // 2] = reference[0]
+    return reference, query, draw(st.sampled_from([1, 2]))
+
+
+@_property(max_examples=300)
+@given(
+    case=_neighbour_cases(),
+    shortlist=st.sampled_from([(8, 256), (8,), (1, 4), (0,), ()]),
+)
+def test_nearest_matches_direct_pairwise_distances(case, shortlist):
+    """``_nearest`` returns exactly the smallest direct distances, whatever its speed setting.
+
+    The search proposes candidates with scikit-learn's fast search and keeps
+    a row's result only when the candidate list is proven complete
+    (docs/verification.md, row "holdout-referenced DCR and NNDR"). The
+    reference here is every pairwise distance from scikit-learn's
+    ``DistanceMetric``, sorted: no search and no proof. The candidate-list
+    sizes are drawn too, down to no list at all, so that tables of this size
+    reach every branch: a list that is the whole reference, a proven list, a
+    second wider list, and the direct search. The results must be bit-equal
+    for every setting, which is what makes the sizes a speed setting only.
+
+    Assumes: complete, finite float64 matrices of up to 60 rows and 60
+    columns with values of order 1 or 100. Does not cover values so large or
+    so small that squares overflow or underflow, or reference tables large
+    enough for scikit-learn to change its search (tree or chunked brute
+    force) beyond what 60 rows trigger; ``TestNearestIsExact`` has fixed
+    examples with a few hundred rows.
+    """
+    reference, query, k = case
+    want = np.sort(DistanceMetric.get_metric("euclidean").pairwise(query, reference), axis=1)
+    with mock.patch.object(privacy_attacks, "_SHORTLIST_EXTRA", shortlist):
+        got = _nearest(reference, query, k)
+    np.testing.assert_array_equal(got, want[:, : min(k, len(reference))])
