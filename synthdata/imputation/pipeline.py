@@ -82,6 +82,18 @@ def _columns_only_apply_needs(
     return columns
 
 
+def _log_second_fit(extra: list, fit_df: pd.DataFrame, apply_to: pd.DataFrame, how: str) -> None:
+    logger.info(
+        "%d column(s) are complete in the %d rows the imputer is fitted on but have a gap or "
+        "an unseen category in the %d rows it is applied to; fitting a second imputer %s to "
+        "fill those rows",
+        len(extra),
+        len(fit_df),
+        len(apply_to),
+        how,
+    )
+
+
 def _fit_and_apply(
     cfg: Config,
     dataset: Dataset,
@@ -106,15 +118,11 @@ def _fit_and_apply(
     imputations but never ``fit_df``'s.
     """
     method = cfg.imputation.method
-    extra = _columns_only_apply_needs(dataset, fit_df, apply_to)
-    if extra:
-        logger.info(
-            "%d column(s) are complete in the %d rows the imputer is fitted on but have a gap "
-            "or an unseen category in the %d rows it is applied to",
-            len(extra),
-            len(fit_df),
-            len(apply_to),
-        )
+    extra = (
+        _columns_only_apply_needs(dataset, fit_df, apply_to)
+        if method in ("miceforest", "missforest")
+        else []
+    )
     if method == "miceforest":
         from synthdata.imputation import miceforest_backend
 
@@ -131,9 +139,12 @@ def _fit_and_apply(
 
         with_gaps = [c for c in dataset.feature_columns if fit_df[c].isna().any()]
         state, fit_imputed = _fit_kernel(with_gaps)
+        # A column with one observed category is filled with it, never modelled.
+        extra = [c for c in extra if c not in state.constants]
         if extra:
             # Extra models shift the kernel's random draws, so the kernel that
             # fills apply_to must not be the one that filled fit_df.
+            _log_second_fit(extra, fit_df, apply_to, "with models for these columns added")
             del state  # a kernel holds every model of every round
             state, _ = _fit_kernel(with_gaps + extra)
 
@@ -157,6 +168,9 @@ def _fit_and_apply(
 
         state, fit_imputed = _fit_imputer(False)
         if extra and method == "missforest":
+            _log_second_fit(
+                extra, fit_df, apply_to, "with a forest for every column (scikit-learn's default)"
+            )
             del state
             state, _ = _fit_imputer(True)
 
@@ -167,13 +181,19 @@ def _fit_and_apply(
         from synthdata.imputation.tabimpute_backend import impute_dataframe
 
         def _impute(frame: pd.DataFrame) -> pd.DataFrame:
-            return impute_dataframe(
+            out = impute_dataframe(
                 frame,
                 dataset.feature_columns,
                 dataset.categorical_columns,
                 dataset.target_column,
                 device=device,
             )
+            # TabImpute returns its whole output matrix. Recorded cells are put
+            # back, as every other backend does, so they cannot pick up
+            # floating-point noise now that rounding leaves them alone.
+            for column in dataset.feature_columns:
+                out[column] = frame[column].where(frame[column].notna(), out[column])
+            return out
 
         fit_imputed = _impute(fit_df)
 
@@ -283,20 +303,25 @@ def apply_rounding(
     round_rules: dict,
     round_to_int_default: bool = True,
     imputed: pd.DataFrame | None = None,
+    integer_columns: list | None = None,
 ) -> pd.DataFrame:
     """Round the imputed cells: explicit per-column decimals, else nearest integer.
 
     ``imputed`` marks the cells the imputer filled (True), with ``df``'s index
     and at least the feature columns. Only those cells are rounded; recorded
     values are returned as they were recorded. ``None`` treats every cell as
-    imputed. A column rounded to integers becomes an integer column when all
-    of its values, recorded ones included, are whole numbers.
+    imputed.
+
+    A column rounded to integers by the default becomes an integer column
+    when all of its values, recorded ones included, are whole numbers. Pass
+    ``integer_columns`` (see :func:`whole_number_columns`) to make that choice
+    from another frame, so the splits of one table get the same dtypes; a
+    listed column that has decimals or gaps in ``df`` stays as it is.
 
     Non-numeric columns (e.g. string categories decoded by ``impute_dataframe``)
     are left untouched regardless of ``round_to_int_default``.
     """
     out = df.copy()
-    decimal_columns = []
     for col in feature_columns:
         if not pd.api.types.is_numeric_dtype(out[col]):
             continue
@@ -310,21 +335,48 @@ def apply_rounding(
         if imputed is not None:
             rounded = rounded.where(imputed[col], out[col])
         out[col] = rounded
-        if col not in round_rules:
-            if rounded.notna().all() and (rounded == rounded.round(0)).all():
-                out[col] = rounded.astype(int)
-            elif imputed is not None and imputed[col].any():
-                decimal_columns.append(col)
-    if decimal_columns:
-        logger.warning(
-            "imputation.round_to_int_default rounded the imputed values of %d column(s) to "
-            "whole numbers although their recorded values have decimals: %s. Give these "
-            "columns a number of decimals in imputation.round_rules, or set "
-            "round_to_int_default: false",
-            len(decimal_columns),
-            [str(c) for c in decimal_columns[:10]],
-        )
+    if round_to_int_default:
+        whole = whole_number_columns(out, feature_columns, round_rules)
+        wanted = whole if integer_columns is None else [c for c in integer_columns if c in whole]
+        for col in wanted:
+            out[col] = out[col].astype(int)
     return out
+
+
+def whole_number_columns(df: pd.DataFrame, feature_columns: list, round_rules: dict) -> list:
+    """Numeric feature columns without a round rule whose values are all whole numbers."""
+    return [
+        col
+        for col in feature_columns
+        if col not in round_rules
+        and pd.api.types.is_numeric_dtype(df[col])
+        and df[col].notna().all()
+        and (df[col] == df[col].round(0)).all()
+    ]
+
+
+def _warn_whole_fills_beside_decimals(cfg: Config, dataset: Dataset) -> None:
+    """Warn when the integer default rounds fills of columns recorded with decimals."""
+    if not cfg.imputation.round_to_int_default:
+        return
+    recorded = dataset.train_df
+    columns = [
+        col
+        for col in dataset.feature_columns
+        if col not in cfg.imputation.round_rules
+        and pd.api.types.is_numeric_dtype(recorded[col])
+        and dataset.full_df[col].isna().any()
+        and (recorded[col].dropna() != recorded[col].dropna().round(0)).any()
+    ]
+    if columns:
+        logger.warning(
+            "imputation.round_to_int_default rounds the imputed values of %d column(s) to "
+            "whole numbers although their recorded training values have decimals: %s. Give "
+            "these columns a number of decimals in imputation.round_rules, or set "
+            "round_to_int_default: false",
+            len(columns),
+            [str(c) for c in columns[:10]],
+        )
 
 
 def validate_imputed_column(
@@ -547,7 +599,7 @@ def run_imputation(cfg: Config, dataset: Dataset) -> Dataset:
             len(dataset.train_df),
         )
 
-        def _round(frame: pd.DataFrame) -> pd.DataFrame:
+        def _round(frame: pd.DataFrame, integer_columns: list | None = None) -> pd.DataFrame:
             # Only filled cells are rounded; recorded values stay as recorded.
             return apply_rounding(
                 frame,
@@ -555,11 +607,33 @@ def run_imputation(cfg: Config, dataset: Dataset) -> Dataset:
                 cfg.imputation.round_rules,
                 cfg.imputation.round_to_int_default,
                 imputed=dataset.full_df.loc[frame.index, dataset.feature_columns].isna(),
+                integer_columns=integer_columns,
             )
 
         train_raw, test_raw, search_raw = _impute_splits(cfg, dataset, device)
-        train_imputed, test_imputed = _round(train_raw), _round(test_raw)
-        search_imputed = None if search_raw is None else _round(search_raw)
+        _warn_whole_fills_beside_decimals(cfg, dataset)
+        train_imputed = _round(train_raw)
+        # The training rows decide which columns become integer columns, so no
+        # holdout value shapes the training data. A holdout column with
+        # recorded decimals where train has none keeps them (and a float dtype).
+        integer_columns = (
+            whole_number_columns(train_imputed, dataset.feature_columns, cfg.imputation.round_rules)
+            if cfg.imputation.round_to_int_default
+            else []
+        )
+        test_imputed = _round(test_raw, integer_columns)
+        search_imputed = None if search_raw is None else _round(search_raw, integer_columns)
+        kept_float = [
+            c for c in integer_columns if not pd.api.types.is_integer_dtype(test_imputed[c])
+        ]
+        if kept_float:
+            logger.warning(
+                "%d column(s) hold whole numbers in every training row but not in every "
+                "holdout row; they are integer columns in train and decimal columns in the "
+                "holdout: %s",
+                len(kept_float),
+                [str(c) for c in kept_float[:10]],
+            )
         full_imputed = pd.concat([train_imputed, test_imputed]).loc[dataset.full_df.index]
         if search_imputed is not None:
             _report_drift(cfg, dataset, search_imputed, train_imputed)

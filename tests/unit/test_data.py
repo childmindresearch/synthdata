@@ -623,6 +623,14 @@ class TestMaskOutliersAsMissing:
         assert "999" not in caplog.text
         assert "outlier value(s)" in caplog.text
 
+    def test_column_constant_in_the_fit_rows_is_skipped_with_a_warning(self, caplog):
+        df = pd.DataFrame({"x": [0, 0, 0, 0, 999, 0]})
+        with caplog.at_level(logging.WARNING, logger="synthdata.data"):
+            out = mask_outliers_as_missing(df, ["x"], 3.0, fit_index=pd.RangeIndex(4))
+        assert out["x"].tolist() == df["x"].tolist()
+        assert "1 value(s) in other rows differ" in caplog.text
+        assert "999" not in caplog.text
+
     def test_load_dataset_masks_with_search_train_statistics(self, tmp_path):
         from synthdata.config import Config, DataConfig
         from synthdata.data import load_dataset

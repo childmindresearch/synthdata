@@ -393,18 +393,71 @@ class TestApplyRounding:
         filled.loc[1, "count"] = 2.4
         return raw, filled
 
-    def test_recorded_values_keep_their_decimals(self, caplog):
+    def test_recorded_values_keep_their_decimals(self):
         raw, filled = self._frames()
-        with caplog.at_level(logging.WARNING, logger="synthdata.imputation.pipeline"):
-            out = apply_rounding(filled, list(raw.columns), {}, True, imputed=raw.isna())
+        out = apply_rounding(filled, list(raw.columns), {}, True, imputed=raw.isna())
         assert out["dose"].tolist() == [0.25, 1.0, 1.75, 2.0]
         assert out["lab"].tolist() == [1.234] * 4  # nothing imputed, nothing rounded
         # Whole numbers throughout: an integer column, as before.
         assert out["count"].tolist() == [1, 2, 3, 4]
         assert pd.api.types.is_integer_dtype(out["count"])
-        # Whole-number fills next to recorded decimals are reported, by column name only.
-        assert "1 column(s)" in caplog.text and "dose" in caplog.text
-        assert "lab" not in caplog.text
+
+    def test_integer_columns_come_from_the_caller_when_given(self):
+        raw, filled = self._frames()
+        # "count" is whole here but the caller's frame (train) says it is not an
+        # integer column; "dose" is listed but has decimals here, so it stays.
+        out = apply_rounding(
+            filled, ["dose", "count"], {}, True, imputed=raw.isna(), integer_columns=["dose"]
+        )
+        assert pd.api.types.is_float_dtype(out["count"])
+        assert out["dose"].tolist() == [0.25, 1.0, 1.75, 2.0]
+
+    def test_train_rows_decide_integer_columns_and_decimal_fills_are_reported(
+        self, make_config, make_dataset, mocker, caplog
+    ):
+        df = pd.DataFrame(
+            {
+                "count": [1.0, 2.0, None, 4.0, 5.0, 6.0, 7.0, None, 9.0, 3.0],
+                "dose": [0.25, None, 1.75, 2.5, 0.5, None, 1.5, 3.25, 2.25, 0.75],
+                "target": [0, 1] * 5,
+            }
+        )
+        cfg, dataset = make_config(), make_dataset(df=df)
+        cfg.generation.hpo.enabled = False
+        # A recorded decimal in the holdout only.
+        holdout_row = dataset.test_df["count"].dropna().index[0]
+        for frame in (dataset.full_df, dataset.test_df):
+            frame.loc[holdout_row, "count"] = 2.5
+        mocker.patch(
+            "synthdata.imputation.pipeline._fit_and_apply",
+            side_effect=lambda cfg, dataset, fit_df, apply_to, device: (
+                fit_df.fillna(1.4),
+                apply_to.fillna(1.4),
+            ),
+        )
+        with caplog.at_level(logging.WARNING, logger="synthdata.imputation.pipeline"):
+            dataset = run_imputation(cfg, dataset)
+        assert pd.api.types.is_integer_dtype(dataset.train_imputed_df["count"])
+        assert dataset.test_imputed_df.loc[holdout_row, "count"] == 2.5
+        assert "integer columns in train and decimal columns in the holdout" in caplog.text
+        # "dose" is recorded with decimals and gets whole-number fills: reported by name.
+        assert "recorded training values have decimals: ['dose']" in caplog.text
+
+    def test_tabimpute_returns_recorded_cells_as_recorded(self, make_config, make_dataset, mocker):
+        from synthdata.imputation.pipeline import _fit_and_apply
+
+        df = pd.DataFrame({"dose": [0.25, None, 1.75, 2.5], "target": [0, 1, 0, 1]})
+        cfg, dataset = make_config(), make_dataset(df=df)
+        cfg.imputation.method = "tabimpute"
+        # A backend that hands back every cell slightly off, as a model that
+        # standardises and de-standardises its input can.
+        mocker.patch(
+            "synthdata.imputation.tabimpute_backend.impute_dataframe",
+            side_effect=lambda frame, *a, **k: frame.assign(dose=frame["dose"].fillna(1.0) + 1e-7),
+        )
+        fit_imputed, applied = _fit_and_apply(cfg, dataset, df.iloc[:3], df.iloc[3:], "cpu")
+        assert fit_imputed["dose"].tolist() == [0.25, 1.0 + 1e-7, 1.75]
+        assert applied["dose"].tolist() == [2.5]
 
     def test_round_rules_apply_to_imputed_cells_only(self):
         raw, filled = self._frames()

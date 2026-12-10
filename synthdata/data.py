@@ -869,6 +869,16 @@ def mask_outliers_as_missing(
         mean = fitted.mean()
         std = fitted.std()
         if not std or np.isnan(std):
+            if fit_index is not None and fitted.notna().any():
+                differing = int((series.notna() & (series != mean)).sum())
+                if differing:
+                    logger.warning(
+                        "Outlier masking skipped %r: it has one value in the rows the mean "
+                        "and standard deviation come from, so no z-score exists; %d value(s) "
+                        "in other rows differ from it and were not masked",
+                        col,
+                        differing,
+                    )
             continue
         z = (series - mean).abs() / std
         outliers = z > threshold
@@ -1330,6 +1340,15 @@ def load_dataset(cfg: Config) -> Dataset:
             for c in cfg.data.outlier_columns
             if c in feature_columns and c not in categorical_columns
         ]
+        read_before_masking = sorted(
+            set(outlier_columns) & {*stratify_columns, *(cfg.data.protected_columns or [])}
+        )
+        if read_before_masking:
+            logger.warning(
+                "data.outlier_columns that are also stratification or protected columns were "
+                "split and bin-checked with their recorded values, sentinel codes included: %s",
+                read_before_masking,
+            )
         df = mask_outliers_as_missing(
             df, outlier_columns, cfg.data.outlier_zscore_threshold, fit_index=train_only
         )
