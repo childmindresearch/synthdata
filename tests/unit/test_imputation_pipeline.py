@@ -1,5 +1,6 @@
 """Unit tests for synthdata.imputation.pipeline's config-aware caching."""
 
+import dataclasses
 import json
 import logging
 
@@ -8,6 +9,7 @@ import pytest
 
 from synthdata.data import IMPUTATION_CACHE_KEY_FILENAME as _CACHE_KEY_FILENAME
 from synthdata.data import load_imputed_splits
+from synthdata.evaluation.privacy_attacks import _one_row_per_patient
 from synthdata.imputation.pipeline import (
     _cache_key_payload,
     _cache_key_record,
@@ -318,6 +320,111 @@ class TestRunImputationCaching:
         dataset.paths()["imputation_cache_key"].write_text("{not valid json")
         run_imputation(cfg, dataset)
         assert mock_impute.call_count == 2 * CALLS_PER_RUN
+
+
+class TestReloadedRowLabels:
+    """The cached CSVs drop the row labels; a reload has to put them back."""
+
+    def _reload(self, dataset):
+        reloaded = load_imputed_splits(
+            dataclasses.replace(
+                dataset,
+                full_imputed_df=None,
+                train_imputed_df=None,
+                test_imputed_df=None,
+                search_imputed_df=None,
+            )
+        )
+        assert reloaded.full_imputed_df is not None
+        return reloaded
+
+    def test_reloaded_frames_carry_the_labels_of_their_split(
+        self, make_config, make_dataset, mocker
+    ):
+        cfg = make_config()
+        dataset = make_dataset()
+        mocker.patch(
+            "synthdata.imputation.tabimpute_backend.impute_dataframe", side_effect=_fill_zero
+        )
+        fresh = run_imputation(cfg, dataset)
+        # The split is shuffled, so position and label differ.
+        assert dataset.test_df.index.tolist() != list(range(len(dataset.test_df)))
+
+        reloaded = self._reload(dataset)
+
+        for name in ("full_imputed_df", "train_imputed_df", "test_imputed_df"):
+            pd.testing.assert_frame_equal(
+                getattr(reloaded, name), getattr(fresh, name), check_dtype=False, obj=name
+            )
+        assert reloaded.train_imputed_df.index.equals(dataset.train_df.index)
+        assert reloaded.test_imputed_df.index.equals(dataset.test_df.index)
+
+    def test_patient_lookup_on_reloaded_frames_returns_each_split_s_patients(
+        self, make_config, make_dataset, mocker
+    ):
+        cfg = make_config()
+        dataset = make_dataset()
+        # Two encounters per patient; the fixture's split is by row, not by patient.
+        dataset.patient_ids = pd.Series(
+            [f"p{label // 2}" for label in dataset.full_df.index], index=dataset.full_df.index
+        )
+        mocker.patch(
+            "synthdata.imputation.tabimpute_backend.impute_dataframe", side_effect=_fill_zero
+        )
+        run_imputation(cfg, dataset)
+
+        reloaded = self._reload(dataset)
+
+        ids = reloaded.patient_ids
+        for imputed, split in (
+            (reloaded.train_imputed_df, dataset.train_df),
+            (reloaded.test_imputed_df, dataset.test_df),
+        ):
+            assert ids.loc[imputed.index].tolist() == ids.loc[split.index].tolist()
+        holdout = reloaded.test_imputed_df
+        deduplicated = _one_row_per_patient(holdout, ids, seed=0)
+        assert len(deduplicated) == ids.loc[dataset.test_df.index].nunique()
+
+    def test_complete_case_frames_get_the_labels_of_the_complete_rows(
+        self, make_config, make_dataset
+    ):
+        cfg = make_config()
+        cfg.imputation.enabled = False
+        dataset = make_dataset()
+        fresh = run_imputation(cfg, dataset)
+        assert len(fresh.full_imputed_df) < len(dataset.full_df)
+
+        reloaded = self._reload(dataset)
+
+        for name in ("full_imputed_df", "train_imputed_df", "test_imputed_df"):
+            pd.testing.assert_frame_equal(
+                getattr(reloaded, name), getattr(fresh, name), check_dtype=False, obj=name
+            )
+        assert set(reloaded.train_imputed_df.index) <= set(dataset.train_df.index)
+        assert set(reloaded.test_imputed_df.index) <= set(dataset.test_df.index)
+
+    def test_row_counts_that_fit_no_layout_reject_the_cache(
+        self, make_config, make_dataset, mocker, caplog
+    ):
+        cfg = make_config()
+        dataset = make_dataset()
+        mocker.patch(
+            "synthdata.imputation.tabimpute_backend.impute_dataframe", side_effect=_fill_zero
+        )
+        run_imputation(cfg, dataset)
+        paths = dataset.paths()
+        # One train row lost, with the recorded count edited to agree: the
+        # frame no longer lines up with train_df or with its complete cases.
+        pd.read_csv(paths["train_imputed"]).iloc[1:].to_csv(paths["train_imputed"], index=False)
+        record = json.loads(paths["imputation_cache_key"].read_text())
+        record["imputed_row_counts"]["train"] -= 1
+        paths["imputation_cache_key"].write_text(json.dumps(record))
+
+        with caplog.at_level(logging.WARNING, logger="synthdata.data"):
+            reloaded = load_imputed_splits(dataclasses.replace(dataset, train_imputed_df=None))
+
+        assert reloaded.train_imputed_df is None
+        assert "cannot be matched to the current split" in caplog.text
 
 
 class TestOutputLayout:
