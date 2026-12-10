@@ -138,6 +138,12 @@ HEADROOM_SKIP_ATTR = "headroom_skip"
 #: (the top-k refit; see :func:`trial_seed`).
 REFIT_SEED_ATTR = "refit_seed"
 
+#: Trial user attribute: the hyperparameters an objective fitted with but did
+#: not search (held at a fixed or default value), by name. They are not in
+#: ``trial.params``; :func:`run_study` returns them with the best params, so
+#: the final fit uses exactly what the best trial was scored with.
+HELD_PARAMS_ATTR = "held_params"
+
 #: Categories rarer than this in train are not required in the synthetic data.
 MIN_CATEGORY_FREQUENCY = 0.01
 
@@ -1103,38 +1109,72 @@ def create_storage(hpo_cfg: HPOConfig, output_dir: str | Path) -> optuna.storage
     return optuna.storages.get_storage(url)
 
 
+def make_sampler(
+    hpo_cfg: HPOConfig, seed: int, n_existing: int = 0, random: bool = False
+) -> optuna.samplers.BaseSampler:
+    """The study's sampler: constrained TPE, or uniform random draws (``random``).
+
+    ``n_existing`` is the number of trials the study already holds. A sampler's
+    random stream starts at its seed, and Optuna does not store the stream's
+    position, so a sampler that joins a study part-way (a resumed search, or
+    the main study after the start-up trials were copied in) would draw the
+    earlier random trials again, param for param. With ``n_existing > 0`` the
+    stream is therefore seeded from ``(seed, n_existing)`` through
+    ``numpy.random.SeedSequence``, which gives a new stream that is still a
+    function of the config seed and the point of the interruption. With no
+    earlier trials the seed is used as is, so an uninterrupted search is
+    unchanged.
+    """
+    if n_existing > 0:
+        seed = int(np.random.SeedSequence([seed, n_existing]).generate_state(1)[0])
+    if random:
+        return optuna.samplers.RandomSampler(seed=seed)
+    with warnings.catch_warnings():
+        # constraints_func, multivariate and group are marked experimental
+        # but stable since Optuna 3.0.
+        warnings.simplefilter("ignore", optuna.exceptions.ExperimentalWarning)
+        # Constrained TPE (Watanabe & Hutter, 2023): infeasible trials keep
+        # their true value and teach the sampler where screens fail.
+        return optuna.samplers.TPESampler(
+            seed=seed,
+            constraints_func=_trial_constraints,
+            n_startup_trials=hpo_cfg.n_startup_trials,
+            multivariate=hpo_cfg.multivariate,
+            group=hpo_cfg.multivariate,
+        )
+
+
 def create_study(
     study_name: str,
     hpo_cfg: HPOConfig,
     output_dir: str | Path,
     seed: int,
-    sampler: optuna.samplers.BaseSampler | None = None,
+    random: bool = False,
 ) -> optuna.Study:
-    storage = create_storage(hpo_cfg, output_dir)
-    if sampler is None:
-        with warnings.catch_warnings():
-            # constraints_func, multivariate and group are marked experimental
-            # but stable since Optuna 3.0.
-            warnings.simplefilter("ignore", optuna.exceptions.ExperimentalWarning)
-            sampler = optuna.samplers.TPESampler(
-                seed=seed,
-                constraints_func=_trial_constraints,
-                n_startup_trials=hpo_cfg.n_startup_trials,
-                multivariate=hpo_cfg.multivariate,
-                group=hpo_cfg.multivariate,
-            )
-    return optuna.create_study(
+    """Create the study, or load it if the storage already holds it.
+
+    A loaded study that already has trials gets a sampler seeded for that
+    point (:func:`make_sampler`), so the resumed search does not repeat them.
+    """
+    study = optuna.create_study(
         study_name=study_name,
         direction=objective_direction(hpo_cfg.objective),
-        # Constrained TPE (Watanabe & Hutter, 2023): infeasible trials keep
-        # their true value and teach the sampler where screens fail.
-        sampler=sampler,
+        sampler=make_sampler(hpo_cfg, seed, random=random),
         # Pruning stops weak trials during training, from the intermediate
         # scores an objective reports (see synthcity_backend.PruningPatienceMetric).
         pruner=make_pruner(hpo_cfg),
-        storage=storage,
+        storage=create_storage(hpo_cfg, output_dir),
         load_if_exists=True,
     )
+    if n_existing := len(study.trials):
+        study.sampler = make_sampler(hpo_cfg, seed, n_existing, random=random)
+        logger.info(
+            "[%s] resuming a study with %d trial(s); the sampler continues with a new "
+            "random stream seeded from the seed and that count",
+            study_name,
+            n_existing,
+        )
+    return study
 
 
 #: Wall-clock start of the generation stage (seconds since the epoch), set
@@ -1631,13 +1671,7 @@ def run_study(
             objective,
         )
     elif objective is None and hpo_cfg.objective == "auto":
-        probe = create_study(
-            f"{study_name}_probe",
-            hpo_cfg,
-            output_dir,
-            seed,
-            sampler=optuna.samplers.RandomSampler(seed=seed),
-        )
+        probe = create_study(f"{study_name}_probe", hpo_cfg, output_dir, seed, random=True)
         if not probe.trials:
             enqueue(probe)
         n_probe = min(hpo_cfg.n_startup_trials, n_trials)
@@ -1675,6 +1709,16 @@ def run_study(
         )
         study.set_user_attr("objective_selection", table)
         _copy_trials(probe, study, objective)
+        # TPE draws at random until n_startup_trials trials have completed or
+        # been pruned. A failed start-up trial leaves it short, and the main
+        # study's sampler (same seed as the probe's) would then draw the
+        # probe's first random trials again, so it gets a new stream.
+        n_counted = sum(
+            t.state in (optuna.trial.TrialState.COMPLETE, optuna.trial.TrialState.PRUNED)
+            for t in study.trials
+        )
+        if n_counted < hpo_cfg.n_startup_trials:
+            study.sampler = make_sampler(hpo_cfg, seed, len(study.trials))
     elif objective is None:
         objective = hpo_cfg.objective
         if not study.trials:
@@ -1743,7 +1787,10 @@ def run_study(
         )
         return {}
 
-    best = {k: v for k, v in best_trial.params.items() if k not in drop_keys}
+    # Held values (fixed, or left unsearched by hpo.search_params) are part of
+    # what the trial was fitted with but not of trial.params.
+    best = {**best_trial.user_attrs.get(HELD_PARAMS_ATTR, {}), **best_trial.params}
+    best = {k: v for k, v in best.items() if k not in drop_keys}
     logger.info(
         "[%s] best %s=%.4f (trial %d; %d feasible of %d completed) params=%s",
         study_name,

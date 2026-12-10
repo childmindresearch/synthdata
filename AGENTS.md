@@ -75,6 +75,8 @@ Break any of these and results are invalid even if every test runs. When you cha
 - `torch` results differ by OS and device, so compare numbers only within one platform.
 - One run per output root: a lock in `<output root>/logs/run.lock` stops a second concurrent run.
 - Changing the HPO objective or screens makes old Optuna studies stale: use a new experiment id rather than resuming.
+- A hyperparameter an HPO objective uses but does not search is not in `trial.params`: store it in the trial's `held_params` attribute (`hpo.HELD_PARAMS_ATTR`), which `run_study` returns with the best params, or the final fit will not match the trial.
+- Create Optuna samplers through `hpo.make_sampler` / `hpo.create_study`: a sampler seeded with the plain seed on a study that already has trials repeats the earlier random draws.
 - TabPFN telemetry is disabled by default (`TABPFN_DISABLE_TELEMETRY=1` in `synthdata/__init__.py`); keep it that way, the data are sensitive.
 
 ## Pull requests

@@ -4,6 +4,20 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.36.3 (2026-12-10)
+
+Two fixes to the hyperparameter search, from the 2026-12 pipeline review. A search that ran without interruption, without a failed start-up trial and without `hpo.search_params` gives the same trials and the same tuned model as before, so the shipped configs' results stay comparable and no golden re-record is needed. Results change in three cases: a model listed in `hpo.search_params`, a search that is resumed, and (with `objective: auto`) a search in which a start-up trial failed. Use a new experiment id for those.
+
+### Fixed
+
+- **A tuned model narrowed with `hpo.search_params` is refitted with the settings its best trial was scored with.** Hyperparameters left out of the list are held at the library default during the search, with the training length capped at the top of `hpo.epoch_ranges`. Those held values were not saved with the best settings, so the final fit of `<model>_hpo` fell back to the plugin's own training length (for example 2000 epochs for CTGAN where the trials ran at most 150). The search now stores every held value on the trial (`held_params`) and returns it with the best settings. `hpo_best_params.json` and the model cards therefore also list the values the search always holds (ARF `delta` and `early_stop`, PATE-GAN `generator_n_iter`); these equal the plugin defaults, so those models are unchanged. An entry saved in `hpo_best_params.json` by an earlier version for a model in `search_params` still lacks the held values: use a new experiment id.
+- **A resumed search no longer repeats its earlier random trials.** Optuna stores the trials but not the position of the sampler's random stream, and the sampler was created with the config seed on every start. A search that was stopped and resumed (or extended with a larger `n_trials`) drew the first run's random settings again, value for value, so a short search could spend its remaining budget on repeats. On resume the sampler is now seeded from the seed and the number of trials the study already holds. A resumed search is reproducible for the same stopping point but is not the same as an uninterrupted one.
+- **With `objective: auto`, a failed start-up trial is no longer replaced by a repeat.** The start-up trials run in a separate study whose sampler has the same seed as the main one. When one of them failed, the main search was still short of its start-up count and drew the first start-up settings again. The main search gets a new random stream in that case.
+
+### Tests
+
+- Unit tests for both fixes: the best settings equal what the best trial was fitted with for every tuned synthcity model with and without `search_params`, through the top-k refit too; resumed, twice-resumed and start-up-interrupted searches have no repeated trial; an uninterrupted search is checked against plain Optuna with the config seed.
+
 ## 0.36.2 (2026-12-09)
 
 Property-based tests of the pipeline invariants. No pipeline behaviour, config key or output changes; results stay comparable and no golden re-record is needed.
