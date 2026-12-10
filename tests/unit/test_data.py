@@ -630,6 +630,12 @@ class TestMaskOutliersAsMissing:
         assert out["x"].tolist() == df["x"].tolist()
         assert "1 value(s) in other rows differ" in caplog.text
         assert "999" not in caplog.text
+        # No recorded value at all in the fit rows: reported too.
+        df = pd.DataFrame({"x": [np.nan, np.nan, np.nan, 999.0, 1.0]})
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="synthdata.data"):
+            mask_outliers_as_missing(df, ["x"], 3.0, fit_index=pd.RangeIndex(3))
+        assert "2 value(s) in other rows" in caplog.text
 
     def test_load_dataset_masks_with_search_train_statistics(self, tmp_path):
         from synthdata.config import Config, DataConfig
@@ -672,6 +678,23 @@ class TestMaskOutliersAsMissing:
         assert loaded.test_df.index.equals(holdout)
         assert loaded.full_df.loc[holdout[:3], "days"].isna().all()
         pd.testing.assert_frame_equal(loaded.train_df, plain.train_df)
+        # The outlier rule and the stratified split cannot share a column.
+        cfg_path = tmp_path / "raw.csv"
+        cfg = Config(
+            name="outliers",
+            data=DataConfig(
+                source="csv",
+                path=str(cfg_path),
+                target_column="target",
+                nominal_columns=[],
+                data_dir=str(tmp_path / "derived"),
+                outlier_zscore_threshold=4.0,
+                outlier_columns=["days"],
+                stratify_columns=["target", "days"],
+            ),
+        )
+        with pytest.raises(ValueError, match="share \\['days'\\]"):
+            load_dataset(cfg)
         # A sentinel in the search-train rows is masked as before.
         shifted.loc[search_train[0], "days"] = 999.0
         assert np.isnan(load(shifted).full_df.loc[search_train[0], "days"])

@@ -869,13 +869,17 @@ def mask_outliers_as_missing(
         mean = fitted.mean()
         std = fitted.std()
         if not std or np.isnan(std):
-            if fit_index is not None and fitted.notna().any():
-                differing = int((series.notna() & (series != mean)).sum())
+            if fit_index is not None:
+                differing = int(
+                    (series.notna() & (series != mean)).sum()
+                    if fitted.notna().any()
+                    else series.notna().sum()
+                )
                 if differing:
                     logger.warning(
-                        "Outlier masking skipped %r: it has one value in the rows the mean "
-                        "and standard deviation come from, so no z-score exists; %d value(s) "
-                        "in other rows differ from it and were not masked",
+                        "Outlier masking skipped %r: it has at most one distinct value in the "
+                        "rows the mean and standard deviation come from, so no z-score "
+                        "exists; %d value(s) in other rows differ from it and were not masked",
                         col,
                         differing,
                     )
@@ -1303,10 +1307,6 @@ def load_dataset(cfg: Config) -> Dataset:
         missing = [c for c in getattr(cfg.data, key) or [] if c not in df.columns]
         if missing:
             raise KeyError(f"data.{key} not found in data: {missing}")
-    check_protected_bins(
-        df, list(cfg.data.protected_columns or []), cfg.data.protected_bins, categorical_columns
-    )
-
     fractions = (cfg.data.train_fraction, cfg.data.tuning_fraction, cfg.data.holdout_fraction)
     groups = (
         patient_ids if patient_ids is not None else pd.Series(np.arange(len(df)), index=df.index)
@@ -1340,18 +1340,21 @@ def load_dataset(cfg: Config) -> Dataset:
             for c in cfg.data.outlier_columns
             if c in feature_columns and c not in categorical_columns
         ]
-        read_before_masking = sorted(
-            set(outlier_columns) & {*stratify_columns, *(cfg.data.protected_columns or [])}
-        )
-        if read_before_masking:
-            logger.warning(
-                "data.outlier_columns that are also stratification or protected columns were "
-                "split and bin-checked with their recorded values, sentinel codes included: %s",
-                read_before_masking,
+        circular = sorted(set(outlier_columns) & set(stratify_columns))
+        if circular:
+            raise ValueError(
+                f"data.outlier_columns and the stratification columns share {circular}. The "
+                "outlier rule is fitted on the training rows, which the stratified split "
+                "defines, so the split cannot use a column the rule changes. Remove the "
+                "column from one of the two, or clean its sentinel codes in the source file."
             )
         df = mask_outliers_as_missing(
             df, outlier_columns, cfg.data.outlier_zscore_threshold, fit_index=train_only
         )
+    # After outlier masking, so a masked sentinel code is not counted as a value.
+    check_protected_bins(
+        df, list(cfg.data.protected_columns or []), cfg.data.protected_bins, categorical_columns
+    )
     missing_indicator_columns = {}
     missing_block_columns = {}
     indicator_only_values = pd.DataFrame(index=df.index)

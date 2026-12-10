@@ -546,8 +546,21 @@ def run_imputation(cfg: Config, dataset: Dataset) -> Dataset:
                 integer_columns=integer_columns,
             )
 
-        train_raw, test_raw, search_raw = _impute_splits(cfg, dataset, device)
         _warn_whole_fills_beside_decimals(cfg, dataset)
+        train_raw, test_raw, search_raw = _impute_splits(cfg, dataset, device)
+        unfilled = [
+            c
+            for c in dataset.feature_columns
+            if train_raw[c].isna().any() or test_raw[c].isna().any()
+        ]
+        if unfilled:
+            logger.warning(
+                "%d feature column(s) still have missing values after imputation (a column "
+                "without any recorded value in the rows the imputer is fitted on cannot be "
+                "learned): %s",
+                len(unfilled),
+                [str(c) for c in unfilled[:10]],
+            )
         train_imputed = _round(train_raw)
         # The training rows decide which columns become integer columns, so no
         # holdout value shapes the training data. A holdout column with
@@ -559,9 +572,7 @@ def run_imputation(cfg: Config, dataset: Dataset) -> Dataset:
         )
         test_imputed = _round(test_raw, integer_columns)
         search_imputed = None if search_raw is None else _round(search_raw, integer_columns)
-        kept_float = [
-            c for c in integer_columns if not pd.api.types.is_integer_dtype(test_imputed[c])
-        ]
+        kept_float = [c for c in integer_columns if (test_imputed[c].dropna() % 1 != 0).any()]
         if kept_float:
             logger.warning(
                 "%d column(s) hold whole numbers in every training row but not in every "
