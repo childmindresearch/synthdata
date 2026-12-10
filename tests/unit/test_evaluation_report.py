@@ -485,10 +485,13 @@ def test_report_rebuilt_from_disk_keeps_the_bootstrap_ranking(make_config, make_
     assert "**Models evaluated (6)**" in rebuilt
     assert "stray" not in rebuilt
 
-    # A summary of other models is not this evaluation's: recompute, as before.
-    summary.rename(index={"c": "other"}).to_csv(eval_dir / "ranking_summary.csv")
-    fallback = build_evaluation_report(cfg, dataset, combined, {})
-    assert "Welch" in _section(fallback, "2. Ranking")
+    # A summary of other models, or of other scores (an evaluation stopped
+    # between writing the two files), is not this table's: recompute, as before.
+    stale_scores = summary.assign(overall_mean=summary["overall_mean"] + 0.05)
+    for other in (summary.rename(index={"c": "other"}), stale_scores):
+        other.to_csv(eval_dir / "ranking_summary.csv")
+        fallback = build_evaluation_report(cfg, dataset, combined, {})
+        assert "Welch" in _section(fallback, "2. Ranking")
 
 
 def test_report_says_which_primary_metrics_had_no_noise_model():
@@ -506,3 +509,5 @@ def test_report_says_which_primary_metrics_had_no_noise_model():
     assert "`other` is the same number in every bootstrap draw" in text
     assert _noise_note(kept.drop(columns="noise_model")) == []
     assert _noise_note(kept.assign(noise_model=None)) == []
+    off = "\n".join(_noise_note(kept.assign(noise_model="bootstrap off")))
+    assert "bootstrap is off" in off and "Read with care" not in off

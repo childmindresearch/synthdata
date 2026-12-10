@@ -293,7 +293,7 @@ def run_evaluation(
             noise = primary.noise_models(combined.attrs["primary_spec"], rows, list(combined.index))
             combined.attrs["primary_noise"] = noise
             untested = sorted(m for m, label in noise.items() if label == primary.NOISE_NONE)
-            if untested and rows is not None:
+            if untested:
                 logger.warning(
                     "[ranking] no noise estimate for the baselines' gap on %s (one seed "
                     "replicate and no noise model of its own): its scale rests on the "

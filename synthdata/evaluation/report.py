@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 from typing import cast
 
+import numpy as np
 import pandas as pd
 
 from synthdata.config import Config
@@ -28,6 +29,7 @@ from synthdata.evaluation.fairness_gaps import FAIRNESS_GAP_METRICS, FAIRNESS_SI
 from synthdata.evaluation.model_cards import CARDS_DIRNAME, write_model_cards
 from synthdata.evaluation.primary import (
     NOISE_NONE,
+    NOISE_OFF,
     NOISE_SEEDS,
     PRIMARY_FILENAME,
     primary_table,
@@ -178,11 +180,26 @@ def _saved_ranking_summary(evaluation_dir: Path, combined: pd.DataFrame) -> pd.D
     except (ValueError, pd.errors.ParserError) as exc:
         logger.warning("[report] could not read %s: %s", path, exc)
         return None
-    models = {split_replicate_name(str(name))[0] for name in combined.index}
-    if "overall_mean" not in summary.columns or set(summary.index.astype(str)) != models:
+    # The summary must be about this evaluation table: the same models with
+    # the same mean overall score (an evaluation stopped between writing the
+    # two files leaves a summary of the one before).
+    key = ("__all__", "overall", "rank")
+    matches = "overall_mean" in summary.columns and key in combined.columns
+    if matches:
+        models = [split_replicate_name(str(name))[0] for name in combined.index]
+        means = combined[key].astype(float).groupby(models).mean()
+        summary.index = summary.index.astype(str)
+        matches = set(summary.index) == set(means.index) and np.allclose(
+            summary["overall_mean"].astype(float).reindex(means.index),
+            means,
+            rtol=1e-9,
+            atol=1e-12,
+            equal_nan=True,
+        )
+    if not matches:
         logger.warning(
-            "[report] %s does not list the models of the evaluation table; the ranking "
-            "intervals are recomputed from the seed replicates",
+            "[report] %s is not about the models and scores of the evaluation table; the "
+            "ranking intervals are recomputed from the seed replicates",
             path,
         )
         return None
@@ -615,6 +632,13 @@ def _noise_note(kept: pd.DataFrame) -> list:
         return []
     noise = kept.dropna(subset=["noise_model"]).drop_duplicates("metric")
     noise = dict(zip(noise["metric"], noise["noise_model"], strict=True))
+    if set(noise.values()) == {NOISE_OFF}:
+        return [
+            "",
+            "The ranking bootstrap is off (`evaluation.ranking_bootstrap: 0`), so no primary "
+            "metric's baselines were tested for separation beyond noise: each scale was accepted "
+            "on the order of the two baselines.",
+        ]
     lines = [
         "",
         "Noise each primary metric carries in the bootstrap (on top of the seed replicates): "
@@ -636,10 +660,10 @@ def _noise_note(kept: pd.DataFrame) -> list:
             "",
             "**Read with care:** "
             + ", ".join(f"`{m}`" for m in untested)
-            + " is the same number in every bootstrap draw (no noise model of its own, or the "
-            "bootstrap is off, and one seed replicate per baseline), so its scale was accepted "
-            "on the order of the two baselines alone, however small their gap. Compare the "
-            "anchors in the file below before relying on its anchored score.",
+            + " is the same number in every bootstrap draw (no noise model of its own and one "
+            "seed replicate per baseline), so its scale was accepted on the order of the two "
+            "baselines alone, however small their gap. Compare the anchors in the file below "
+            "before relying on its anchored score.",
         ]
     return lines
 

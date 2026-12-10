@@ -197,3 +197,19 @@ def test_a_copy_that_no_privacy_metric_scored_does_not_pass_the_privacy_check():
     privacy = rows[rows["check"] == "train_copy_has_the_lowest_privacy"].iloc[0]
     assert privacy["status"] == "warn"
     assert "baseline_train_copy has no privacy metric" in privacy["detail"]
+
+
+def test_a_type_no_evaluator_scored_has_no_baseline_check():
+    # Privacy evaluators not selected: there is nothing to check, so no warning.
+    from synthdata.evaluation.checks import _baseline_checks
+
+    combined = _combined(
+        {
+            "baseline_train_copy": (1.0, 0.0, 0.8),
+            "baseline_marginals": (0.0, 1.0, 0.5),
+            "ctgan": (0.6, 0.6, 0.7),
+        }
+    ).drop(columns=[("__all__", "privacy", "rank")])
+    rows = pd.DataFrame(_baseline_checks(combined, ["train_copy", "marginals"]))
+    assert "train_copy_has_the_lowest_privacy" not in set(rows["check"])
+    assert (rows["status"] == "pass").all()

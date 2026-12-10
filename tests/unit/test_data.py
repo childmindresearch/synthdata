@@ -764,6 +764,14 @@ def test_in_reference_dtypes_casts_only_when_no_value_changes(caplog):
         assert "model_a" in caplog.text and "code" in caplog.text
         caplog.clear()
 
+    # Two float widths, or a fraction where the real column is also float:
+    # nothing to align and nothing to warn about.
+    floats = pd.DataFrame({"x": np.array([0.1, 0.2, 0.3], dtype="float64")})
+    with caplog.at_level("WARNING"):
+        same = in_reference_dtypes(floats, floats.astype("float32"), "model_a")
+    assert same["x"].dtype == "float64"
+    assert caplog.text == ""
+
 
 def test_category_labels_match_the_elementwise_definition():
     from synthdata.utils import _category_label, category_labels

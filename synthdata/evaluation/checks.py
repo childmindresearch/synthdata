@@ -231,13 +231,14 @@ def _baseline_checks(combined: pd.DataFrame, baselines: list | None = None) -> l
 
     def runnable(check: str, needs: set, score: pd.Series | None, dim: str) -> bool:
         """Whether ``check`` can run; if not and its baselines are configured, say so."""
-        reason = None
+        # No score of this type at all: no evaluator of the type was selected,
+        # so the check does not apply (as for TSTR below).
         if score is None:
-            reason = f"no {dim} score was produced"
-        else:
-            absent = sorted(needs - (set(score.index) & completed(dim)))
-            if absent:
-                reason = f"{', '.join(absent)} has no {dim} metric in the evaluation table"
+            return False
+        reason = None
+        absent = sorted(needs - (set(score.index) & completed(dim)))
+        if absent:
+            reason = f"{', '.join(absent)} has no {dim} metric in the evaluation table"
         if reason is None:
             return True
         # Only a configured baseline is expected: without it the check does not apply.

@@ -108,6 +108,7 @@ def category_labels(series: pd.Series) -> pd.Series:
         whole = np.isfinite(values) & (values == np.floor(values))
         fits = whole & (np.abs(values) < 2.0**53)  # exact as int64
         labels = series.astype(str).to_numpy(dtype=object)
+        labels[np.isnan(values)] = "nan"  # explicit: pandas 3 keeps a missing value missing
         labels[fits] = values[fits].astype(np.int64).astype(str)
         for i in np.flatnonzero(whole & ~fits):
             labels[i] = _category_label(values[i])

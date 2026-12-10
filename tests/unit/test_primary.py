@@ -375,10 +375,18 @@ class TestAnonymeterNoise:
             a * (1 - a) / 200 / (1 - c) ** 2 + c * (1 - c) / 200 * (a - 1) ** 2 / (1 - c) ** 4
         )
         assert draws.std() == pytest.approx(se, rel=0.1)
-        # Two secrets: every draw is the larger of the two risks.
-        two = tuple(np.array([v, v]) for v in (200, 60, 200, 20))
-        both = primary.anonymeter_risk_draws(two, 0.95, 4000, np.random.default_rng(1))
-        assert both.mean() > draws.mean()
+
+    def test_draws_stay_centred_on_the_point_estimate_for_a_dataset_with_no_risk(self):
+        # Five secrets, attack and control equally successful: the point risk is
+        # about 0. Redrawing repeats the maximum over secrets and the clip at 0,
+        # so uncentred draws averaged 0.016 against a point value of 0.002.
+        counts = tuple(np.full(5, v) for v in (500, 20, 500, 20))
+        point = float(primary.anonymeter_risk(*counts, 0.95).max())
+        draws = primary.anonymeter_risk_draws(counts, 0.95, 4000, np.random.default_rng(0))
+        assert point < 0.005
+        assert draws.mean() < 0.008
+        assert draws.std() > 0.005  # the noise is kept
+        assert draws.min() >= 0.0 and draws.max() <= 1.0
 
     def _table(self, copy_success, n_attacks=50, replicates=1):
         """Inference risk of a copy that the attack beats on ``copy_success`` targets."""
@@ -470,7 +478,7 @@ class TestAnonymeterNoise:
         assert labels["corr_mat_diff"] == primary.NOISE_SEEDS
         single = [n for n in names if "__rep" not in n]
         assert primary.noise_models(spec, rows, single)["corr_mat_diff"] == primary.NOISE_NONE
-        assert set(primary.noise_models(spec, None, names).values()) == {primary.NOISE_NONE}
+        assert set(primary.noise_models(spec, None, names).values()) == {primary.NOISE_OFF}
 
 
 class _no_warnings:

@@ -1512,34 +1512,37 @@ def in_reference_dtypes(
     values as text or by hash (one-hot levels, subgroup labels, exact-copy
     checks) then see different categories on the two sides. A column is cast
     only when both dtypes are plain numeric and every value survives the
-    cast unchanged; a column that cannot be cast that way (it holds a
-    missing value or a fraction where the reference holds integers) is left
-    as it is and named in a warning, because that difference is in the data
-    and not in its storage.
+    cast unchanged. A float column that cannot become the reference's
+    integer column (it holds a missing value or a fraction) is left as it is
+    and named in a warning, because that difference is in the data and not
+    in its storage; any other column a cast would change is left silently
+    (two float or two integer widths compare equal as they are).
     """
-    casts, left = {}, []
+    casts, not_integers = {}, []
     for column in reference.columns.intersection(frame.columns):
         have, want = frame[column].dtype, reference[column].dtype
         if have == want:
             continue
-        plain = all(isinstance(d, np.dtype) and d.kind in "iuf" for d in (have, want))
-        if not plain:
+        if not all(isinstance(d, np.dtype) and d.kind in "iuf" for d in (have, want)):
             continue
         values = frame[column].to_numpy()
-        with np.errstate(invalid="ignore"):
-            cast = values.astype(want) if np.isfinite(values).all() else None
-        if cast is not None and np.array_equal(cast.astype(have), values):
+        cast = None
+        if np.isfinite(values).all():
+            with np.errstate(invalid="ignore", over="ignore"):
+                cast = values.astype(want)
+            if not np.array_equal(cast.astype(have), values):
+                cast = None
+        if cast is not None:
             casts[column] = cast
-        else:
-            left.append(column)
-    if left:
+        elif have.kind == "f" and want.kind in "iu":
+            not_integers.append(column)
+    if not_integers:
         logger.warning(
-            "[%s] %d column(s) keep a dtype other than the real data's, because a cast would "
-            "change values (missing or fractional values where the real column holds "
-            "integers): %s",
+            "[%s] %d column(s) the real data holds as integers stay floats, because they hold "
+            "missing or fractional values: %s",
             name,
-            len(left),
-            left[:10],
+            len(not_integers),
+            not_integers[:10],
         )
     if not casts:
         return frame
