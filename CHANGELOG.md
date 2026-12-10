@@ -4,7 +4,7 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
-## 0.37.0 (2026-12-10)
+## 0.38.0 (2026-12-10)
 
 Four fixes to the hyperparameter search, from the 2026-12 pipeline review and the code review of its fixes. **Tuned models (`<model>_hpo`) change for every search run with `objective: auto`, the default**: after the random start-up trials, the sampler now uses their scores (first item below). Untuned models and all metrics are unchanged. Use a new experiment id to compare tuned models with earlier runs; a study started by an earlier version keeps the old behaviour for its start-up trials if resumed. The golden references are not expected to move (the fixture's searches consist of start-up trials only, hold no unsearched values that differ from the plugin defaults and are not resumed); the golden check on the Linux GPU box should confirm it.
 
