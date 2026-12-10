@@ -95,7 +95,8 @@ def _one_row_per_patient(df: pd.DataFrame, patient_ids: pd.Series, seed: int) ->
     ids = patient_ids.loc[df.index]
     order = np.random.default_rng(seed).permutation(len(df))
     keep = ~ids.iloc[order].duplicated()
-    return df.iloc[order[keep.to_numpy()]].sort_index()
+    # Kept rows in the order of ``df``, whatever its row labels are.
+    return df.iloc[np.sort(order[keep.to_numpy()])]
 
 
 def _patient_ids(dataset: Dataset, unit: str, index: pd.Index) -> pd.Series:
@@ -660,7 +661,10 @@ def run_privacy_attack_evaluation(
         # Same size as the control set: whether a predicate singles out one
         # record depends on how many records there are, so a larger target
         # set would bias the singling-out risk down.
-        ori = ori.sample(n=min(len(ori), len(control)), random_state=seed).sort_index()
+        drawn = pd.Series(np.arange(len(ori))).sample(
+            n=min(len(ori), len(control)), random_state=seed
+        )
+        ori = ori.iloc[np.sort(drawn.to_numpy())]
         if not dataset.quasi_identifier_columns or not dataset.sensitive_columns:
             logger.info(
                 "[custom] Anonymeter linkability and inference need quasi-identifier and "

@@ -318,6 +318,18 @@ class TestSubgroupPrivacy:
         assert _hanley_mcneil_se(1.0, 10, 10) == 0.0
 
 
+def test_one_row_per_patient_does_not_depend_on_the_row_labels():
+    """The same rows, in frame order, whether rows are numbered 0..n-1 or not."""
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame({"x": np.arange(12.0)})
+    ids = pd.Series(rng.integers(0, 5, 12))
+    labels = pd.Index(rng.permutation(100)[:12])
+    kept = _one_row_per_patient(frame, ids, seed=3)
+    relabelled = _one_row_per_patient(frame.set_axis(labels), ids.set_axis(labels), seed=3)
+    assert relabelled["x"].tolist() == kept["x"].tolist()
+    assert kept["x"].is_monotonic_increasing
+
+
 def test_one_row_per_patient_keeps_one_encounter_each():
     frame = _frame(9, 0)
     ids = pd.Series([0, 0, 0, 1, 1, 2, 3, 3, 3], index=frame.index)

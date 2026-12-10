@@ -191,7 +191,7 @@ class Dataset:
             return self.search_imputed_df.loc[rows.index]
         if len(self.full_imputed_df) != len(self.full_df):
             # Imputation disabled: the imputed frames are the complete cases,
-            # and their row labels do not survive the CSV round trip.
+            # which are these rows without the incomplete ones.
             return rows.dropna()
         return self.full_imputed_df.loc[rows.index]
 
@@ -1525,6 +1525,33 @@ def read_like(path: Path, reference: pd.DataFrame) -> pd.DataFrame:
     return pd.read_csv(path, low_memory=False, dtype=text)
 
 
+def imputed_row_labels(dataset: Dataset, n_rows: dict) -> dict | None:
+    """Row labels of the cached imputed frames, which are saved without their index.
+
+    The imputation stage writes each frame in the row order of the split it
+    fills, so the labels are those of ``full_df``/``train_df``/``test_df``.
+    With imputation disabled the frames hold the complete cases only, in the
+    same order. Everything that looks rows up by label (``patient_ids``,
+    ``indicator_only_values``, the tuning split) needs these labels; without
+    them a reloaded frame is numbered ``0..n-1`` and the lookups return other
+    rows. ``n_rows`` is ``{"full" | "train" | "test": rows in the CSV}``;
+    ``None`` when the counts fit neither layout.
+    """
+    splits = {"full": dataset.full_df, "train": dataset.train_df, "test": dataset.test_df}
+    labels = {name: frame.index for name, frame in splits.items()}
+    if all(n_rows[name] == len(index) for name, index in labels.items()):
+        return labels
+    complete = dataset.full_df.dropna().index
+    labels = {
+        "full": complete,
+        "train": complete.intersection(dataset.train_df.index),
+        "test": complete.intersection(dataset.test_df.index),
+    }
+    if all(n_rows[name] == len(index) for name, index in labels.items()):
+        return labels
+    return None
+
+
 def load_imputed_splits(dataset: Dataset) -> Dataset:
     """Attach imputed CSVs only when their source and split provenance still matches."""
     migrate_legacy_imputation_layout(dataset)
@@ -1627,6 +1654,17 @@ def load_imputed_splits(dataset: Dataset) -> Dataset:
             )
             return dataset
         search_imputed.index = dataset.train_df.index
+
+    labels = imputed_row_labels(dataset, {name: len(frame) for name, frame in frames.items()})
+    if labels is None:
+        logger.warning(
+            "Ignoring imputed CSVs under %s because their rows cannot be matched to the "
+            "current split; rerun imputation",
+            dataset.data_dir,
+        )
+        return dataset
+    for name, frame in frames.items():
+        frame.index = labels[name]
 
     dataset.full_imputed_df = frames["full"]
     dataset.train_imputed_df = frames["train"]

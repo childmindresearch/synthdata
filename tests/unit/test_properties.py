@@ -7,6 +7,8 @@ Hypothesis generate many small tables and look for one that breaks the claim:
   same seed gives the same split, split sizes near the requested shares;
 * train-only imputation: replacing the holdout rows never changes an imputed
   training value;
+* cached imputed frames: every frame read back from the imputation cache
+  has the rows and row labels it was saved with;
 * column order: a frame with permuted columns comes back identical to the
   frame in the reference order, so every evaluator is handed the same input;
 * one custom metric (the holdout-referenced distance scores) against a naive
@@ -23,6 +25,7 @@ docstring says what it assumes and what it leaves out.
 """
 
 import math
+import tempfile
 import warnings
 from pathlib import Path
 
@@ -33,9 +36,15 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from synthdata.config import Config, DataConfig, split_fold_count
-from synthdata.data import Dataset, in_reference_order, split_by_patient, stratification_key
+from synthdata.data import (
+    Dataset,
+    in_reference_order,
+    load_imputed_splits,
+    split_by_patient,
+    stratification_key,
+)
 from synthdata.evaluation.privacy_attacks import holdout_distance_scores
-from synthdata.imputation.pipeline import _impute_splits
+from synthdata.imputation.pipeline import _impute_splits, run_imputation
 
 pytestmark = pytest.mark.unit
 
@@ -316,6 +325,100 @@ def test_holdout_rows_never_change_imputed_training_values(method, exact):
         )
 
     check()
+
+
+# ---------------------------------------------------------------------------
+# Row labels of the cached imputed frames
+# ---------------------------------------------------------------------------
+
+
+@st.composite
+def _labelled_splits(draw):
+    """A table with arbitrary row labels in arbitrary order, split at random.
+
+    Labels are distinct integers that are neither sorted nor ``0..n-1``, and
+    train and holdout rows interleave, so a frame that loses its labels cannot
+    get the right ones back by accident. Each split keeps one complete row, so
+    the complete-case frames of a run without imputation are never empty.
+    """
+    rng = np.random.default_rng(draw(st.integers(0, 2**31 - 1)))
+    n_rows = draw(st.integers(12, 30))
+    frame = _clinic_like(rng, n_rows, ("a", "b", "c"), draw(st.sampled_from([0.0, 0.3])))
+    frame.index = pd.Index(rng.choice(10 * n_rows, size=n_rows, replace=False))
+    in_holdout = np.zeros(n_rows, dtype=bool)
+    in_holdout[rng.choice(n_rows, size=draw(st.integers(3, n_rows // 2)), replace=False)] = True
+    train, holdout = frame[~in_holdout], frame[in_holdout]
+    for part in (train, holdout):
+        frame.loc[part.index[0], FEATURES] = [0.0, 0.0, 1.0, "a"]
+    train, holdout = frame[~in_holdout], frame[in_holdout]
+    n_tuning = draw(st.integers(0, 3))
+    patients = pd.Series(rng.integers(0, n_rows // 2, n_rows), index=frame.index)
+    return frame, train, holdout, n_tuning, patients, draw(st.booleans())
+
+
+@_property(max_examples=40)
+@given(case=_labelled_splits())
+def test_reloaded_imputed_frames_have_the_rows_and_labels_they_were_saved_with(case):
+    """Every imputed frame read back from the cache equals the frame the stage returned.
+
+    Evaluation reads the imputed splits from CSV files that hold no row labels
+    and looks patients up by label, so the reload has to restore them
+    (``data.imputed_row_labels``). The property runs the imputation stage,
+    reloads its cache into a fresh ``Dataset`` and compares labels and values
+    of the full, train, holdout and HPO frames, then the patients a label
+    lookup returns for the reloaded holdout.
+
+    Assumes: the ``simple`` imputer or no imputation (complete cases only);
+    distinct integer row labels; at least one complete row per split. Values
+    are compared to a relative 1e-12, not exactly: pandas' default CSV parser
+    can return a float one unit in the last place away from the one written.
+
+    Does not cover: a cache written by anything other than the imputation
+    stage (its rows are trusted to be in split order once the row counts fit),
+    or duplicated row labels, which ``load_dataset`` never produces.
+    """
+    frame, train, holdout, n_tuning, patients, impute = case
+    with tempfile.TemporaryDirectory() as folder:
+        cfg = Config(name="p", data=DataConfig(source="csv", path="p.csv", target_column="target"))
+        cfg.generation.output_dir = str(Path(folder) / "output" / "synthetic_data")
+        cfg.imputation.method = "simple"
+        cfg.imputation.enabled = impute
+        cfg.generation.hpo.enabled = True
+
+        def dataset():
+            return Dataset(
+                name="p",
+                target_column="target",
+                feature_columns=FEATURES,
+                nominal_columns=["colour"],
+                ordinal_columns=["grade"],
+                sensitive_columns=[],
+                data_dir=Path(folder) / "data",
+                full_df=frame.copy(),
+                train_df=train.copy(),
+                test_df=holdout.copy(),
+                tuning_index=train.index[:n_tuning],
+                patient_ids=patients,
+            )
+
+        fresh = run_imputation(cfg, dataset())
+        reloaded = load_imputed_splits(dataset())
+
+    names = ["full_imputed_df", "train_imputed_df", "test_imputed_df"]
+    if fresh.search_imputed_df is not None:
+        names.append("search_imputed_df")
+    for name in names:
+        pd.testing.assert_frame_equal(
+            getattr(reloaded, name),
+            getattr(fresh, name),
+            check_dtype=False,
+            rtol=1e-12,
+            obj=name,
+        )
+    kept = holdout.index if impute else holdout.dropna().index
+    assert reloaded.test_imputed_df.index.equals(kept)
+    looked_up = reloaded.patient_ids.loc[reloaded.test_imputed_df.index]
+    assert looked_up.tolist() == patients.loc[kept].tolist()
 
 
 # ---------------------------------------------------------------------------
