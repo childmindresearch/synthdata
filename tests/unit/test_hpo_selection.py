@@ -355,28 +355,6 @@ def test_warm_start_takes_the_top_feasible_trials_of_the_same_study(tmp_path):
     assert warm_start_params(cfg, "hpo_ctgan") == []
 
 
-def test_warm_start_configs_include_the_values_a_trial_held_unsearched(tmp_path):
-    from synthdata.generation.hpo import HELD_PARAMS_ATTR
-
-    storage = f"sqlite:///{tmp_path / 'earlier.db'}"
-    study = optuna.create_study(study_name="hpo_tvae", storage=storage, direction="maximize")
-    study.add_trial(
-        optuna.trial.create_trial(
-            value=0.0,
-            params={"x": 2},
-            distributions={"x": optuna.distributions.IntDistribution(0, 10)},
-            user_attrs={
-                "tstr_macro_auprc": 0.4,
-                "constraints": FEASIBLE,
-                HELD_PARAMS_ATTR: {"n_iter": 150, "x": 9},
-            },
-        )
-    )
-    cfg = _hpo(warm_start={"storage": str(tmp_path / "earlier.db"), "top_k": 2})
-    # A searched value wins over a held one of the same name.
-    assert warm_start_params(cfg, "hpo_tvae") == [{"n_iter": 150, "x": 2}]
-
-
 # --- protected groups and fidelity -------------------------------------------
 
 

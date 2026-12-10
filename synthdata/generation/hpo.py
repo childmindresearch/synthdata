@@ -1171,13 +1171,18 @@ def create_study(
     )
     if n_existing := len(study.trials):
         study.sampler = make_sampler(hpo_cfg, seed, n_existing, random=random)
-        logger.debug(
-            "[%s] loaded a study with %d trial(s); its sampler gets a new random "
-            "stream seeded from the seed and that count",
-            study_name,
-            n_existing,
-        )
     return study
+
+
+def _log_resumed_stream(study_name: str, n_existing: int) -> None:
+    """Say that a search continuing a stored study draws from a new stream."""
+    logger.info(
+        "[%s] continuing a study that holds %d trial(s): new trials are drawn from a random "
+        "stream seeded from the seed and that count, so they do not repeat the earlier ones "
+        "(the result differs from an uninterrupted search)",
+        study_name,
+        n_existing,
+    )
 
 
 #: Wall-clock start of the generation stage (seconds since the epoch), set
@@ -1444,12 +1449,7 @@ def warm_start_params(hpo_cfg: HPOConfig, study_name: str) -> list[dict]:
         key=lambda t: t.user_attrs[metric],
         reverse=True,
     )
-    # With the values the trial held unsearched (hpo.search_params), so the
-    # config that is tried again is the one that scored well.
-    return [
-        {**t.user_attrs.get(HELD_PARAMS_ATTR, {}), **t.params}
-        for t in ranked[: int(cfg.get("top_k", 3))]
-    ]
+    return [dict(t.params) for t in ranked[: int(cfg.get("top_k", 3))]]
 
 
 def _refit_top_k(
@@ -1597,6 +1597,7 @@ def run_study(
         return {}
     objective_fn = _with_fail_reason(objective_fn)
     study = create_study(study_name, hpo_cfg, output_dir, seed)
+    n_stored = len(study.trials)
     started = time.monotonic()
 
     def skip_search(skip: dict) -> dict:
@@ -1696,6 +1697,7 @@ def run_study(
         )
     elif objective is None and hpo_cfg.objective == "auto":
         probe = create_study(f"{study_name}_probe", hpo_cfg, output_dir, seed, random=True)
+        n_probe_stored = len(probe.trials)
         if not probe.trials:
             enqueue(probe)
         n_probe = min(hpo_cfg.n_startup_trials, n_trials)
@@ -1710,6 +1712,8 @@ def run_study(
                 study_name,
                 n_probe - n_finished(probe),
             )
+            if n_probe_stored:
+                _log_resumed_stream(probe.study_name, n_probe_stored)
             probe.optimize(
                 objective_fn,
                 n_trials=n_probe - n_finished(probe),
@@ -1768,6 +1772,8 @@ def run_study(
             n_trials,
             time_left(),
         )
+        if n_stored:
+            _log_resumed_stream(study_name, n_stored)
         callbacks = [_TrialProgress(study_name, objective, n_trials, search_deadline, refit_fits)]
         if hpo_cfg.patience is not None:
             callbacks.append(

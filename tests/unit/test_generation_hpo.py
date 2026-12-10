@@ -602,3 +602,16 @@ def test_copied_start_up_trials_carry_constraint_values_for_tpe(tmp_path):
             assert trial.system_attrs[_CONSTRAINTS_KEY] == _trial_constraints(trial)
     # The same form Optuna stores for a trial the constrained sampler ran.
     assert all(t.system_attrs[_CONSTRAINTS_KEY] == _trial_constraints(t) for t in native)
+
+
+def test_only_a_search_that_continues_a_stored_study_logs_the_new_stream(tmp_path, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO)
+    run_study("hpo_x", _random_objective, _resume_cfg(2), tmp_path, 0)
+    assert "continuing a study" not in caplog.text
+    # Reopened only to read the best trial: nothing is drawn.
+    run_study("hpo_x", _random_objective, _resume_cfg(2), tmp_path, 0)
+    assert "continuing a study" not in caplog.text
+    run_study("hpo_x", _random_objective, _resume_cfg(4), tmp_path, 0)
+    assert "continuing a study that holds 2 trial(s)" in caplog.text
