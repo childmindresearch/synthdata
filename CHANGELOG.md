@@ -4,7 +4,7 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
-## 0.38.0 (2026-12-10)
+## 0.40.0 (2026-12-10)
 
 Fixes to the ranking and the evaluation stage from the pipeline review of 2026-12-09. No config key changes. Rankings can change (see each item), so use a new experiment id to compare with earlier runs; the golden reference needs re-recording on the Linux GPU machine. Every method change is in `docs/verification.md` (rows "Baseline-anchored scores", "Ranking noise", "Missing metrics in the ranking", "holdout TSTR", "TSTS", "Anonymeter", "Baseline output checks", "Tables left by an earlier evaluation").
 
@@ -29,6 +29,44 @@ Fixes to the ranking and the evaluation stage from the pipeline review of 2026-1
 ### Known limit (documented, not changed)
 
 - **`corr_mat_diff` has no noise model of its own.** It compares the synthetic data with the train split, so the holdout resample does not apply, and recomputing it on resampled rows is not feasible on wide data. With one seed replicate its baselines' separation rests on their order. Open item in `docs/verification.md`; the report flags it per run.
+
+## 0.38.0 (2026-12-10)
+
+Fix: evaluation looked patients up for the wrong rows whenever it read the imputed data from the cache, which is what `synthdata-evaluate` always does. Only datasets with `data.patient_id_column` set are affected. Metric values computed per row are unchanged; the results listed below change, so reports from earlier versions are not comparable for them. Re-run evaluation (no need to re-run imputation or generation; SynthEval recomputes its cached results once, because the cache is keyed on the frames including their row labels).
+
+### Fixed
+
+- **Row labels of the cached imputed frames** (`data.load_imputed_splits`): the imputed CSVs are saved without their row labels, and on reload only the HPO frame got them back. The train, holdout and full frames came back numbered from 0, so every lookup of `patient_ids` by those labels returned the patients of other rows, without an error. The loader now restores the labels of the split each frame fills (or of its complete cases when `imputation.enabled: false`) and ignores a cache whose row counts fit neither, with a warning. What this corrects:
+  - **Ranking bootstrap** (`evaluation.ranking_bootstrap`): holdout rows were resampled in clusters that were not the holdout's patients, so the rank intervals, rank probabilities and score intervals did not reflect the patient-level resampling they are documented to use.
+  - **TSTS of `baseline_train_copy`**: the patient-grouped split of the train copy used the wrong patient of each row, so one patient's rows could land on both sides. Its `tsts_*` values change.
+  - **`evaluation.privacy_attacks.unit: patient`** (not the default): the one-encounter-per-patient draw for the Anonymeter attacks and for DOMIAS (`domias_mia_auc`), and the per-patient distance membership scores and subgroup gap, used the wrong patients. With the default `unit: row` these are unchanged; the row draws now pick rows by position so that they do not depend on the row labels.
+  - **`scripts/tune_tstr_xgboost.py`** on a config without a tuning split: its patient-grouped folds used the wrong patients. Parameters tuned that way should be tuned again.
+- The imputation stage now returns the holdout frame in holdout order explicitly, the order the reload relies on.
+- **`imputation.enabled: false` with HPO and a tuning split**: the cache recorded an HPO imputation file that is never written when imputation is off, so later stages ignored the cached complete cases and stopped asking for imputation to be run. No such file is expected any more. Found by the new property test.
+
+### Added
+
+- **Property test** (`tests/unit/test_properties.py`): saves and reloads the imputation cache for generated splits with unsorted row labels, with and without imputation, and checks that every reloaded frame has the rows, labels and patients it was saved with.
+
+### Golden reference
+
+- The golden runs hold `baseline_train_copy`'s TSTS values, so they need re-recording on the Linux GPU box (see `tests/integration/README.md`).
+
+## 0.37.0 (2026-12-09)
+
+The distance privacy scores now handle exact ties as their definitions say. Scores change only where rows coincide exactly, or almost, across train, test and synthetic data; elsewhere results stay comparable. No config key or output file changes.
+
+### Fixed
+
+- **Exact ties and zero distances in the distance privacy scores** (`dcr_closer_to_train_share`, `distance_mia_auc`, `dcr_holdout_ratio`, `nndr_holdout_ratio`, the subgroup privacy gap, and the HPO memorization screen): scikit-learn's default neighbour search for wide tables returned distances that should be exactly 0 or exactly equal off by about 1e-8 to 1e-6, so a synthetic row equally near a training and a test row was counted for one side instead of half, tied members and non-members were ranked (an AUC of 0 where 0.5 is correct, on a small table of copies), and a ratio could be infinity where 1 is correct. Every distance is now computed directly on the two rows with scikit-learn's `DistanceMetric`. The default search still proposes the candidates, and any row whose candidates cannot be proven complete is searched directly, so the results equal a fully direct search without its cost on wide tables. One search on 4 cores: 10,000 by 10,000 rows of 3,000 columns about 3 s before, 4.7 s now (52 s fully direct); 8,000 by 8,000 rows of 68 columns 0.1 s before, 0.8 s now. Narrow tables are several times slower than before but still take seconds; a reference made of a few repeated rows (a collapsed generator) is the slow case, at about 5 s for 8,000 rows. Details and the rounding bound: `docs/verification.md`, row "holdout-referenced DCR and NNDR" (Open in 0.36.2, now Fixed).
+
+### Changed
+
+- **Property tests**: `test_distance_scores_match_a_naive_reference` now includes exact and near-exact copies of training rows, and `test_distance_scores_match_a_naive_reference_with_ties` generates tables whose rows repeat within and across the splits. Both fail on the old search. `test_nearest_matches_direct_pairwise_distances` and new unit tests (`TestNearestIsExact`) check the search against scikit-learn's direct pairwise distances, for every candidate-list setting.
+
+### Comparability
+
+- The integration fixture's metrics are unchanged to 6 significant digits on Linux CPU, so that golden reference stands; the Linux CUDA golden check still has to be run on the GPU box. On generated tables where real records repeat across splits, `distance_mia_auc` moved by up to 0.03. Runs on tables with duplicate rows across splits (small or mostly categorical data) should be re-evaluated before comparing these scores with new runs; a new experiment id is only needed for those.
 
 ## 0.36.2 (2026-12-09)
 

@@ -91,6 +91,17 @@ def test_patients_do_not_span_train_and_test(dataset, source):
     assert train_patients.isdisjoint(test_patients)
 
 
+def test_reloaded_imputed_splits_keep_their_patients(dataset, source):
+    """Evaluation looks patients up by the row labels of the reloaded imputed frames."""
+    assert dataset.train_imputed_df.index.equals(dataset.train_df.index)
+    assert dataset.test_imputed_df.index.equals(dataset.test_df.index)
+    assert dataset.full_imputed_df.index.equals(dataset.full_df.index)
+    looked_up = dataset.patient_ids.loc[dataset.test_imputed_df.index]
+    assert looked_up.tolist() == source.loc[dataset.test_df.index, "patient_id"].tolist()
+    train_patients = set(dataset.patient_ids.loc[dataset.train_imputed_df.index])
+    assert train_patients.isdisjoint(looked_up)
+
+
 def test_tuning_split_is_a_patient_disjoint_part_of_train(dataset, source, pipeline_run):
     tuning = dataset.tuning_df
     search = dataset.search_train_df
