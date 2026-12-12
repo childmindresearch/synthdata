@@ -40,9 +40,10 @@ def _load_synthetic_datasets(cfg) -> dict:
     output_dir = Path(cfg.generation.output_dir)
     if not output_dir.exists():
         return {}
-    return {
-        path.stem: pd.read_csv(path, low_memory=False) for path in sorted(output_dir.glob("*.csv"))
-    }
+    from synthdata.generation.record import current_csvs
+
+    # Only the sets of the latest generation run, as evaluation reads them.
+    return {path.stem: pd.read_csv(path, low_memory=False) for path in current_csvs(output_dir)}
 
 
 def main() -> None:

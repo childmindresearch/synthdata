@@ -22,6 +22,8 @@ background in its own session, so closing the terminal or losing an SSH
 connection does not stop it; the command prints the log path and the
 process id and returns at once. Rerunning with the same ``--experiment-id``
 resumes: finished models, HPO trials and evaluation checkpoints are reused.
+The generate stage stops instead when the data or the settings they depend on
+changed since (``synthdata.generation.record``).
 
 When the generate stage is selected, every enabled generator with its own
 environment (TabularARGN, CDTD) is checked first (``compute.sync_envs``, see
