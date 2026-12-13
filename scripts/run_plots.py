@@ -137,7 +137,10 @@ def main() -> None:
             cfg.plots.output_dir,
         )
         save_log_disparity_plots(log_disparity_reports, cfg.plots.output_dir)
-        verify_native_syntheval_artifacts(cfg.evaluation.output_dir)
+        verify_native_syntheval_artifacts(
+            cfg.evaluation.output_dir,
+            Path(cfg.plots.output_dir) / "evaluation" / "syntheval_plots",
+        )
 
         if cfg.evaluation.generate_report:
             from synthdata.evaluation.report import save_evaluation_report
@@ -160,11 +163,13 @@ def main() -> None:
                 "plots_dir": str(experiment.plots_dir),
                 # Figures, report or model cards that came out different from
                 # the ones an earlier run left were moved here first.
-                "superseded": [
-                    str(folder)
-                    for root in (experiment.plots_dir, experiment.evaluation_dir)
-                    for folder in superseded_folders(root)
-                ],
+                "superseded": sorted(
+                    {
+                        str(folder)
+                        for root in (experiment.plots_dir, experiment.evaluation_dir)
+                        for folder in superseded_folders(root)
+                    }
+                ),
             },
             sections=sorted(sections),
         )

@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from synthdata import layout
 from synthdata.config import Config
 from synthdata.data import Dataset, in_reference_dtypes, in_reference_order
 from synthdata.evaluation import (
@@ -83,11 +84,15 @@ def archive_previous_evaluation(
         for path in sorted(output_dir.glob("*"))
         if path.name not in kept_in_place and not path.name.endswith((".lock", ".tmp"))
     ]
+    # The report of that evaluation: next to the tables, or on top of the experiment folder.
+    report = layout.report_path(output_dir)
+    if report.exists() and report not in moved:
+        moved.append(report)
     folders = []
     if moved:
         folders.append(archive_superseded(moved, output_dir, reason))
         archive_superseded(
-            [output_dir / name for name in _REUSED_FOLDERS],
+            [layout.cache_dir(output_dir) / name for name in _REUSED_FOLDERS],
             output_dir,
             reason + " (copy: this run reuses the checkpoints that are still valid)",
             copy=True,
@@ -203,7 +208,7 @@ def run_evaluation(
         dataset.sensitive_columns,
         eval_cfg.synthcity,
         seed=cfg.seed,
-        workspace=output_dir / "synthcity_workspace",
+        workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
         discrete_columns=dataset.all_categorical_columns,
         compute_cfg=cfg.compute,
     )
@@ -227,7 +232,7 @@ def run_evaluation(
         eval_cfg.syntheval,
         preset_dir=output_dir,
         ranking_strategy=eval_cfg.ranking_strategy,
-        output_folder=output_dir / "syntheval_benchmark",
+        output_folder=layout.cache_dir(output_dir) / "syntheval_benchmark",
         plots_output_dir=plots_output_dir,
         positive_class=eval_cfg.positive_class,
         execution_cfg=cfg.compute,
@@ -243,7 +248,7 @@ def run_evaluation(
             eval_cfg.syntheval,
             preset_dir=output_dir,
             ranking_strategy=eval_cfg.ranking_strategy,
-            output_folder=output_dir / "syntheval_benchmark",
+            output_folder=layout.cache_dir(output_dir) / "syntheval_benchmark",
             execution_cfg=cfg.compute,
             seed=cfg.seed,
         )
@@ -260,7 +265,7 @@ def run_evaluation(
             eval_cfg.binary_target,
             preset_dir=output_dir,
             ranking_strategy=eval_cfg.ranking_strategy,
-            output_folder=output_dir / "syntheval_benchmark",
+            output_folder=layout.cache_dir(output_dir) / "syntheval_benchmark",
             execution_cfg=cfg.compute,
             seed=cfg.seed,
         )

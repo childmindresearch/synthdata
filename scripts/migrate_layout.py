@@ -1,0 +1,144 @@
+"""Move outputs written before 0.46.0 into the one-folder-per-experiment layout.
+
+    synthdata-migrate-layout --config configs/config_sim.yaml --dry-run
+    synthdata-migrate-layout --config configs/config_sim.yaml --experiment-id 20261201T101500Z_baseline
+    synthdata-migrate-layout --config configs/config_sim.yaml --all
+
+Experiments of the earlier layout (one tree per stage: ``synthetic_data/``,
+``evaluation/``, ``plots/``, ``experiments/``) keep working where they are, so
+this command is never required. It moves the files of the chosen experiments,
+and the data-level reports and figures of the config's data version, to the
+places :mod:`synthdata.layout` describes. Nothing is deleted or overwritten;
+see :mod:`synthdata.migrate` for what is recorded. The config must be the one
+the experiments were run with (same ``data.version`` and output folders).
+"""
+
+from __future__ import annotations
+
+import argparse
+
+from filelock import FileLock, Timeout
+
+from synthdata.config import load_config
+from synthdata.experiment import (
+    _build_experiment,
+    new_experiment_paths,
+    output_root,
+    version_root,
+)
+from synthdata.migrate import (
+    MIGRATION_RECORD,
+    MigrationError,
+    Relocator,
+    legacy_experiment_ids,
+    migrate_dataset_outputs,
+    migrate_experiment,
+    move_latest_pointer,
+)
+from synthdata.utils import get_logger, one_archive_run
+
+logger = get_logger("migrate_layout")
+
+
+@one_archive_run
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--config", required=True, help="Path to the experiment's YAML config.")
+    chosen = parser.add_mutually_exclusive_group()
+    chosen.add_argument(
+        "--experiment-id",
+        action="append",
+        default=[],
+        help="Experiment to move (repeat for several).",
+    )
+    chosen.add_argument(
+        "--all",
+        action="store_true",
+        help="Move every experiment of this data version that is still in the earlier layout.",
+    )
+    parser.add_argument(
+        "--dataset-version", default=None, help="Override data.version from the config."
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="List what would move; change nothing."
+    )
+    args = parser.parse_args()
+
+    cfg = load_config(args.config)
+    if args.dataset_version:
+        cfg.data.version = args.dataset_version
+    found = legacy_experiment_ids(cfg)
+    if args.all:
+        experiment_ids = found
+    else:
+        experiment_ids = list(dict.fromkeys(args.experiment_id))
+        unknown = sorted(set(experiment_ids) - set(found))
+        if unknown:
+            raise SystemExit(
+                f"Not in the earlier layout (already moved, or no such experiment): {unknown}. "
+                f"Still in the earlier layout: {found or 'none'}."
+            )
+    if not experiment_ids and not args.dry_run and not args.all:
+        logger.info(
+            "No experiment chosen (--experiment-id or --all): only the data-level reports and "
+            "figures are moved. Experiments still in the earlier layout: %s",
+            found or "none",
+        )
+
+    # Not while a run is writing to these folders.
+    logs = output_root(cfg) / "logs"
+    lock = FileLock(str(logs / "run.lock")) if logs.is_dir() else None
+    try:
+        if lock is not None:
+            lock.acquire(timeout=0)
+    except Timeout:
+        raise SystemExit(
+            f"A run is using {output_root(cfg)} (its lock {logs / 'run.lock'} is held). "
+            "Move its outputs after it finished."
+        ) from None
+    try:
+        # Every experiment of the earlier layout is known to the mapping, so a
+        # link from one experiment's page to another's output is still right.
+        relocator = Relocator(cfg, sorted({*found, *experiment_ids}))
+        try:
+            moved = migrate_dataset_outputs(cfg, relocator, dry_run=args.dry_run)
+            for experiment_id in experiment_ids:
+                moves = migrate_experiment(cfg, experiment_id, relocator, dry_run=args.dry_run)
+                moved += moves
+                if not args.dry_run:
+                    experiment = _build_experiment(experiment_id, cfg)
+                    experiment.record(
+                        "layout_migration",
+                        artifacts={
+                            "moved_entries": len(moves),
+                            "record": str(
+                                new_experiment_paths(cfg, experiment_id).config_dir
+                                / MIGRATION_RECORD
+                            ),
+                        },
+                        note=(
+                            "Moved from the layout before 0.46.0 into one folder. Paths in "
+                            "earlier entries of this manifest are the places of that layout."
+                        ),
+                    )
+        except MigrationError as error:
+            raise SystemExit(str(error)) from None
+        if args.dry_run:
+            for move in moved:
+                print(f"{move.source}\n  -> {move.target}")
+            print(f"{len(moved)} entries would move (dry run, nothing changed).")
+            return
+        move_latest_pointer(cfg)
+    finally:
+        if lock is not None and lock.is_locked:
+            lock.release()
+    logger.info(
+        "Done: %d entries moved under %s. Experiments still in the earlier layout: %s",
+        len(moved),
+        version_root(cfg),
+        legacy_experiment_ids(cfg) or "none",
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -108,16 +108,19 @@ def main() -> None:
         "generation",
         artifacts={
             "synthetic_data_dir": str(experiment.generation_dir),
+            "released_dir": str(experiment.released_dir),
             "generation_record": str(record_path(experiment.generation_dir)),
             "models": sorted(synthetic_datasets),
             "failed_models": sorted(failures),
             # Where this run moved what it replaced (sets fitted again, an
             # earlier run's failures list, figures drawn again).
-            "superseded": [
-                str(folder)
-                for root in (experiment.generation_dir, experiment.plots_dir)
-                for folder in superseded_folders(root)
-            ],
+            "superseded": sorted(
+                {
+                    str(folder)
+                    for root in (experiment.generation_dir, experiment.plots_dir)
+                    for folder in superseded_folders(root)
+                }
+            ),
         },
         n_models=len(synthetic_datasets),
         **(

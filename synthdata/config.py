@@ -1273,6 +1273,15 @@ class Config:
     seed: int = 42
     #: "auto" | "cpu" | "cuda" | "mps"
     device: str = "auto"
+    #: Folder for everything the pipeline writes about this dataset except the
+    #: data itself (``data.data_dir``), e.g. ``output/<name>``. Each experiment
+    #: is one folder below it,
+    #: ``<output_dir>/data_v_<data.version>/exp_v_<experiment-id>/``, with the
+    #: data-level reports and figures next to them in ``dataset/`` (the whole
+    #: tree is in :mod:`synthdata.layout`). When not given it is the parent of
+    #: ``generation.output_dir``, as configs from before 0.46.0 imply
+    #: (:func:`synthdata.experiment.output_root`; ``load_config`` fills it in).
+    output_dir: str | None = None
 
     #: One section per pipeline stage; see each class for its options.
     data: DataConfig = dataclasses.field(default_factory=DataConfig)
@@ -1286,6 +1295,21 @@ class Config:
 
     #: Populated by load_config(); not read from YAML.
     config_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        # One output root. The per-stage ``output_dir`` keys only say where an
+        # experiment from before 0.46.0 has its stage trees; with ``output_dir``
+        # given and those keys left alone, that is the trees' usual names.
+        if self.output_dir is None:
+            return
+        for section, legacy_name in (
+            (self.generation, "synthetic_data"),
+            (self.evaluation, "evaluation"),
+            (self.plots, "plots"),
+        ):
+            default = next(f.default for f in dataclasses.fields(section) if f.name == "output_dir")
+            if section.output_dir == default:
+                section.output_dir = str(Path(self.output_dir) / legacy_name)
 
 
 def _from_dict(cls, data: dict | None):
@@ -1371,6 +1395,9 @@ def load_config(path: str | Path) -> Config:
 
     cfg = _from_dict(Config, raw)
     cfg.config_path = config_path
+    if cfg.output_dir is None:
+        # Fixed here: the commands later point generation.output_dir at the experiment.
+        cfg.output_dir = str(Path(cfg.generation.output_dir).parent)
     _validate(cfg)
     return cfg
 

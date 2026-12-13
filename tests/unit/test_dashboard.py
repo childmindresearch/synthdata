@@ -210,7 +210,7 @@ def _write_run(tmp_path, finished: bool = False, host: str | None = None):
         (eval_dir / "checks.csv").write_text(
             "check,model,status,value,limit,detail\nrows,ctgan,pass,1,1,\nclass_share,ctgan,warn,0.4,0.3,off\n"
         )
-        (eval_dir / "report.md").write_text("# Report\n")
+        (eval_dir.parent / "report.md").write_text("# Report\n")
         (eval_dir / "model_cards").mkdir()
         (eval_dir / "model_cards" / "ctgan.md").write_text("# Model card\n")
         (gen_dir / "hpo_best_params.json").write_text('{"synthcity": {"ctgan": {}}}')
@@ -317,9 +317,9 @@ def test_finished_run_shows_results_and_page_renders(tmp_path):
     # Its search found no passing trial: the tuned row repeats the untuned model.
     assert [x["untuned"] for x in d["results"]["ranking"]] == [False, True, False]
     assert d["results"]["checks"]["warn"] == 1
-    assert d["results"]["report_rel"] == "../evaluation/data_v_1.2/exp_v_1.2/report.md"
+    assert d["results"]["report_rel"] == "../data_v_1.2/exp_v_1.2/report.md"
     assert d["results"]["model_cards"] == [
-        {"model": "ctgan", "rel": "../evaluation/data_v_1.2/exp_v_1.2/model_cards/ctgan.md"}
+        {"model": "ctgan", "rel": "../data_v_1.2/exp_v_1.2/evaluation/model_cards/ctgan.md"}
     ]
 
     path = dashboard.write_dashboard(log, cfg)

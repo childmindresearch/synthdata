@@ -2,22 +2,25 @@
 
 `synthdata-generate` starts a new :class:`Experiment` each time it runs (a
 timestamped id, optionally suffixed with a user-supplied ``--tag``, or an
-explicit ``--experiment-id`` to resume/extend a previous one), and nests its
-synthetic-data output under
-``generation.output_dir/data_v_<dataset-version>/exp_v_<experiment_id>/``. That experiment
-id is recorded as the "latest" experiment for this dataset *version*, so
-`synthdata-evaluate` and `synthdata-plot` automatically pick it up (nesting
-their own artifacts the same way) without the user needing to pass it again --
-unless they explicitly want to target a different, earlier experiment via
-``--experiment-id``.
+explicit ``--experiment-id`` to resume/extend a previous one). Everything the
+experiment produces is in one folder,
+``<output_dir>/data_v_<dataset-version>/exp_v_<experiment_id>/``, with one
+subfolder per stage (see :mod:`synthdata.layout` for the whole tree). The id
+is recorded as the "latest" experiment for this dataset *version*, so
+`synthdata-evaluate` and `synthdata-plot` pick it up without the user passing
+it again -- unless they target an earlier experiment via ``--experiment-id``.
 
-A JSON manifest at
-``<generation.output_dir>/../experiments/data_v_<dataset-version>/exp_v_<experiment_id>/manifest.json``
-records what each stage produced (dataset version, git commit, artifact paths)
-and its provenance (:func:`synthdata.utils.provenance`: commit, submodule
-SHAs, lockfile hash, installed packages, torch/CUDA build, GPUs) plus the hash
-of the config it ran with, so any artifact can be traced back to exactly the
-code, environment and settings that produced it.
+``manifest.json`` in the experiment folder records what each stage produced
+(dataset version, git commit, artifact paths) and its provenance
+(:func:`synthdata.utils.provenance`: commit, submodule SHAs, lockfile hash,
+installed packages, torch/CUDA build, GPUs) plus the hash of the config it
+ran with, so any artifact can be traced back to exactly the code, environment
+and settings that produced it.
+
+Experiments made before 0.46.0 are spread over one tree per stage
+(``synthetic_data/``, ``evaluation/``, ``plots/``, ``experiments/``). They are
+found and used where they are (:func:`experiment_paths`); nothing moves unless
+``synthdata-migrate-layout`` is run.
 """
 
 import dataclasses
@@ -27,6 +30,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from synthdata import layout
 from synthdata.config import Config
 from synthdata.utils import ensure_dir, get_logger, git_commit, provenance
 
@@ -70,25 +74,134 @@ def dataset_version_scope(cfg: Config) -> str:
     return _data_version_scope_label(version)
 
 
-def dataset_plots_dir(cfg: Config) -> Path:
-    """Return the version-scoped destination for dataset-level QA figures."""
-    return ensure_dir(Path(cfg.plots.output_dir) / dataset_version_scope(cfg) / "dataset")
+def output_root(cfg: Config) -> Path:
+    """The folder all outputs of this dataset are under.
 
-
-def imputation_output_dir(cfg: Config) -> Path:
-    """Return the version-scoped folder for imputation reports.
-
-    ``output/<dataset>/imputation/data_v_<version>/``, next to the stage folders
-    of ``generation.output_dir``. The imputed data itself stays under
-    ``data.data_dir`` (see :meth:`synthdata.data.Dataset.paths`).
+    ``output_dir``, or for a config that does not give it (from before 0.46.0,
+    or built in code) the parent of ``generation.output_dir``.
     """
-    return ensure_dir(
-        Path(cfg.generation.output_dir).parent / "imputation" / dataset_version_scope(cfg)
+    if cfg.output_dir is not None:
+        return Path(cfg.output_dir)
+    return Path(cfg.generation.output_dir).parent
+
+
+def version_root(cfg: Config) -> Path:
+    """``<output_dir>/data_v_<version>/``: the experiments and data-level outputs of one data version."""
+    return output_root(cfg) / dataset_version_scope(cfg)
+
+
+def legacy_dataset_dirs(cfg: Config) -> tuple[Path, Path]:
+    """``(reports, plots)`` of the data-level outputs in the layout before 0.46.0."""
+    scope = dataset_version_scope(cfg)
+    return (
+        output_root(cfg) / "imputation" / scope,
+        Path(cfg.plots.output_dir) / scope / layout.DATASET_DIRNAME,
     )
 
 
-def _experiments_root(cfg: Config) -> Path:
-    return Path(cfg.generation.output_dir).parent / "experiments" / dataset_version_scope(cfg)
+def dataset_dirs(cfg: Config) -> tuple[Path, Path]:
+    """``(reports, plots)`` folders of the data-level outputs, without creating them.
+
+    ``dataset/reports`` and ``dataset/plots`` under :func:`version_root`. A
+    data version whose reports or figures were written by an earlier synthdata
+    (and not yet moved by ``synthdata-migrate-layout``) keeps using those
+    folders, so its outputs stay in one place.
+    """
+    new = version_root(cfg) / layout.DATASET_DIRNAME
+    legacy = legacy_dataset_dirs(cfg)
+    if not new.is_dir() and any(folder.is_dir() for folder in legacy):
+        return legacy
+    return new / "reports", new / "plots"
+
+
+def dataset_plots_dir(cfg: Config) -> Path:
+    """Return the version-scoped destination for dataset-level QA figures."""
+    return ensure_dir(dataset_dirs(cfg)[1])
+
+
+def imputation_output_dir(cfg: Config) -> Path:
+    """Return the version-scoped folder for the data and imputation reports.
+
+    The imputed data itself stays under ``data.data_dir`` (see
+    :meth:`synthdata.data.Dataset.paths`).
+    """
+    return ensure_dir(dataset_dirs(cfg)[0])
+
+
+def _legacy_experiments_root(cfg: Config) -> Path:
+    return output_root(cfg) / "experiments" / dataset_version_scope(cfg)
+
+
+@dataclasses.dataclass(frozen=True)
+class ExperimentPaths:
+    """Where one experiment's files are; see :func:`experiment_paths`."""
+
+    #: The experiment folder; None in the layout before 0.46.0, which has none.
+    root: Path | None
+    generation_dir: Path
+    evaluation_dir: Path
+    plots_dir: Path
+    manifest_path: Path
+    #: Folder of the config snapshots.
+    config_dir: Path
+
+    @property
+    def legacy(self) -> bool:
+        return self.root is None
+
+
+def legacy_experiment_paths(cfg: Config, experiment_id: str) -> ExperimentPaths:
+    """An experiment's folders in the layout before 0.46.0 (one tree per stage)."""
+    scope = dataset_version_scope(cfg)
+    leaf = f"{layout.EXPERIMENT_PREFIX}{experiment_id}"
+    records = _legacy_experiments_root(cfg) / leaf
+    return ExperimentPaths(
+        root=None,
+        generation_dir=Path(cfg.generation.output_dir) / scope / leaf,
+        evaluation_dir=Path(cfg.evaluation.output_dir) / scope / leaf,
+        plots_dir=Path(cfg.plots.output_dir) / scope / leaf,
+        manifest_path=records / layout.MANIFEST_FILENAME,
+        config_dir=records,
+    )
+
+
+def new_experiment_root(cfg: Config, experiment_id: str) -> Path:
+    """The folder of an experiment in the one-folder-per-experiment layout."""
+    return version_root(cfg) / f"{layout.EXPERIMENT_PREFIX}{experiment_id}"
+
+
+def new_experiment_paths(cfg: Config, experiment_id: str) -> ExperimentPaths:
+    """An experiment's folders in the one-folder-per-experiment layout."""
+    root = new_experiment_root(cfg, experiment_id)
+    return ExperimentPaths(
+        root=root,
+        generation_dir=root / layout.GENERATION,
+        evaluation_dir=root / layout.EVALUATION,
+        plots_dir=root / layout.PLOTS,
+        manifest_path=root / layout.MANIFEST_FILENAME,
+        config_dir=root / layout.CONFIG_DIRNAME,
+    )
+
+
+def experiment_paths(cfg: Config, experiment_id: str) -> ExperimentPaths:
+    """Where the experiment ``experiment_id`` is (or will be), without creating anything.
+
+    A new experiment gets one folder. An experiment that an earlier synthdata
+    wrote, one tree per stage, is used where it is: its outputs are evidence
+    and are not moved behind the user's back (``synthdata-migrate-layout``
+    moves them on request).
+    """
+    new = new_experiment_paths(cfg, experiment_id)
+    assert new.root is not None
+    if new.root.is_dir():
+        return new
+    legacy = legacy_experiment_paths(cfg, experiment_id)
+    if legacy.manifest_path.exists() or any(
+        folder.is_dir() and any(folder.iterdir())
+        for folder in (legacy.generation_dir, legacy.evaluation_dir)
+    ):
+        return legacy
+    return new
 
 
 @dataclasses.dataclass
@@ -109,10 +222,25 @@ class Experiment:
     manifest_path: Path
     created_at: str
     git_commit: str | None
-    #: Version-scoped imputation reports (:func:`imputation_output_dir`),
-    #: resolved before the scripts nest ``generation.output_dir`` under the
-    #: experiment, which would otherwise move it.
+    #: Version-scoped data and imputation reports (:func:`imputation_output_dir`).
     imputation_dir: Path | None = None
+    #: The experiment folder (None for an experiment in the layout before 0.46.0).
+    root: Path | None = None
+    #: Version-scoped data and imputation figures (:func:`dataset_plots_dir`).
+    dataset_plots_dir: Path | None = None
+    #: Folder of this experiment's config snapshots.
+    config_dir: Path | None = None
+
+    @property
+    def report_path(self) -> Path:
+        """``report.md`` of this experiment."""
+        return layout.report_path(self.evaluation_dir)
+
+    @property
+    def released_dir(self) -> Path:
+        """The shareable synthetic datasets of this experiment."""
+        return layout.released_dir(self.generation_dir)
+
     #: SHA-256 of this stage's config (``config_hash``); the config itself is
     #: in ``config_snapshot.json``, or ``config_snapshot_<hash[:12]>.json``
     #: when a later stage ran with a different one.
@@ -165,10 +293,10 @@ def config_hash(cfg: Config) -> str:
 
 
 def _build_experiment(experiment_id: str, cfg: Config) -> Experiment:
-    scope = dataset_version_scope(cfg)
-    experiment_scope = f"exp_v_{experiment_id}"
-    experiment_root = _experiments_root(cfg) / experiment_scope
-    manifest_path = experiment_root / "manifest.json"
+    # Fixed before the commands point the stage folders of the config at the experiment.
+    cfg.output_dir = str(output_root(cfg))
+    paths = experiment_paths(cfg, experiment_id)
+    manifest_path = paths.manifest_path
     if manifest_path.exists():
         with open(manifest_path) as f:
             manifest = json.load(f)
@@ -180,11 +308,17 @@ def _build_experiment(experiment_id: str, cfg: Config) -> Experiment:
                 f"manifest belongs to dataset {actual_identity[0]!r}@{actual_identity[1]!r}, "
                 f"not {expected_identity[0]!r}@{expected_identity[1]!r}."
             )
+    if paths.legacy:
+        logger.info(
+            "[experiment %s] uses the output layout from before 0.46.0 (one tree per stage); "
+            "`synthdata-migrate-layout` moves it into one folder",
+            experiment_id,
+        )
 
-    generation_dir = ensure_dir(Path(cfg.generation.output_dir) / scope / experiment_scope)
-    evaluation_dir = ensure_dir(Path(cfg.evaluation.output_dir) / scope / experiment_scope)
-    plots_dir = ensure_dir(Path(cfg.plots.output_dir) / scope / experiment_scope)
-    ensure_dir(experiment_root)
+    generation_dir = ensure_dir(paths.generation_dir)
+    evaluation_dir = ensure_dir(paths.evaluation_dir)
+    plots_dir = ensure_dir(paths.plots_dir)
+    experiment_root = ensure_dir(paths.config_dir)
 
     experiment = Experiment(
         id=experiment_id,
@@ -198,6 +332,9 @@ def _build_experiment(experiment_id: str, cfg: Config) -> Experiment:
         created_at=datetime.now(UTC).isoformat(),
         git_commit=git_commit(),
         imputation_dir=imputation_output_dir(cfg),
+        root=paths.root,
+        dataset_plots_dir=dataset_dirs(cfg)[1],
+        config_dir=paths.config_dir,
         config_sha256=config_hash(cfg),
     )
 
@@ -227,17 +364,21 @@ def _build_experiment(experiment_id: str, cfg: Config) -> Experiment:
 
 
 def _write_latest_pointer(cfg: Config, experiment_id: str) -> None:
-    path = ensure_dir(_experiments_root(cfg)) / _LATEST_FILENAME
+    path = ensure_dir(version_root(cfg)) / _LATEST_FILENAME
     with open(path, "w") as f:
         json.dump({"experiment_id": experiment_id}, f, indent=2)
 
 
 def _read_latest_pointer(cfg: Config) -> str | None:
-    path = _experiments_root(cfg) / _LATEST_FILENAME
-    if not path.exists():
-        return None
-    with open(path) as f:
-        return json.load(f).get("experiment_id")
+    # The pointer an earlier synthdata wrote is read until a run writes the new one.
+    for path in (
+        version_root(cfg) / _LATEST_FILENAME,
+        _legacy_experiments_root(cfg) / _LATEST_FILENAME,
+    ):
+        if path.exists():
+            with open(path) as f:
+                return json.load(f).get("experiment_id")
+    return None
 
 
 def start_experiment(cfg: Config) -> Experiment:

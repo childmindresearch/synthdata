@@ -16,6 +16,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from synthdata import layout
+
 _LOGGERS: dict = {}
 
 
@@ -452,7 +454,7 @@ def one_archive_run(command):
 
 def superseded_folders(root: str | Path) -> list[Path]:
     """The folders this stage run archived into under ``root`` (empty when it archived nothing)."""
-    return sorted((Path(root) / SUPERSEDED_DIRNAME).glob(f"{archive_stamp()}*"))
+    return sorted((layout.archive_root(root) / SUPERSEDED_DIRNAME).glob(f"{archive_stamp()}*"))
 
 
 def _same_bytes(first: Path, second: Path) -> bool:
@@ -471,6 +473,10 @@ def _same_bytes(first: Path, second: Path) -> bool:
 
 def archive_superseded(paths, root, reason: str, *, copy: bool = False) -> "Path | None":
     """Move ``paths`` (files or folders under ``root``) to ``root/superseded/<UTC time>/``.
+
+    ``root`` is an output folder; for a stage folder of an experiment the
+    archive is the experiment's (:func:`synthdata.layout.archive_root`), so
+    the paths below are relative to the experiment folder.
 
     Outputs are evidence: what a rerun replaces or no longer produces is kept
     for audit, not deleted or overwritten, but moved out of the place where it
@@ -492,7 +498,9 @@ def archive_superseded(paths, root, reason: str, *, copy: bool = False) -> "Path
 
     from filelock import FileLock
 
-    root = Path(root)
+    # One archive per experiment (and one for the data-level outputs): a
+    # stage folder's files are kept under the folder they share.
+    root = layout.archive_root(root)
     archive_root = root / SUPERSEDED_DIRNAME
     present = []
     for path in dict.fromkeys(Path(p) for p in paths):

@@ -17,6 +17,7 @@ from typing import cast
 import numpy as np
 import pandas as pd
 
+from synthdata import layout
 from synthdata.config import Config
 from synthdata.data import Dataset
 from synthdata.evaluation.baselines import is_baseline
@@ -40,7 +41,6 @@ from synthdata.evaluation.privacy_attacks import (
     SUBGROUP_MIN_PATIENTS,
     SUBGROUP_PRIVACY_METRICS,
 )
-from synthdata.experiment import dataset_version_scope
 from synthdata.utils import SUPERSEDED_DIRNAME, get_logger, split_replicate_name, versioned_write
 
 logger = get_logger(__name__)
@@ -145,28 +145,30 @@ class _Links:
 class _Paths:
     """Where each stage of this run wrote its outputs."""
 
-    def __init__(self, cfg: Config, dataset: Dataset, experiment, report_dir: Path):
-        self.evaluation = report_dir
+    def __init__(self, cfg: Config, dataset: Dataset, experiment, evaluation_dir: Path):
+        from synthdata.experiment import dataset_dirs
+
+        self.evaluation = evaluation_dir
         self.generation = Path(cfg.generation.output_dir)
+        self.released = layout.released_dir(self.generation)
         self.plots = Path(cfg.plots.output_dir)
         self.evaluation_plots = self.plots / "evaluation"
-        experiment_plots = getattr(experiment, "plots_dir", None)
-        if experiment_plots is not None:
-            self.dataset_plots = Path(experiment_plots).parent / "dataset"
-        else:
-            self.dataset_plots = self.plots / dataset_version_scope(cfg) / "dataset"
+        #: Checkpoints and scratch of the evaluation (not results).
+        self.cache = layout.cache_dir(evaluation_dir)
+        # The scripts point the stage folders of the config at the experiment
+        # before evaluating, so what is shared by every experiment is taken
+        # from the experiment when there is one.
+        reports, figures = dataset_dirs(cfg)
+        self.dataset_plots = Path(getattr(experiment, "dataset_plots_dir", None) or figures)
         data_dir = getattr(dataset, "data_dir", None)
         self.data = Path(data_dir) if data_dir else None
-        # The scripts nest generation.output_dir under the experiment before
-        # evaluating, so the folder is taken from the experiment when it has one.
-        imputation_dir = getattr(experiment, "imputation_dir", None)
-        self.imputation = (
-            Path(imputation_dir)
-            if imputation_dir
-            else Path(cfg.generation.output_dir).parent / "imputation" / dataset_version_scope(cfg)
-        )
+        self.imputation = Path(getattr(experiment, "imputation_dir", None) or reports)
         manifest = getattr(experiment, "manifest_path", None)
         self.manifest = Path(manifest) if manifest else None
+        config_dir = getattr(experiment, "config_dir", None)
+        self.config = (
+            Path(config_dir) if config_dir else self.manifest.parent if self.manifest else None
+        )
 
 
 def _saved_ranking_summary(evaluation_dir: Path, combined: pd.DataFrame) -> pd.DataFrame | None:
@@ -1330,27 +1332,28 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
             add(path)
     for directory, description in (
         (paths.evaluation / CARDS_DIRNAME, "One model card per candidate model."),
-        (paths.evaluation / "syntheval_benchmark", "SynthEval's raw benchmark output."),
+        (paths.cache / "syntheval_benchmark", "SynthEval's raw benchmark output."),
         (paths.evaluation_plots / "syntheval_plots", "SynthEval's per-metric diagnostic plots."),
     ):
         add(directory, description)
     # Not results of this run: what earlier runs of the experiment left, kept as evidence.
-    for folder, label, what in (
-        (paths.evaluation, "evaluation", "evaluations (reports, tables, model cards)"),
-        (
-            paths.generation,
-            "synthetic data",
-            "generation runs (synthetic data fitted again, shareable copies)",
-        ),
-        (paths.plots, "plots", "runs (figures)"),
+    # One archive for the whole experiment, or one per stage tree in the layout before 0.46.0.
+    archives: dict[Path, list[str]] = {}
+    for folder, label in (
+        (paths.evaluation, "evaluation"),
+        (paths.generation, "synthetic data"),
+        (paths.plots, "plots"),
     ):
-        archive = folder / SUPERSEDED_DIRNAME
+        archives.setdefault(layout.archive_root(folder) / SUPERSEDED_DIRNAME, []).append(label)
+    for archive, labels in archives.items():
         if archive.is_dir():
+            label = f"{SUPERSEDED_DIRNAME}/ ({', '.join(labels)})"
             lines.append(
-                f"| {links.file(archive, f'{SUPERSEDED_DIRNAME}/ ({label})')} | **Not this "
-                f"run's results.** Outputs of earlier {what} of this experiment that a later "
-                "run replaced or no longer produces, one folder per run (UTC time), each with "
-                "a `README.txt` saying why. |"
+                f"| {links.file(archive, label)} | "
+                "**Not this run's results.** Outputs of earlier runs of this experiment that "
+                "a later run replaced or no longer produces (reports, tables, model cards, "
+                "synthetic data fitted again, shareable copies, figures), one folder per run "
+                "(UTC time), each with a `README.txt` saying why. |"
             )
     from synthdata.generation.record import latest_datasets
 
@@ -1360,9 +1363,8 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
     for path in sorted(paths.generation.glob("*.csv")):
         if scored is None or path.stem in scored:
             add(path, f"Synthetic data from `{path.stem}` (imputed, as scored).")
-    released = paths.generation / "released"
     add(
-        released,
+        paths.released,
         "Synthetic data to share: missing values put back where the real data has them.",
     )
     for name in (
@@ -1379,7 +1381,8 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
     )
     if paths.manifest is not None:
         add(paths.manifest)
-        add(paths.manifest.parent / "config_snapshot.json")
+    if paths.config is not None:
+        add(paths.config / "config_snapshot.json")
     for name in (
         "data_readiness.csv",
         "missing_blocks.csv",
@@ -1419,20 +1422,25 @@ def build_evaluation_report(
     extras: dict,
     experiment=None,
     report_dir: Path | None = None,
+    evaluation_dir: Path | None = None,
 ) -> str:
     """Build the full Markdown evaluation report as a single string.
 
-    ``report_dir`` is the directory the report will be written to; links are
-    relative to it. It defaults to ``cfg.evaluation.output_dir``, which is
-    also where tables missing from ``extras`` are read from.
+    ``evaluation_dir`` (default ``cfg.evaluation.output_dir``) is where the
+    evaluation's tables are; those missing from ``extras`` are read from it.
+    ``report_dir`` is the directory the report will be written to, and links
+    are relative to it: by default where :func:`synthdata.layout.report_path`
+    puts the report of that evaluation (the experiment folder, or the
+    evaluation folder itself for a bare folder).
     """
-    report_dir = Path(report_dir) if report_dir else Path(cfg.evaluation.output_dir)
-    extras = _load_extras(report_dir, combined, extras)
+    evaluation_dir = Path(evaluation_dir or cfg.evaluation.output_dir)
+    report_dir = Path(report_dir) if report_dir else layout.report_path(evaluation_dir).parent
+    extras = _load_extras(evaluation_dir, combined, extras)
     # The evaluated datasets, baselines included: the caller's
     # ``selected_datasets`` is the generation folder when synthdata-plot
     # rewrites the report, which is not the same list.
     model_names = sorted(str(m) for m in combined.index)
-    paths = _Paths(cfg, dataset, experiment, report_dir)
+    paths = _Paths(cfg, dataset, experiment, evaluation_dir)
     links = _Links(report_dir)
     sections = [
         f"# Evaluation report: {dataset.name}",
@@ -1468,29 +1476,46 @@ def save_evaluation_report(
     experiment=None,
     path: Path | None = None,
 ) -> Path:
-    """Build and write the Markdown evaluation report, returning its path."""
-    report_path = Path(path) if path else Path(cfg.evaluation.output_dir) / "report.md"
+    """Build and write the Markdown evaluation report, returning its path.
+
+    By default the report of the evaluation in ``cfg.evaluation.output_dir``,
+    where :func:`synthdata.layout.report_path` puts it. With ``path`` the
+    report is written there and its folder is taken as the evaluation folder.
+    """
+    if path:
+        report_path = Path(path)
+        evaluation_dir = report_path.parent
+    else:
+        evaluation_dir = Path(cfg.evaluation.output_dir)
+        report_path = layout.report_path(evaluation_dir)
     report_path.parent.mkdir(parents=True, exist_ok=True)
     if cfg.evaluation.model_cards:
-        paths = _Paths(cfg, dataset, experiment, report_path.parent)
+        paths = _Paths(cfg, dataset, experiment, evaluation_dir)
         try:
             write_model_cards(
                 cfg,
                 dataset,
                 combined,
-                report_path.parent,
+                evaluation_dir,
                 paths.generation,
                 paths.manifest,
                 experiment,
+                report_path=report_path,
             )
         except Exception as exc:  # noqa: BLE001 -- the cards must never stop the report
             logger.warning("[model cards] could not be written: %s", exc)
     report_text = build_evaluation_report(
-        cfg, dataset, combined, extras, experiment, report_dir=report_path.parent
+        cfg,
+        dataset,
+        combined,
+        extras,
+        experiment,
+        report_dir=report_path.parent,
+        evaluation_dir=evaluation_dir,
     )
     # The plot stage writes the report again once the figures exist. A report
     # an earlier run left is not overwritten by one that reads differently.
-    with versioned_write(report_path, report_path.parent, _REWRITTEN) as draft:
+    with versioned_write(report_path, evaluation_dir, _REWRITTEN) as draft:
         draft.write_text(report_text)
     logger.info("[report] wrote evaluation report to %s", report_path)
     return report_path

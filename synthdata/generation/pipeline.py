@@ -19,7 +19,7 @@ from pathlib import Path
 import pandas as pd
 from filelock import FileLock
 
-from synthdata import gpu_slots
+from synthdata import gpu_slots, layout
 from synthdata.compute import logged_usage, resolve_workers, run_per_model
 from synthdata.config import Config
 from synthdata.data import (
@@ -213,7 +213,10 @@ def _run_unit_workers(cfg: Config, dataset: Dataset, device: str) -> dict:
     if n_gpus and fits_per_gpu is not None:
         # Each fit goes to the least busy GPU with the memory for it (synthdata.gpu_slots).
         gpu_slots.setup(
-            ensure_dir(gen_cfg.output_dir) / "gpu_slots", n_gpus, fits_per_gpu, capacity
+            ensure_dir(layout.cache_dir(gen_cfg.output_dir)) / "gpu_slots",
+            n_gpus,
+            fits_per_gpu,
+            capacity,
         )
         logger.info(
             "[generation] GPU fits: %d GPU(s) (%s GiB), each fit on the least busy one with "
@@ -417,7 +420,7 @@ def run_generation(
             gen_cfg.hpo,
             seed,
             match_prior=match_prior,
-            workspace=output_dir / "synthcity_workspace",
+            workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
             protected_columns=dataset.protected_columns,
             protected_bins=dataset.protected_bins,
             ordinal_target=dataset.target_column in dataset.ordinal_columns,
@@ -475,7 +478,7 @@ def run_generation(
 
     def _write_released(name, df, overwrite, replicate_seed):
         """Save the re-masked copy that is shared (evaluation scores the filled one)."""
-        released = output_dir / "released" / f"{name}.csv"
+        released = layout.released_dir(output_dir) / f"{name}.csv"
         if remask and (overwrite or not released.exists()):
             ensure_dir(released.parent)
             out = remask_synthetic(
@@ -722,7 +725,7 @@ def run_generation(
                     train_loader,
                     count,
                     seed,
-                    workspace=output_dir / "synthcity_workspace",
+                    workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
                     device=device,
                     classification=dataset.target_is_categorical,
                     class_prior=class_prior,
@@ -746,7 +749,7 @@ def run_generation(
                             seed,
                             hpo_eval_fn,
                             hpo_n_samples,
-                            workspace=output_dir / "synthcity_workspace",
+                            workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
                             device=device,
                             classification=dataset.target_is_categorical,
                             class_prior=search_prior,
@@ -787,7 +790,7 @@ def run_generation(
                             train_loader,
                             count,
                             seed,
-                            workspace=output_dir / "synthcity_workspace",
+                            workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
                             device=device,
                             classification=dataset.target_is_categorical,
                             class_prior=class_prior,
@@ -1045,7 +1048,7 @@ def _archive_before_run(output_dir: Path, latest: dict, plots_dir: Path | None =
         output_dir,
         "the failures of the earlier generation run; this run lists its own",
     )
-    released = output_dir / "released"
+    released = layout.released_dir(output_dir)
     not_current = [
         path
         for path in sorted(released.glob("*.csv"))
@@ -1088,8 +1091,8 @@ def _archive_set(output_dir: Path, name: str, reason: str, class_sampling_path: 
     """
     files = [
         output_dir / f"{name}.csv",
-        output_dir / "released" / f"{name}.csv",
-        output_dir / "released" / f"{name}_recorded_values.csv",
+        layout.released_dir(output_dir) / f"{name}.csv",
+        layout.released_dir(output_dir) / f"{name}_recorded_values.csv",
     ]
     if not any(path.exists() for path in files):
         return

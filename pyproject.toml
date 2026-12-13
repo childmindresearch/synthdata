@@ -50,6 +50,7 @@ synthdata-evaluate = "scripts.run_evaluation:main"
 synthdata-plot = "scripts.run_plots:main"
 synthdata-run = "scripts.run_pipeline:main"
 synthdata-dashboard = "scripts.run_dashboard:main"
+synthdata-migrate-layout = "scripts.migrate_layout:main"
 
 [project.optional-dependencies]
 tabpfn = [

@@ -164,11 +164,13 @@ def main() -> None:
             "artifact_manifest": extras["artifact_manifest"],
             **({"report": extras["report_path"]} if "report_path" in extras else {}),
             # Where the outputs of an earlier evaluation of this experiment went.
-            "superseded": [
-                str(folder)
-                for root in (experiment.evaluation_dir, experiment.plots_dir)
-                for folder in superseded_folders(root)
-            ],
+            "superseded": sorted(
+                {
+                    str(folder)
+                    for root in (experiment.evaluation_dir, experiment.plots_dir)
+                    for folder in superseded_folders(root)
+                }
+            ),
         },
         n_models=len(synthetic_datasets),
         xgboost_params=tstr_xgb_params(cfg.evaluation.xgboost_params),

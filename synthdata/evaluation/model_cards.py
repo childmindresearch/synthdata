@@ -10,6 +10,7 @@ two in step).
 """
 
 import json
+import os
 import re
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -18,6 +19,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from synthdata import layout
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.primary import BEST_ANCHOR, COPY, MARGINALS
 from synthdata.utils import (
@@ -360,9 +362,18 @@ def _issues(checks: pd.DataFrame | None, combined: pd.DataFrame, model: str, how
 
 
 def build_model_card(
-    model: str, cfg, dataset, combined: pd.DataFrame, tables: dict, experiment=None
+    model: str,
+    cfg,
+    dataset,
+    combined: pd.DataFrame,
+    tables: dict,
+    experiment=None,
+    report_link: str = "../report.md",
 ) -> str:
-    """The Markdown card of one candidate model; ``tables`` holds the run's outputs."""
+    """The Markdown card of one candidate model; ``tables`` holds the run's outputs.
+
+    ``report_link`` is the report's path relative to the folder the card is written to.
+    """
     summary = tables.get("ranking_summary")
     summary_row = summary.loc[model] if summary is not None and model in summary.index else None
     how, _ = _hyperparameters(tables.get("best_params", {}), model)
@@ -392,7 +403,7 @@ def build_model_card(
         "",
         f"Written by synthdata {_package_version()} on "
         f"{datetime.now(UTC).strftime('%Y-%m-%d')}, from this run's outputs. "
-        "The evidence behind every number is in [report.md](../report.md).",
+        f"The evidence behind every number is in [report.md]({report_link}).",
     ]
     for heading in SECTIONS:
         lines += ["", f"## {heading}", "", *body[heading]]
@@ -416,8 +427,13 @@ def write_model_cards(
     generation_dir: Path,
     manifest_path: Path | None = None,
     experiment=None,
+    report_path: Path | None = None,
 ) -> list[Path]:
-    """Write ``model_cards/<model>.md`` for every candidate model; returns the paths."""
+    """Write ``model_cards/<model>.md`` for every candidate model; returns the paths.
+
+    ``report_path`` is the report the cards point to (default: the one of
+    ``evaluation_dir``, see :func:`synthdata.layout.report_path`).
+    """
     from synthdata.generation.hpo import default_best_params_path
     from synthdata.utils import load_json
 
@@ -437,12 +453,15 @@ def write_model_cards(
     models = sorted({_base(m) for m in combined.index if not is_baseline(_base(m))})
     folder = evaluation_dir / CARDS_DIRNAME
     folder.mkdir(parents=True, exist_ok=True)
+    report_link = Path(
+        os.path.relpath(report_path or layout.report_path(evaluation_dir), folder)
+    ).as_posix()
     paths = []
     for model in models:
         path = folder / f"{model}.md"
         # Redrawing the report (synthdata-plot) writes the cards again: one that
         # comes out different from the one on disk does not overwrite it.
-        card = build_model_card(model, cfg, dataset, combined, tables, experiment)
+        card = build_model_card(model, cfg, dataset, combined, tables, experiment, report_link)
         paths.append(path)
         # The same card but for the day it was written is the same card: it
         # keeps the date of the run that first wrote it.

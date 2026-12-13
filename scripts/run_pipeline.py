@@ -54,6 +54,7 @@ from filelock import BaseFileLock, FileLock, Timeout
 
 from synthdata.config import NO_GENERATOR_MESSAGE, load_config
 from synthdata.dashboard import DashboardWriter, dashboard_path
+from synthdata.experiment import output_root
 from synthdata.generation.env_preflight import EnvPreflightError, run_preflight
 from synthdata.resources import ResourceMonitor
 
@@ -100,7 +101,7 @@ def acquire_run_lock(logs: Path) -> BaseFileLock:
 
 def log_dir(cfg) -> Path:
     """``<output root>/logs``: next to the stage folders, outside every experiment."""
-    return Path(cfg.generation.output_dir).parent / "logs"
+    return output_root(cfg) / "logs"
 
 
 def stage_command(stage: str, args) -> list[str]:

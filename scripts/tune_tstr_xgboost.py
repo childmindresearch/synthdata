@@ -37,6 +37,7 @@ from sklearn.model_selection import StratifiedGroupKFold
 from synthdata.config import load_config
 from synthdata.data import load_dataset, load_imputed_splits
 from synthdata.evaluation.tstr import XGB_PARAMS, _macro_auprc, target_classes, tstr_predictor
+from synthdata.experiment import output_root
 from synthdata.utils import ensure_dir, get_logger, set_global_seed
 
 logger = get_logger("tune_tstr_xgboost")
@@ -199,9 +200,7 @@ def main(argv=None) -> None:
     out = ensure_dir(
         Path(args.out)
         if args.out
-        else Path(cfg.evaluation.output_dir).parent
-        / "xgboost_tuning"
-        / f"data_v_{cfg.data.version}"
+        else output_root(cfg) / "xgboost_tuning" / f"data_v_{cfg.data.version}"
     )
     trials.to_csv(out / "trials.csv", index=False)
     (out / "summary.json").write_text(json.dumps(summary, indent=2))

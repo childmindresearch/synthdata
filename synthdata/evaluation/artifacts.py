@@ -240,8 +240,16 @@ def load_log_disparity_reports(evaluation_dir: str | Path) -> dict[str, dict]:
     return reports
 
 
-def verify_native_syntheval_artifacts(evaluation_dir: str | Path) -> None:
-    """Fail loudly if a recorded native SynthEval plot was deleted or changed."""
+def verify_native_syntheval_artifacts(
+    evaluation_dir: str | Path, native_syntheval_plot_dir: str | Path | None = None
+) -> None:
+    """Fail loudly if a recorded native SynthEval plot was deleted or changed.
+
+    The manifest records the folder the plots were written to. When that
+    folder is gone (the experiment was moved, for example by
+    ``synthdata-migrate-layout``), the files are looked for in
+    ``native_syntheval_plot_dir``, where the experiment has them now.
+    """
     _bundle_dir, manifest = _load_manifest(evaluation_dir)
     native = manifest.get("native_syntheval_plots", {})
     root_value = native.get("root")
@@ -257,6 +265,8 @@ def verify_native_syntheval_artifacts(evaluation_dir: str | Path) -> None:
             "Re-run `synthdata-evaluate` to regenerate its native diagnostics."
         )
     root = Path(root_value)
+    if not root.is_dir() and native_syntheval_plot_dir is not None:
+        root = Path(native_syntheval_plot_dir)
     missing_or_changed = []
     for entry in files:
         path = root / entry["path"]
