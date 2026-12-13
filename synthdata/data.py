@@ -191,7 +191,7 @@ class Dataset:
             return self.search_imputed_df.loc[rows.index]
         if len(self.full_imputed_df) != len(self.full_df):
             # Imputation disabled: the imputed frames are the complete cases,
-            # and their row labels do not survive the CSV round trip.
+            # which are these rows without the incomplete ones.
             return rows.dropna()
         return self.full_imputed_df.loc[rows.index]
 
@@ -1539,6 +1539,56 @@ def in_reference_order(frame: pd.DataFrame, reference: pd.DataFrame) -> pd.DataF
     return frame[order]
 
 
+def in_reference_dtypes(
+    frame: pd.DataFrame, reference: pd.DataFrame, name: str = "frame"
+) -> pd.DataFrame:
+    """Return ``frame`` with numeric columns cast to ``reference``'s dtype where no value changes.
+
+    A generator, or a CSV read back, can hand over a column of integer codes
+    as floats (``1.0`` for ``1``) or the reverse. Metrics that compare
+    values as text or by hash (one-hot levels, subgroup labels, exact-copy
+    checks) then see different categories on the two sides. A column is cast
+    only when both dtypes are plain numeric and every value survives the
+    cast unchanged. A float column that cannot become the reference's
+    integer column (it holds a missing value or a fraction) is left as it is
+    and named in a warning, because that difference is in the data and not
+    in its storage; any other column a cast would change is left silently
+    (two float or two integer widths compare equal as they are).
+    """
+    casts, not_integers = {}, []
+    for column in reference.columns.intersection(frame.columns):
+        have, want = frame[column].dtype, reference[column].dtype
+        if have == want:
+            continue
+        if not all(isinstance(d, np.dtype) and d.kind in "iuf" for d in (have, want)):
+            continue
+        values = frame[column].to_numpy()
+        cast = None
+        if np.isfinite(values).all():
+            with np.errstate(invalid="ignore", over="ignore"):
+                cast = values.astype(want)
+            if not np.array_equal(cast.astype(have), values):
+                cast = None
+        if cast is not None:
+            casts[column] = cast
+        elif have.kind == "f" and want.kind in "iu":
+            not_integers.append(column)
+    if not_integers:
+        logger.warning(
+            "[%s] %d column(s) the real data holds as integers stay floats, because they hold "
+            "missing or fractional values: %s",
+            name,
+            len(not_integers),
+            not_integers[:10],
+        )
+    if not casts:
+        return frame
+    frame = frame.copy()
+    for column, values in casts.items():
+        frame[column] = values
+    return frame
+
+
 def read_like(path: Path, reference: pd.DataFrame) -> pd.DataFrame:
     """Read a data CSV the pipeline wrote, with ``reference``'s text columns kept as text.
 
@@ -1560,6 +1610,33 @@ def read_like(path: Path, reference: pd.DataFrame) -> pd.DataFrame:
         and not pd.api.types.is_bool_dtype(reference[column])
     }
     return pd.read_csv(path, low_memory=False, dtype=text)
+
+
+def imputed_row_labels(dataset: Dataset, n_rows: dict) -> dict | None:
+    """Row labels of the cached imputed frames, which are saved without their index.
+
+    The imputation stage writes each frame in the row order of the split it
+    fills, so the labels are those of ``full_df``/``train_df``/``test_df``.
+    With imputation disabled the frames hold the complete cases only, in the
+    same order. Everything that looks rows up by label (``patient_ids``,
+    ``indicator_only_values``, the tuning split) needs these labels; without
+    them a reloaded frame is numbered ``0..n-1`` and the lookups return other
+    rows. ``n_rows`` is ``{"full" | "train" | "test": rows in the CSV}``;
+    ``None`` when the counts fit neither layout.
+    """
+    splits = {"full": dataset.full_df, "train": dataset.train_df, "test": dataset.test_df}
+    labels = {name: frame.index for name, frame in splits.items()}
+    if all(n_rows[name] == len(index) for name, index in labels.items()):
+        return labels
+    complete = dataset.full_df.dropna().index
+    labels = {
+        "full": complete,
+        "train": complete.intersection(dataset.train_df.index),
+        "test": complete.intersection(dataset.test_df.index),
+    }
+    if all(n_rows[name] == len(index) for name, index in labels.items()):
+        return labels
+    return None
 
 
 def load_imputed_splits(dataset: Dataset) -> Dataset:
@@ -1664,6 +1741,17 @@ def load_imputed_splits(dataset: Dataset) -> Dataset:
             )
             return dataset
         search_imputed.index = dataset.train_df.index
+
+    labels = imputed_row_labels(dataset, {name: len(frame) for name, frame in frames.items()})
+    if labels is None:
+        logger.warning(
+            "Ignoring imputed CSVs under %s because their rows cannot be matched to the "
+            "current split; rerun imputation",
+            dataset.data_dir,
+        )
+        return dataset
+    for name, frame in frames.items():
+        frame.index = labels[name]
 
     dataset.full_imputed_df = frames["full"]
     dataset.train_imputed_df = frames["train"]

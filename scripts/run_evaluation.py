@@ -29,7 +29,9 @@ logger = get_logger("run_evaluation")
 
 
 def _load_synthetic_datasets(cfg, reference) -> dict:
+    """The synthetic sets of the latest generation run (see ``generation.record``)."""
     from synthdata.generation.hpo import default_best_params_path, untuned_fallbacks
+    from synthdata.generation.record import current_csvs
 
     output_dir = Path(cfg.generation.output_dir)
     # A tuned model whose search found no passing trial repeats its untuned
@@ -38,7 +40,7 @@ def _load_synthetic_datasets(cfg, reference) -> dict:
         cfg.generation.hpo.best_params_path or default_best_params_path(output_dir)
     )
     datasets = {}
-    for path in sorted(output_dir.glob("*.csv")):
+    for path in current_csvs(output_dir):
         if split_replicate_name(path.stem)[0] in fallbacks:
             logger.info("skipping %s: no HPO trial passed, it repeats the untuned model", path.name)
             continue
@@ -101,6 +103,11 @@ def main() -> None:
     cfg.evaluation.output_dir = str(experiment.evaluation_dir)
     cfg.plots.output_dir = str(experiment.plots_dir)
 
+    # Before any CSV is read: synthetic data made from another split or
+    # imputation must not be scored against this holdout.
+    from synthdata.generation.record import check_data
+
+    check_data(dataset, cfg.generation.output_dir)
     synthetic_datasets = _load_synthetic_datasets(cfg, dataset.full_df)
     if not synthetic_datasets:
         raise SystemExit(

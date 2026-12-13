@@ -22,6 +22,7 @@ from synthdata.evaluation.tstr import tstr_xgb_params
 from synthdata.experiment import start_experiment
 from synthdata.generation import run_generation
 from synthdata.generation.pipeline import FAILURES_FILE, needs_imputed_data, read_failures
+from synthdata.generation.record import record_path
 from synthdata.utils import get_logger, set_global_seed
 
 logger = get_logger("run_generation")
@@ -106,6 +107,7 @@ def main() -> None:
         "generation",
         artifacts={
             "synthetic_data_dir": str(experiment.generation_dir),
+            "generation_record": str(record_path(experiment.generation_dir)),
             "models": sorted(synthetic_datasets),
             "failed_models": sorted(failures),
         },

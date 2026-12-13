@@ -82,6 +82,40 @@ def model_sort_key(name: str) -> tuple:
     return (family.startswith("baseline_"), family, tuned, replicate)
 
 
+def _category_label(value) -> str:
+    if pd.isna(value):
+        return "nan"
+    if isinstance(value, float | np.floating) and float(value).is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def category_labels(series: pd.Series) -> pd.Series:
+    """Category codes as text, with ``1.0`` and ``1`` the same label.
+
+    A categorical column can hold integer codes on one side of a comparison
+    and the same codes as floats on the other (a generator, or a CSV column
+    with one empty cell, turns ``1`` into ``1.0``). Compared as plain text
+    those are different categories. Whole-valued floats are written without
+    the decimal part, missing values as ``"nan"``; everything else is
+    ``str(value)``. Integer, boolean and float columns take a vectorised path.
+    """
+    kind = series.dtype.kind if isinstance(series.dtype, np.dtype) else "O"
+    if kind in "iub":
+        return series.astype(str)
+    if kind == "f":
+        values = series.to_numpy(dtype=float)
+        whole = np.isfinite(values) & (values == np.floor(values))
+        fits = whole & (np.abs(values) < 2.0**53)  # exact as int64
+        labels = series.astype(str).to_numpy(dtype=object)
+        labels[np.isnan(values)] = "nan"  # explicit: pandas 3 keeps a missing value missing
+        labels[fits] = values[fits].astype(np.int64).astype(str)
+        for i in np.flatnonzero(whole & ~fits):
+            labels[i] = _category_label(values[i])
+        return pd.Series(labels, index=series.index, name=series.name)
+    return series.map(_category_label)
+
+
 def resolve_device(device: str = "auto") -> str:
     """Resolve "auto" to the best available torch device string ("cuda"/"mps"/"cpu").
 

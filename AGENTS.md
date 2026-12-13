@@ -19,11 +19,11 @@ SynthData generates synthetic versions of a clinical table and evaluates them fo
 
 ## Layout
 
-- `synthdata/`: the pipeline. `config.py` (every option, with docs), `data.py` (load, clean, patient split), `data_readiness.py`, `imputation/`, `generation/` (`hpo.py`, `synthcity_backend.py`, `tabpfn_backend.py`, `class_quota.py`), `evaluation/` (`syntheval_eval.py`, `synthcity_eval.py`, `custom_eval.py`, `tstr.py`, `privacy_attacks.py`, `baselines.py`, `checks.py`, `report.py`), `compute.py` and `gpu_slots.py` (parallelism), `dashboard.py`, `plotting/`.
+- `synthdata/`: the pipeline. `config.py` (every option, with docs), `data.py` (load, clean, patient split), `data_readiness.py`, `imputation/`, `generation/` (`hpo.py`, `record.py`, `synthcity_backend.py`, `tabpfn_backend.py`, `class_quota.py`), `evaluation/` (`syntheval_eval.py`, `synthcity_eval.py`, `custom_eval.py`, `tstr.py`, `privacy_attacks.py`, `baselines.py`, `checks.py`, `report.py`), `compute.py` and `gpu_slots.py` (parallelism), `dashboard.py`, `plotting/`.
 - `scripts/`: CLI entry points (`synthdata-impute`, `-generate`, `-evaluate`, `-plot`, `-run`, `-dashboard`), plus `profile_hpo.py`, `hpo_analysis.py`, `gpu_concurrency.py`.
 - `configs/`: `config_hepatitis.yaml` (quick, public), `config_sim.yaml` (simulated clinical data, ~680 columns), `config_loris.yaml` (~1090 columns).
 - `submodules/synthcity`, `submodules/syntheval`: our forks `alperkent-cmi/synthcity` and `alperkent-cmi/syntheval`, installed editable. A fix there is a commit on the fork's `main`, then a submodule bump here.
-- `tests/unit/` (`test_properties.py` holds the Hypothesis property tests of the invariants below), `tests/integration/` (real CLIs on the committed fixture `tests/integration/fixtures/clinic.csv`; see its README).
+- `tests/unit/` (`test_properties.py` holds the Hypothesis property tests of the invariants below and of the imputation cache round trip), `tests/integration/` (real CLIs on the committed fixture `tests/integration/fixtures/clinic.csv`; see its README).
 - `notebooks/`: legacy or exploratory, not part of the pipeline. Older legacy code (`apps/presidio`, `scripts/document_pipeline`, the `ydata` notebook) was deleted in 0.8.2 to clear security alerts; restore it from git history (tag `legacy-archive`) rather than re-adding it.
 
 ## Commands
@@ -73,8 +73,13 @@ Break any of these and results are invalid even if every test runs. When you cha
 - DomiasMIA_prior fails on wide data (singular KDE) and is opt-in only.
 - On wide, small datasets (LORIS) HPO trials can all fail screens because generators are undertrained in short budgets; check `hpo` logs before trusting `_hpo` models.
 - `torch` results differ by OS and device, so compare numbers only within one platform.
+- scikit-learn's default neighbour search on wide tables returns zero and equal distances off by up to about 1e-6. A score that compares distances with `<` or `==` must take them from `privacy_attacks._nearest` (exact), not from `NearestNeighbors` directly.
 - One run per output root: a lock in `<output root>/logs/run.lock` stops a second concurrent run.
-- Changing the HPO objective or screens makes old Optuna studies stale: use a new experiment id rather than resuming.
+- A reused experiment id is checked, not trusted: `generation_record.json` (`synthdata/generation/record.py`) fingerprints the split, the imputed data and the settings each cached dataset and HPO study depends on, and generation or evaluation stops with `StaleOutputsError` when they differ. Changing the seed, split, imputation, HPO objective, screens or search space therefore needs a new experiment id. Only the keys in `record.BUDGET_KEYS` (trial and time budgets, storage paths) may change on a resume; a new `generation.hpo` key is fingerprinted unless you add it there on purpose, and a new setting that changes what a model generates must be added to `record.run_settings` or `record.unit_settings`.
+- Anything that reads synthetic CSVs from an experiment folder goes through `record.current_csvs` (or `record.latest_datasets` for the names alone), never a bare `glob("*.csv")`: the folder can hold sets from an earlier run with more replicates or other models. Generation decides whether a CSV is cached data with `record.cache_is_trusted`, not by the file being there.
+- `hpo.run_study` returns `{}` only for a finished search without a best trial (headroom skip, or completed trials that all failed a screen). A search with no completed trial raises `SearchIncomplete` and nothing is cached, so a rerun resumes it.
+- A hyperparameter an HPO objective uses but does not search is not in `trial.params`: store it in the trial's `held_params` attribute (`hpo.HELD_PARAMS_ATTR`), which `run_study` returns with the best params, or the final fit will not match the trial.
+- Create Optuna samplers through `hpo.make_sampler` / `hpo.create_study`: a sampler seeded with the plain seed on a study that already has trials repeats the earlier random draws.
 - TabPFN telemetry is disabled by default (`TABPFN_DISABLE_TELEMETRY=1` in `synthdata/__init__.py`); keep it that way, the data are sensitive.
 
 ## Pull requests
