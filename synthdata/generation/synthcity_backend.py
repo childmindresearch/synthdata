@@ -13,7 +13,13 @@ import torch
 from synthdata import gpu_slots
 from synthdata.config import HPOConfig
 from synthdata.generation import class_quota
-from synthdata.generation.hpo import TrialScore, epoch_range, score_candidate, trial_seed
+from synthdata.generation.hpo import (
+    HELD_PARAMS_ATTR,
+    TrialScore,
+    epoch_range,
+    score_candidate,
+    trial_seed,
+)
 from synthdata.utils import get_logger
 
 logger = get_logger(__name__)
@@ -196,6 +202,11 @@ class _SearchSpaceTrial:
     the rest of the space as synthcity defines it. With ``searched`` (a set of
     names), any other parameter takes its ``defaults`` value instead of being
     searched (``hpo.search_params``).
+
+    A held value (``fixed`` or an unsearched default) never reaches
+    ``trial.params``, so the proxy collects the ones it returned in ``held``;
+    the objective stores them on the trial (``hpo.HELD_PARAMS_ATTR``) and the
+    final fit gets them back with the searched params.
     """
 
     def __init__(
@@ -215,6 +226,8 @@ class _SearchSpaceTrial:
         self._excluded = excluded or {}
         self._epochs = epochs
         self._fixed = fixed or {}
+        #: The held values this trial's fit uses, by parameter name.
+        self.held: dict[str, object] = {}
 
     def _held(self, name) -> bool:
         return name in self._fixed or (
@@ -222,7 +235,9 @@ class _SearchSpaceTrial:
         )
 
     def _held_value(self, name):
-        return self._fixed[name] if name in self._fixed else self._defaults[name]
+        value = self._fixed[name] if name in self._fixed else self._defaults[name]
+        self.held[name] = value
+        return value
 
     def suggest_categorical(self, name, choices):
         if self._held(name):
@@ -499,6 +514,11 @@ def build_synthcity_objective(
         params = plugin_cls.sample_hyperparameters_optuna(proxy)
         if epochs is not None and "n_iter" not in params:
             params["n_iter"] = proxy.suggest_int("n_iter", *epochs)
+        if proxy.held:
+            # Held values are not in trial.params; run_study adds them to the
+            # best params, so the final fit uses what this trial was scored with
+            # (without them a held n_iter fell back to the plugin's default).
+            trial.set_user_attr(HELD_PARAMS_ATTR, dict(proxy.held))
         fit_seed = trial_seed(trial, seed)
         params["random_state"] = fit_seed
         if accepts_device:

@@ -363,3 +363,127 @@ def test_fit_out_of_memory_is_retried_on_the_gpu_only(mocker, monkeypatch):
     with pytest.raises(RuntimeError):
         sc.fit_generate("ctgan", {}, mocker.Mock(), 5, discrete_columns=[])
     assert get.call_count == 1
+
+
+# --- held hyperparameters reach the final fit -----------------------------------
+
+#: Keys the objective adds per fit; not hyperparameters of the tuned model.
+_RUNTIME_KEYS = ("random_state", "device", "patience_metric")
+
+
+def _search(name: str, hpo_cfg, tmp_path) -> tuple[dict, list[dict]]:
+    """Run ``name``'s real objective through run_study with the fit replaced.
+
+    Returns the best params and, per trial, the params fit_generate received.
+    """
+    from unittest import mock
+
+    from synthdata.generation import synthcity_backend as sc
+    from synthdata.generation.hpo import run_study
+
+    fitted = []
+
+    def fake_fit(name, params, *args, **kwargs):
+        fitted.append({k: v for k, v in params.items() if k not in _RUNTIME_KEYS})
+        return "synthetic"
+
+    def fake_score(trial, eval_fn, synthetic):
+        return float(trial.number)
+
+    objective = sc.build_synthcity_objective(
+        name, None, hpo_cfg, 0, lambda df: None, 10, device="cpu", discrete_columns=[]
+    )
+    with (
+        mock.patch.object(sc, "fit_generate", fake_fit),
+        mock.patch.object(sc, "score_candidate", fake_score),
+    ):
+        best = run_study(
+            f"hpo_{name}", objective, hpo_cfg, tmp_path, 0, default_params=None, model=name
+        )
+    return best, fitted
+
+
+def _held_cfg(**kwargs):
+    from synthdata.config import HPOConfig
+
+    return HPOConfig(
+        n_trials=3,
+        timeout_seconds=None,
+        objective="synthcity_composite",
+        pruner=None,
+        skip_without_headroom=False,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("name", ["ctgan", "adsgan", "rtvae", "tvae"])
+def test_search_params_hold_the_capped_epochs_and_the_final_fit_gets_them(name, tmp_path):
+    # Review finding F3: with hpo.search_params the unsearched n_iter was held
+    # at the capped length during the search but left out of the best params,
+    # so the tuned model trained for the plugin's default (ctgan 2000 epochs).
+    pytest.importorskip("synthcity.plugins")
+    import inspect
+
+    from synthdata.generation.hpo import HELD_PARAMS_ATTR, default_storage_url
+
+    cfg = _held_cfg(search_params={name: ["lr"]}, epoch_ranges={name: [25, 150, 25]})
+    best, fitted = _search(name, cfg, tmp_path)
+
+    plugin_default = inspect.signature(get_plugin_class(name).__init__).parameters["n_iter"]
+    assert plugin_default.default > 150
+    assert {params["n_iter"] for params in fitted} == {150}
+    assert best["n_iter"] == 150
+    study = optuna.load_study(study_name=f"hpo_{name}", storage=default_storage_url(tmp_path))
+    for trial in study.trials:
+        assert set(trial.params) == {"lr"}
+        assert trial.user_attrs[HELD_PARAMS_ATTR]["n_iter"] == 150
+    # Minimized objective valued by trial number: trial 0 is the best.
+    assert best == fitted[0]
+
+
+@pytest.mark.parametrize(
+    ("name", "search_params"),
+    [
+        ("ctgan", {}),
+        ("tvae", {}),
+        ("adsgan", {}),
+        ("rtvae", {}),
+        ("arf", {}),
+        ("pategan", {}),
+        ("ddpm", {}),
+        ("ctgan", {"ctgan": []}),
+        ("arf", {"arf": ["num_trees"]}),
+        ("pategan", {"pategan": ["lr", "n_iter"]}),
+    ],
+)
+def test_best_params_are_what_the_best_trial_was_fitted_with(name, search_params, tmp_path):
+    pytest.importorskip("synthcity.plugins")
+    best, fitted = _search(name, _held_cfg(search_params=search_params), tmp_path)
+    assert best == fitted[0]
+    for key, value in HPO_FIXED_PARAMS.get(name, {}).items():
+        assert best[key] == value
+
+
+def test_held_params_survive_the_refit_of_the_top_trials(tmp_path):
+    # The refits go through a FixedTrial of trial.params; held values must be
+    # the same there, and the chosen trial still returns them.
+    pytest.importorskip("synthcity.plugins")
+    cfg = _held_cfg(search_params={"ctgan": ["lr"]}, epoch_ranges={"ctgan": [25, 150, 25]})
+    cfg.refit_top_k, cfg.refit_seeds = 2, 1
+    best, fitted = _search("ctgan", cfg, tmp_path)
+    assert len(fitted) == 3 + 2
+    assert {params["n_iter"] for params in fitted} == {150}
+    assert best["n_iter"] == 150 and set(best) == set(fitted[0])
+
+
+def test_the_proxy_collects_only_the_held_values_it_returned():
+    study = optuna.create_study()
+    proxy = _SearchSpaceTrial(
+        study.ask(), fixed={"d": 0}, searched={"lr"}, defaults={"k": "a", "lr": 0.1, "unused": 1}
+    )
+    assert proxy.held == {}
+    assert proxy.suggest_int("d", 0, 50, 2) == 0
+    assert proxy.suggest_categorical("k", ["a", "b"]) == "a"
+    assert 0.0 <= proxy.suggest_float("lr", 0.0, 1.0) <= 1.0
+    assert proxy.held == {"d": 0, "k": "a"}
+    assert set(proxy.params) == {"lr"}

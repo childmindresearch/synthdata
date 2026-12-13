@@ -40,6 +40,20 @@ Outputs are evidence, so a rerun no longer deletes or overwrites what an earlier
 - A second evaluation that fails or is stopped leaves the experiment without a current evaluation: the earlier one is in `superseded/` (the `README.txt` says why), not in the folder `synthdata-plot` reads. Rerun the evaluation; it reuses the checkpoints. Each attempt archives what the one before it wrote.
 - SynthEval's checkpoints of sets an evaluation no longer scores stay in `syntheval_benchmark/` as cache; no report or manifest lists them. Static Plotly exports (`png`/`pdf` through kaleido) were not checked for byte stability; a figure that differs is archived, never lost.
 - A report rewritten by `synthdata-plot` first mentions a `superseded/` folder created by that same rewrite on the next rewrite.
+## 0.41.0 (2026-12-10)
+
+Four fixes to the hyperparameter search, from the 2026-12 pipeline review and the code review of its fixes. **Tuned models (`<model>_hpo`) change for every search run with `objective: auto`, the default**: after the random start-up trials, the sampler now uses their scores (first item below). Untuned models and all metrics are unchanged. Use a new experiment id to compare tuned models with earlier runs; a study started by an earlier version keeps the old behaviour for its start-up trials if resumed. The golden references are not expected to move (the fixture's searches consist of start-up trials only, hold no unsearched values that differ from the plugin defaults and are not resumed); the golden check on the Linux GPU box should confirm it.
+
+### Fixed
+
+- **With `objective: auto`, the search now learns from its start-up trials.** The start-up trials run in a separate study and are copied into the main one. The copies lacked the constraint values Optuna's constrained TPE sampler reads, so it ranked every start-up trial, whatever its score, below any later trial that passed the screens (Optuna warned "Trial N does not have constraint values"). The first guided trials were therefore not drawn towards the best start-up settings. The copies now carry their screen results in the form Optuna stores them. A search with a fixed objective (`tstr_macro_auprc` and the like) was not affected.
+- **A tuned model narrowed with `hpo.search_params` is refitted with the settings its best trial was scored with.** Hyperparameters left out of the list are held at the library default during the search, with the training length capped at the top of `hpo.epoch_ranges`. Those held values were not saved with the best settings, so the final fit of `<model>_hpo` fell back to the plugin's own training length (for example 2000 epochs for CTGAN where the trials ran at most 150). The search now stores every held value on the trial (`held_params`) and returns it with the best settings. `hpo_best_params.json` and the model cards therefore also list the values the search always holds (ARF `delta` and `early_stop`, PATE-GAN `generator_n_iter`); these equal the plugin defaults, so those models are unchanged. An entry saved in `hpo_best_params.json` by an earlier version for a model in `search_params` still lacks the held values: use a new experiment id.
+- **A resumed search no longer repeats its earlier random trials.** Optuna stores the trials but not the position of the sampler's random stream, and the sampler was created with the config seed on every start. A search that was stopped and resumed (or extended with a larger `n_trials`) drew the first run's random settings again, value for value, so a short search could spend its remaining budget on repeats. On resume the sampler is now seeded from the seed and the number of trials the study already holds. A resumed search is reproducible for the same stopping point but is not the same as an uninterrupted one; the log says so when a search continues a stored study.
+- **With `objective: auto`, a failed start-up trial is no longer replaced by a repeat.** The start-up trials run in a separate study whose sampler has the same seed as the main one. When one of them failed, the main search was still short of its start-up count and drew the first start-up settings again. The main search gets a new random stream in that case.
+
+### Tests
+
+- Unit tests for the fixes: copied start-up trials carry constraint values and Optuna no longer warns; the best settings equal what the best trial was fitted with for every tuned synthcity model with and without `search_params`, through the top-k refit too; resumed, twice-resumed and start-up-interrupted searches have no repeated trial, also when the start-up study and the main study hold the same number of trials; an uninterrupted search is checked against plain Optuna with the config seed.
 
 ## 0.40.0 (2026-12-10)
 
@@ -93,6 +107,7 @@ A reused experiment id can no longer mix outputs made from different data or set
 ### Changed
 
 - **AGENTS.md**: the "stale Optuna studies" pitfall is replaced by the rule the code now enforces, with what to do when adding a setting or reading synthetic CSVs; the layout lists `generation/record.py`.
+
 ## 0.38.0 (2026-12-10)
 
 Fix: evaluation looked patients up for the wrong rows whenever it read the imputed data from the cache, which is what `synthdata-evaluate` always does. Only datasets with `data.patient_id_column` set are affected. Metric values computed per row are unchanged; the results listed below change, so reports from earlier versions are not comparable for them. Re-run evaluation (no need to re-run imputation or generation; SynthEval recomputes its cached results once, because the cache is keyed on the frames including their row labels).
