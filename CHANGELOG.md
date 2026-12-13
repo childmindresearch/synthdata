@@ -28,6 +28,8 @@ Everything one experiment produces is now in one folder, `<output_dir>/data_v_<v
 - **One archive per experiment.** `superseded/<UTC time>/` (0.45.0) is now one folder per experiment, one for `dataset/` and one in the data folder, instead of one in every stage tree. What a rerun replaced is together under the paths it had in the experiment folder, so an archived `report.md` sits next to the tables, model cards and evaluation figures it links, and those links open from the archive. The report's file index has one row for it. `manifest.json` lists each folder once.
 - **Results and cache are apart.** A stage folder holds results only; scratch and checkpoints are in `cache/`, which can be deleted at the cost of computing again.
 - **Model cards link the report by its real relative path** (`../../report.md` in the new layout).
+- **Sensitivity tiers (0.43.0) follow the new folders.** `sensitivity_index.csv` is in the experiment folder, next to `manifest.json`. The areas of an experiment are `generation`, `released`, `evaluation`, `plots`, `cache`, `config`, `superseded` and `experiment` (the files directly in the folder: report, manifest, index); the data-level ones are `imputation` (`dataset/reports`), `dataset_plots`, `dataset` and `dataset_superseded`. `synthdata-export` writes `report.md` to `<dest>/experiment/report.md`. A `superseded/` folder is `synthetic-rows` in an experiment and `real-detail` under `dataset/`, and is never exported, like `cache/`.
+- The separate archive step of 0.44.0 for single evaluation tables and `unranked_datasets.csv` is covered by archiving the earlier evaluation whole (0.45.0); model cards of models no longer ranked are still archived on a report rewrite.
 - The run dashboard, `synthdata-plot`, the report and the model cards find an experiment's folders through one function (`experiment.experiment_paths`), for both layouts.
 
 ### Added
@@ -37,6 +39,10 @@ Everything one experiment produces is now in one folder, `<output_dir>/data_v_<v
 
 ### Fixed
 
+- **A file written twice in one run could replace an earlier run's file without an archived copy** (0.45.0): when the first write came out identical and a later one did not, as for `column_differences.csv` after one model was refitted. The earlier file is now archived before the write that changes it.
+- `synthdata-impute` moved a drift report left in the data folder by an old version over a newer one in the reports folder; the newer one is archived first. `profile_hpo` and `tune_tstr_xgboost` wrote their result files over those of an earlier run; they are archived first.
+- Links in `report.md` and the model cards are percent-encoded, so a file name with a space or a parenthesis no longer ends the link early.
+- The report's file index showed the `superseded/` row without a tier.
 - A config section with nothing under it (`plots:` after its only key was removed) stopped the config from loading with an unrelated error. It now means the section's defaults.
 - `verify_native_syntheval_artifacts` (run by `synthdata-plot`) looked for SynthEval's figures only at the absolute path recorded at evaluation time, so an experiment folder that was moved or copied failed the check. It now checks the experiment's current figures folder; the files are still compared by SHA-256.
 
@@ -44,6 +50,8 @@ Everything one experiment produces is now in one folder, `<output_dir>/data_v_<v
 
 - `synthdata-migrate-layout` moves the data-level reports and figures with the first experiment, so it also rewrites the links to them in the reports of the experiments it leaves where they are (the pages as written go to those experiments' `superseded/`). It plans every move before the first one and checks that each experiment belongs to the config's dataset. Study folders of `synthdata-imputation-benchmark` are not moved and do not count as outputs of the earlier layout. Only a running `synthdata-run` is detected; do not migrate while a stage command started by hand is running.
 - A config that sets `output_dir` and keeps per-stage keys under another folder finds its earlier experiments, their manifests and data reports next to those per-stage folders, and migrates them into `output_dir`.
+- `sensitivity_index.csv` (0.43.0) is a listing of the files that exist now: every stage writes it again in place, without an archived copy. It is the one output file a rerun overwrites; `synthdata-migrate-layout` does archive the one it replaces, because that one names the earlier folders.
+- After `synthdata-generate` replaced or dropped a set, `report.md` is the earlier evaluation's report until `synthdata-evaluate` runs again; the generate stage logs a warning.
 - An experiment counts as "from before 0.46.0" when its one folder does not exist and its manifest or a non-empty generation or evaluation tree of the earlier layout does. A data version whose reports or figures are in the earlier folders (`imputation/data_v_<version>/`, `plots/data_v_<version>/dataset/`) keeps using them, also for new experiments, until `synthdata-migrate-layout` is run; the report links them where they are.
 - `<output_dir>/logs/` stays outside the experiments: a log is one `synthdata-run`, starts before the experiment exists and can cover a run that fails before generation.
 - Not rewritten by the migration: paths inside earlier `manifest.json` entries, logs, saved dashboard pages and archived reports and model cards. They describe the run that wrote them; `layout_migration.json` maps the earlier places to the new ones.

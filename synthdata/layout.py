@@ -31,7 +31,9 @@ anything else (an experiment of the earlier layout, a bare folder in a test or
 a notebook) keeps everything inside the stage folder, as before.
 """
 
+import os
 from pathlib import Path
+from urllib.parse import quote
 
 #: Stage folders of an experiment, by the name of the stage.
 GENERATION, EVALUATION, PLOTS = "generation", "evaluation", "plots"
@@ -49,6 +51,16 @@ MANIFEST_FILENAME = "manifest.json"
 #: Left in an experiment's ``config/`` folder (or in ``dataset/``) while
 #: ``synthdata-migrate-layout`` is moving it; see :mod:`synthdata.migrate`.
 MIGRATION_MARKER = "layout_migration.in_progress.json"
+
+
+def link_target(path: str | Path, page_dir: str | Path) -> str:
+    """``path`` as the target of a Markdown link on a page in ``page_dir``.
+
+    Relative, with ``/`` separators, and percent-encoded: a space or a
+    parenthesis in a file name would end the link early (a reader of the
+    page, ``synthdata-migrate-layout`` and ``synthdata-export`` decode it).
+    """
+    return quote(Path(os.path.relpath(path, page_dir)).as_posix(), safe="/")
 
 
 def experiment_root(stage_dir: str | Path) -> Path | None:

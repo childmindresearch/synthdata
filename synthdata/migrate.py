@@ -28,6 +28,7 @@ import shutil
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import unquote
 
 from synthdata import layout
 from synthdata.config import Config
@@ -254,7 +255,11 @@ def _prune_empty(folder: Path, stop: Path) -> None:
     """
     if folder.is_dir():
         for inner in sorted(folder.rglob("*"), reverse=True):
-            if inner.is_dir() and not any(inner.iterdir()):
+            kept = any(
+                part.startswith(BENCHMARK_PREFIX) for part in inner.relative_to(folder).parts
+            )
+            # A benchmark study is left as it is, empty folders included.
+            if inner.is_dir() and not kept and not any(inner.iterdir()):
                 inner.rmdir()
     archive = folder / SUPERSEDED_DIRNAME
     if archive.is_dir() and all(inner.name == ".lock" for inner in archive.iterdir()):
@@ -283,10 +288,9 @@ def rewrite_links(
         target = match.group(2)
         if "://" in target or os.path.isabs(target):
             return match.group(0)
-        old_target = Path(os.path.normpath(old_page.parent / target))
+        old_target = Path(os.path.normpath(old_page.parent / unquote(target)))
         new_target = relocator.new_place(old_target) or old_target
-        relative = Path(os.path.relpath(new_target, page.parent)).as_posix()
-        return f"{match.group(1)}{relative}{match.group(3)}"
+        return f"{match.group(1)}{layout.link_target(new_target, page.parent)}{match.group(3)}"
 
     rewritten = _LINK.sub(repoint, text)
     if rewritten == text:

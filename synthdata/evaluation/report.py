@@ -11,7 +11,6 @@ the evaluation directory, so both writes give the same page.
 """
 
 import contextlib
-import os
 from pathlib import Path
 from typing import cast
 
@@ -113,7 +112,7 @@ class _Links:
         self.report_dir = report_dir
 
     def rel(self, path: Path) -> str:
-        return Path(os.path.relpath(path, self.report_dir)).as_posix()
+        return layout.link_target(path, self.report_dir)
 
     def file(self, path: Path, label: str | None = None) -> str:
         return f"[{label or path.name}]({self.rel(path)})"
@@ -1590,7 +1589,7 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
         if archive.is_dir():
             label = f"{SUPERSEDED_DIRNAME}/ ({', '.join(labels)})"
             lines.append(
-                f"| {links.file(archive, label)} | "
+                f"| {links.file(archive, label)} | `{_tier(archive, folders)}` | "
                 "**Not this run's results.** Outputs of earlier runs of this experiment that "
                 "a later run replaced or no longer produces (reports, tables, model cards, "
                 "synthetic data fitted again, shareable copies, figures), one folder per run "

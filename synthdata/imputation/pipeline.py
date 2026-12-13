@@ -490,7 +490,14 @@ def run_imputation(cfg: Config, dataset: Dataset) -> Dataset:
     migrate_legacy_imputation_layout(dataset)
     legacy_drift = dataset.data_dir / DRIFT_REPORT_FILENAME
     if legacy_drift.is_file():
-        legacy_drift.replace(imputation_output_dir(cfg) / DRIFT_REPORT_FILENAME)
+        reports = imputation_output_dir(cfg)
+        # A report already there is kept (superseded/), not written over.
+        archive_superseded(
+            [reports / DRIFT_REPORT_FILENAME],
+            reports,
+            "replaced by the drift report an earlier version left in the data folder",
+        )
+        legacy_drift.replace(reports / DRIFT_REPORT_FILENAME)
     paths = dataset.paths()
     cache_key_path = paths["imputation_cache_key"]
     cache_record = _cache_key_record(cfg, dataset)

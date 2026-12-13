@@ -10,7 +10,6 @@ two in step).
 """
 
 import json
-import os
 import re
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -512,9 +511,7 @@ def write_model_cards(
     models = sorted({_base(m) for m in combined.index if not is_baseline(_base(m))})
     folder = evaluation_dir / CARDS_DIRNAME
     folder.mkdir(parents=True, exist_ok=True)
-    report_link = Path(
-        os.path.relpath(report_path or layout.report_path(evaluation_dir), folder)
-    ).as_posix()
+    report_link = layout.link_target(report_path or layout.report_path(evaluation_dir), folder)
     paths = []
     for model in models:
         path = folder / f"{model}.md"

@@ -345,3 +345,33 @@ def test_a_report_and_cards_written_again_keep_the_earlier_ones(make_config, mak
     index = report.read_text().split("## 7. File index")[1]
     assert f"{SUPERSEDED_DIRNAME}/ (evaluation)" in index and "Not this run's results" in index
     assert Path(cfg.evaluation.output_dir) == evaluation
+
+
+def test_a_first_identical_write_does_not_make_the_file_this_runs_own(tmp_path):
+    # A table written once per model: unchanged for the first, changed for the second.
+    table = tmp_path / "column_differences.csv"
+    table.write_text("earlier run")
+    start_archive_run()
+    with versioned_write(table, tmp_path) as draft:
+        draft.write_text("earlier run")
+    assert superseded_folders(tmp_path) == []
+    with versioned_write(table, tmp_path) as draft:
+        draft.write_text("this run")
+    (folder,) = superseded_folders(tmp_path)
+    assert (folder / table.name).read_text() == "earlier run"
+    # From here on it is this run's own draft.
+    with versioned_write(table, tmp_path) as draft:
+        draft.write_text("this run, again")
+    assert superseded_folders(tmp_path) == [folder] and table.read_text() == "this run, again"
+
+
+def test_link_targets_are_encoded_so_a_space_or_parenthesis_does_not_end_the_link(tmp_path):
+    from urllib.parse import unquote
+
+    from synthdata import layout
+
+    figure = tmp_path / "plots" / "col (a) b.png"
+    target = layout.link_target(figure, tmp_path / "evaluation")
+    assert target == "../plots/col%20%28a%29%20b.png"
+    assert (tmp_path / "evaluation" / unquote(target)).resolve() == figure.resolve()
+    assert layout.link_target(tmp_path / "a" / "b.csv", tmp_path) == "a/b.csv"

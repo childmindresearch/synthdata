@@ -131,6 +131,14 @@ def main() -> None:
         ),
     )
     write_index_safely(cfg, experiment, dataset.data_dir)
+    if experiment.report_path.exists() and superseded_folders(experiment.generation_dir):
+        # Its figures and sets may be among what this run archived.
+        logger.warning(
+            "%s is the report of the evaluation before this generation run: it describes the "
+            "earlier sets, and links to files this run archived no longer open. Run "
+            "`synthdata-evaluate` for a report of the current sets.",
+            experiment.report_path,
+        )
     if not synthetic_datasets:
         raise SystemExit(
             f"No synthetic dataset was generated; see {FAILURES_FILE} and the log for the errors."

@@ -45,6 +45,7 @@ import re
 import shutil
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import pandas as pd
 
@@ -293,6 +294,8 @@ RULES: tuple[Rule, ...] = (
     # Of unknown age, so it can predate the suppression of small counts.
     Rule("dataset_superseded", "*", REAL_DETAIL, _ARCHIVED, export=False),
     # -- dataset plots ----------------------------------------------------------
+    # The archive of the earlier layout is inside the figures folder.
+    Rule("dataset_plots", "superseded/*", REAL_DETAIL, _ARCHIVED, export=False),
     Rule(
         "dataset_plots",
         "*",
@@ -570,6 +573,7 @@ RULES: tuple[Rule, ...] = (
         REAL_DETAIL,
         "One row per trial; a failed trial's error message can quote data values",
     ),
+    Rule("profile", "superseded/*", REAL_DETAIL, _ARCHIVED, export=False),
     Rule("profile", "system.json", AGGREGATE, "Machine, library versions and split sizes"),
     Rule("profile", "summary.csv", NO_DATA, "Fit time and peak memory per model"),
     Rule("profile", "gpu.csv", NO_DATA, "GPU use over time"),
@@ -835,14 +839,14 @@ def _rewrite_markdown(text: str, source: Path, destination: Path, exported: dict
     def resolve(target: str) -> Path | None:
         if re.match(r"^[a-z][a-z0-9+.-]*:", target) or target.startswith("#"):
             return None
-        return Path(os.path.abspath(source.parent / target.split("#", 1)[0]))
+        return Path(os.path.abspath(source.parent / unquote(target.split("#", 1)[0])))
 
     def relink(target: str) -> str | None:
         original = resolve(target)
         if original is None:
             return target
         if original in exported:
-            return Path(os.path.relpath(exported[original], destination.parent)).as_posix()
+            return layout.link_target(exported[original], destination.parent)
         return None
 
     def image(match: re.Match) -> str:

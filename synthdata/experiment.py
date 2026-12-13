@@ -140,6 +140,12 @@ def dataset_dirs(cfg: Config) -> tuple[Path, Path]:
     folders, so its outputs stay in one place.
     """
     new = version_root(cfg) / layout.DATASET_DIRNAME
+    if (new / layout.MIGRATION_MARKER).is_file():
+        raise RuntimeError(
+            f"The data-level outputs are half moved into {new} "
+            f"({layout.MIGRATION_MARKER} is still there). Run `synthdata-migrate-layout` "
+            "again to finish the move."
+        )
     legacy = legacy_dataset_dirs(cfg)
     if not new.is_dir() and any(has_legacy_dataset_outputs(folder) for folder in legacy):
         return legacy

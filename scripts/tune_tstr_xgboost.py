@@ -38,7 +38,7 @@ from synthdata.config import load_config
 from synthdata.data import load_dataset, load_imputed_splits
 from synthdata.evaluation.tstr import XGB_PARAMS, _macro_auprc, target_classes, tstr_predictor
 from synthdata.experiment import output_root
-from synthdata.utils import ensure_dir, get_logger, set_global_seed
+from synthdata.utils import ensure_dir, get_logger, set_global_seed, versioned_write
 
 logger = get_logger("tune_tstr_xgboost")
 
@@ -202,8 +202,10 @@ def main(argv=None) -> None:
         if args.out
         else output_root(cfg) / "xgboost_tuning" / f"data_v_{cfg.data.version}"
     )
-    trials.to_csv(out / "trials.csv", index=False)
-    (out / "summary.json").write_text(json.dumps(summary, indent=2))
+    with versioned_write(out / "trials.csv", out) as draft:
+        trials.to_csv(draft, index=False)
+    with versioned_write(out / "summary.json", out) as draft:
+        draft.write_text(json.dumps(summary, indent=2))
     params = {
         k: round(v, 4) if isinstance(v, float) else v for k, v in summary["best_params"].items()
     }

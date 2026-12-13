@@ -291,19 +291,49 @@ class TestMigration:
         assert "(../dataset/reports/drift_report.md)" in report.read_text()
         assert all(target.exists() for target in _links(report))
 
+    def test_an_interrupted_move_of_the_data_reports_stops_the_stages(self, make_config):
+        from synthdata.experiment import dataset_dirs
+
+        cfg = make_config(data_version="v1")
+        _dataset_outputs(cfg)
+        marker = version_root(cfg) / "dataset" / MIGRATION_MARKER
+        _write(marker, json.dumps({"moved": [], "links_rewritten_in": []}))
+        with pytest.raises(RuntimeError, match="half moved"):
+            dataset_dirs(cfg)
+        # The same command finishes it.
+        migrate_dataset_outputs(cfg, Relocator(cfg, []))
+        assert not marker.exists()
+        assert dataset_dirs(cfg)[0].parts[-2:] == ("dataset", "reports")
+
+    def test_a_link_with_a_space_is_rewritten(self, make_config):
+        cfg = make_config(data_version="v1")
+        _legacy_experiment(cfg, "a")
+        old = legacy_experiment_paths(cfg, "a")
+        _write(old.plots_dir / "evaluation" / "col (a).png", "png")
+        with open(old.evaluation_dir / "report.md", "a") as report:
+            report.write("![c](../../../plots/data_v_v1/exp_v_a/evaluation/col%20%28a%29.png)\n")
+        _dataset_outputs(cfg)
+
+        self._migrate(cfg, ["a"])
+
+        new = new_experiment_paths(cfg, "a")
+        assert new.root is not None
+        assert "(plots/evaluation/col%20%28a%29.png)" in (new.root / "report.md").read_text()
+
     def test_benchmark_studies_are_not_data_reports(self, make_config):
         from synthdata.experiment import dataset_dirs
 
         cfg = make_config(data_version="v1")
         reports, _ = legacy_dataset_dirs(cfg)
         study = _write(reports / "benchmark_s1" / "identity.json", "{}")
+        (reports / "benchmark_s1" / "masks").mkdir()
         # A study alone does not make the data version one of the earlier layout.
         assert dataset_dirs(cfg)[0].parts[-2:] == ("dataset", "reports")
         assert migrate_dataset_outputs(cfg, Relocator(cfg, [])) == []
         # Next to real reports it stays where the benchmark command resumes it.
         _dataset_outputs(cfg)
         migrate_dataset_outputs(cfg, Relocator(cfg, []))
-        assert study.is_file()
+        assert study.is_file() and (study.parent / "masks").is_dir()
         assert (version_root(cfg) / "dataset" / "reports" / "drift_report.md").is_file()
         assert migrate_dataset_outputs(cfg, Relocator(cfg, [])) == []
 

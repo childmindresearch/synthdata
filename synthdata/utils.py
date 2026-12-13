@@ -583,7 +583,8 @@ def versioned_write(path, root=None, reason: str = "a later run wrote it with ot
             return
         if path.exists() and key not in _WRITTEN_BY_THIS_RUN:
             if _same_bytes(path, temporary):
-                _WRITTEN_BY_THIS_RUN.add(key)
+                # Still the earlier run's file: a later write of this run that
+                # differs must archive it, so it does not count as written.
                 return
             archive_superseded([path], path.parent if root is None else root, reason)
         os.replace(temporary, path)

@@ -38,7 +38,14 @@ from synthdata.data import load_dataset, load_imputed_splits
 from synthdata.generation import hpo as hpo_mod
 from synthdata.generation import synthcity_backend as sc
 from synthdata.imputation import run_imputation
-from synthdata.utils import ensure_dir, get_logger, one_archive_run, resolve_device, set_global_seed
+from synthdata.utils import (
+    ensure_dir,
+    get_logger,
+    one_archive_run,
+    resolve_device,
+    set_global_seed,
+    versioned_write,
+)
 
 logger = get_logger("profile_hpo")
 
@@ -216,7 +223,8 @@ def main() -> None:
     info["load_seconds"] = round(time.time() - started, 1)
     info["impute_seconds"] = impute_seconds
     info["imputation_method"] = cfg.imputation.method
-    (out / "system.json").write_text(json.dumps(info, indent=2))
+    with versioned_write(out / "system.json", out) as draft:
+        draft.write_text(json.dumps(info, indent=2))
     logger.info("system: %s", info)
 
     workspace = out / "synthcity_workspace"
@@ -284,8 +292,10 @@ def main() -> None:
             study = hpo_mod.create_study(f"hpo_{name}", hpo_cfg, out, cfg.seed)
             rows.extend(trial_rows(name, study))
             trials = pd.DataFrame(rows)
-            trials.to_csv(out / "trials.csv", index=False)
-            summarize(trials, peak_gb, default_lengths).to_csv(out / "summary.csv", index=False)
+            with versioned_write(out / "trials.csv", out) as draft:
+                trials.to_csv(draft, index=False)
+            with versioned_write(out / "summary.csv", out) as draft:
+                summarize(trials, peak_gb, default_lengths).to_csv(draft, index=False)
     finally:
         if sampler is not None:
             sampler.terminate()
