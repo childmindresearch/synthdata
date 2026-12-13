@@ -638,7 +638,12 @@ class HPOConfig:
 
     Every trial fits on train minus tuning and is scored on the tuning split;
     the final model is refitted with the best parameters on all of train.
-    Studies are stored on disk, so an interrupted search resumes.
+    Studies are stored on disk, so an interrupted search resumes. On a resume
+    only the budgets and paths may differ (``n_trials``, ``timeout_seconds``,
+    their per-model versions, ``stage_time_limit_hours``, ``storage``,
+    ``best_params_path``, ``enabled``); a change to any other key stops the
+    rerun, since old and new trials would not be comparable (see
+    ``synthdata.generation.record``).
     """
 
     #: Run the search. When False, models train with their library defaults.
@@ -788,6 +793,8 @@ class HPOConfig:
     #: If None, a default sqlite file under the generation output dir is used.
     storage: str | None = None
     #: Where best-params-per-model are cached as JSON. If None, defaults under output_dir.
+    #: A file you point to yourself is used as it is: the generation record
+    #: only vouches for the default file in the experiment folder.
     best_params_path: str | None = None
     #: Override n_iter for the final "optimized" build of iterative models (None = no override).
     final_n_iter_override: int | None = None
@@ -816,6 +823,9 @@ class GenerationConfig:
     output_dir: str = "output/dataset/synthetic_data"
     #: Retrain and overwrite models whose synthetic CSV already exists in this
     #: experiment (False reuses them, so a rerun only fills in what is missing).
+    #: Either way a rerun stops when the experiment's outputs were made from
+    #: other data or settings (``generation_record.json``, see
+    #: ``synthdata.generation.record``); this option does not override that.
     force_retrain: bool = False
     #: When a model's search, fit or sampling fails (for example out of GPU
     #: memory), log it, list it in ``generation_failures.json`` and go on with
@@ -1234,6 +1244,8 @@ class ExperimentConfig:
     tag: str | None = None
     #: Explicit experiment id. Re-using an id resumes/extends that experiment
     #: (e.g. reusing cached synthetic data, appending new manifest entries).
+    #: Generation stops if the seed, split, imputed data or the settings a
+    #: cached dataset or HPO study depends on changed since (use a new id).
     #: If None, an id is auto-generated per run from a UTC timestamp (+ tag).
     id: str | None = None
 

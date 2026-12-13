@@ -212,6 +212,14 @@ def _build_experiment(experiment_id: str, cfg: Config) -> Experiment:
             config_snapshot_path = (
                 experiment_root / f"config_snapshot_{experiment.config_sha256[:12]}.json"
             )
+            # Whether the change makes cached outputs stale is decided by the
+            # generation record (synthdata.generation.record), not here.
+            logger.info(
+                "[experiment %s] this stage's config differs from the one the experiment "
+                "started with; saved as %s",
+                experiment_id,
+                config_snapshot_path.name,
+            )
     if not config_snapshot_path.exists():
         config_snapshot_path.write_text(_config_json(cfg))
 

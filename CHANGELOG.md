@@ -19,6 +19,59 @@ Four fixes to the hyperparameter search, from the 2026-12 pipeline review and th
 
 - Unit tests for the fixes: copied start-up trials carry constraint values and Optuna no longer warns; the best settings equal what the best trial was fitted with for every tuned synthcity model with and without `search_params`, through the top-k refit too; resumed, twice-resumed and start-up-interrupted searches have no repeated trial, also when the start-up study and the main study hold the same number of trials; an uninterrupted search is checked against plain Optuna with the config seed.
 
+## 0.40.0 (2026-12-10)
+
+Fixes to the ranking and the evaluation stage from the pipeline review of 2026-12-09. No config key changes. Rankings can change (see each item), so use a new experiment id to compare with earlier runs; the golden reference needs re-recording on the Linux GPU machine. Every method change is in `docs/verification.md` (rows "Baseline-anchored scores", "Ranking noise", "Missing metrics in the ranking", "holdout TSTR", "TSTS", "Anonymeter", "Baseline output checks", "Tables left by an earlier evaluation").
+
+### Fixed
+
+- **A failed primary metric could outrank a completed one.** A model that lacked a primary metric scored 0 on it, the worse baseline. Anchored scores can be negative, so a model whose fit failed came out ahead of a model that completed the metric below that baseline. A missing metric now scores the lowest value any dataset of the run obtained on it, and at most 0, in the scores and in every bootstrap draw.
+- **The baseline separation test had no noise for the Anonymeter risks.** A primary metric is anchored only when its two baselines differ beyond noise. The Anonymeter risks were not recomputed per bootstrap draw, so with one seed replicate their baseline gap was one fixed number and any gap in the right order passed, however small; the anchored score then divided by it. Each draw now takes new attack and control success counts from binomials at the observed rates and recomputes the risk with Anonymeter's formulas, centred on the reported risk. An Anonymeter metric whose baselines are within that noise is left out of the primary scores, as the other metrics already were, and intervals and ties now include this noise.
+- **`synthdata-plot` replaced the bootstrap ranking in `report.md`.** The plot stage rebuilt the report without the saved ranking and recomputed Student-t intervals and Welch ties, so the report disagreed with `ranking_summary.csv`, the model cards and the dashboard. The report now reads `ranking_summary.csv` back (when it matches the evaluation table's models and scores). "Models evaluated" in a rewritten report lists the evaluated datasets, baselines included, not the generation folder.
+- **Bootstrap demographic parity error on another scale than its point value.** The bootstrap averaged over the classes up to the highest predicted one, per model; the point estimate averages over every class. When the highest class was never predicted, bootstrap values were larger and models were not comparable. Fairness intervals and ties can change in that case; point scores do not.
+- **Tables from an earlier evaluation were shown as the current run's.** Optional tables (`tstr_holdout.csv`, `privacy_attacks.csv`, `privacy_subgroups.csv`, `fairness_gaps.csv`, `fairness_gaps_by_group.csv`, `ovr_per_class.csv`, `primary_metrics.csv`, `checks.csv`) were never removed, so after re-evaluating an experiment with an evaluator off the report and model cards read the old file. An evaluation now deletes each of these files it has nothing to write for.
+- **Integer codes stored as floats were read as other categories.** TSTR, the fairness gaps, log disparity and the exact-copy check compared category codes as text or hashes, so `1` and `1.0` did not match and a nominal feature could be lost for the holdout rows. Evaluation now casts synthetic numeric columns to the real dtype when no value changes (and warns about columns it cannot cast), and the TSTR encoder treats `1.0` and `1` as one label. No shipped generator is known to trigger this.
+- **A TSTS failure removed the model's TSTR.** One synthetic row with a missing or unseen target made the unranked TSTS step raise, which discarded the already computed holdout TSTR and scored the model's primary utility metric as missing. TSTS now runs on the rows with a valid target, and a failure leaves only TSTS empty. A synthetic dataset collapsed to one class has no TSTS; it used to read as a perfect 1.0.
+- **Baseline checks were silent when a baseline was missing.** The three baseline checks in `checks.csv` wrote no row when a baseline or score was absent, and a train copy that no privacy metric had scored passed "lowest privacy" because its missing metrics scored 0. A check that cannot run for a configured baseline now writes a `warn` row saying why.
+- **Train copy and Anonymeter targets were drawn from the same random stream.** With `generation.n_samples` below the train size, the first replicate of `baseline_train_copy` contained every attack target, which raised its Anonymeter risks (the privacy anchor). The copy is now drawn from its own stream. Runs with `n_samples: null` keep the same rows in the copy, in another order.
+
+### Added
+
+- **`noise_model` in `primary_metrics.csv`**, and a line under the primary-metric table of the report: which noise each primary metric carries in the bootstrap (`holdout resample`, `attack sampling`, `seed replicates only`, `none`, or `bootstrap off`). The report flags, under "Read with care", a metric whose scale was accepted on the baselines' order alone.
+- **Property tests** (`tests/unit/test_properties.py`) for the dtype cast and the category labels.
+- **Attack counts in `privacy_attacks.csv`**: `n_attacks`, `n_success`, `n_control_attacks`, `n_control_success`, `confidence_level`.
+
+### Known limit (documented, not changed)
+
+- **`corr_mat_diff` has no noise model of its own.** It compares the synthetic data with the train split, so the holdout resample does not apply, and recomputing it on resampled rows is not feasible on wide data. With one seed replicate its baselines' separation rests on their order. Open item in `docs/verification.md`; the report flags it per run.
+
+## 0.39.0 (2026-12-10)
+
+A reused experiment id can no longer mix outputs made from different data or settings. **A rerun that used to carry on may now stop**: if you changed the seed, the split, the imputation or a generation setting and reran under the same `--experiment-id`, generation stops and names what changed; start a new experiment id. Results of a clean run are unchanged and no golden re-record is needed. No config key changes.
+
+### Fixed
+
+- **Stale cached outputs on a rerun.** Synthetic CSVs, Optuna studies and best params were found again by file name only, so a rerun under the same experiment id after changing the seed, the split, the imputation, `generation.n_samples`, `match_class_prior`, the HPO objective, screens or search space silently reused the old ones next to new ones. The generate stage now writes `generation_record.json` in the experiment's generation folder (fingerprints of the splits and the imputed data, a digest of the column roles, the run-wide settings and each model's fit and search settings) and checks it at the start of every rerun. On a difference it stops with `StaleOutputsError` before fitting anything, lists each difference as recorded -> current, and leaves the folder untouched. Trial and time budgets, the model list, `n_replicates`, `force_retrain`, `compute` and paths may still change between runs. See "What a rerun checks" in the user manual.
+- **Evaluation scored every CSV in the folder.** After lowering `n_replicates` or removing a model, the older sets were still evaluated and averaged in; after a failed forced refit, the model's earlier set was scored while the report listed the model as failed. Evaluation, `synthdata-plot` and the report's file index now read only the recorded sets that belong to the latest generation run's models and replicates, and name the ones they skip. Sets an interrupted rerun had not reached yet are still read.
+- **Evaluation on a split the synthetic data was not made from.** `synthdata-evaluate` stops when the split or the imputed data it loads differ from those recorded at generation, since a holdout drawn afterwards can contain rows the generators were fitted on.
+- **A crashed or timed-out search was cached as "none passed".** A search that ended without one completed trial (every trial crashed or was pruned, or `stage_time_limit_hours` left it no time) stored empty best params, so it was never resumed and the model was reported as if its trials had failed the screens. It now counts as a failed search: `<model>_hpo` is listed in `generation_failures.json` with the reason (`SearchIncomplete`), nothing is cached and a rerun resumes the search (when every trial of the budget ran and failed, the message says to fix the cause and raise `n_trials` instead). A search that is out of time before its first trial stores nothing, so the rerun starts it as a new search, library defaults first. With `generation.continue_on_model_failure: false` the run stops there. The TabPFGen searches are now skipped on failure like the synthcity ones, instead of ending the stage. An empty entry left by an older version is dropped when its study has no completed trial and no headroom skip.
+- **Shortened or altered synthetic CSVs.** Each CSV is written to a temporary file and moved into place, so an interrupted run cannot leave a shortened file that reads as a smaller dataset. Its SHA-256 is recorded; generation refits a cached CSV whose bytes changed, and evaluation refuses it. A CSV the record does not list (a set whose refit failed or was interrupted, or a file copied into the folder) is not taken for cached data either: generation fits that set again, with a warning that says why. The exception is a CSV that was already in a folder taken over from an older version (see Limits). The shareable copy in `released/` of a set that is fitted again is removed before the fit, so a failed refit does not leave the earlier copy there.
+
+### Added
+
+- **`generation_record.json`** (generation folder of each experiment; listed in the report's file index and in the `generation` entry of `manifest.json`). It holds fingerprints and settings only: no column names, levels or data values.
+- **`search_fingerprint`** attribute on each Optuna study, so a `hpo.storage` shared between experiments is checked too.
+
+### Limits
+
+- An experiment started with an older version has no record: its outputs are reused as they are, with a warning, and the record is marked `unverified`. This covers the CSVs in the folder at that moment (listed under `adopted`), not files added later.
+- Resuming with a newer synthdata version is warned about and recorded, not refused.
+- A `hpo.best_params_path` you set yourself is used as given, and the device or machine is not part of the check.
+
+### Changed
+
+- **AGENTS.md**: the "stale Optuna studies" pitfall is replaced by the rule the code now enforces, with what to do when adding a setting or reading synthetic CSVs; the layout lists `generation/record.py`.
+
 ## 0.38.0 (2026-12-10)
 
 Fix: evaluation looked patients up for the wrong rows whenever it read the imputed data from the cache, which is what `synthdata-evaluate` always does. Only datasets with `data.patient_id_column` set are affected. Metric values computed per row are unchanged; the results listed below change, so reports from earlier versions are not comparable for them. Re-run evaluation (no need to re-run imputation or generation; SynthEval recomputes its cached results once, because the cache is keyed on the frames including their row labels).

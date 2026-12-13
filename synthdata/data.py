@@ -1502,6 +1502,56 @@ def in_reference_order(frame: pd.DataFrame, reference: pd.DataFrame) -> pd.DataF
     return frame[order]
 
 
+def in_reference_dtypes(
+    frame: pd.DataFrame, reference: pd.DataFrame, name: str = "frame"
+) -> pd.DataFrame:
+    """Return ``frame`` with numeric columns cast to ``reference``'s dtype where no value changes.
+
+    A generator, or a CSV read back, can hand over a column of integer codes
+    as floats (``1.0`` for ``1``) or the reverse. Metrics that compare
+    values as text or by hash (one-hot levels, subgroup labels, exact-copy
+    checks) then see different categories on the two sides. A column is cast
+    only when both dtypes are plain numeric and every value survives the
+    cast unchanged. A float column that cannot become the reference's
+    integer column (it holds a missing value or a fraction) is left as it is
+    and named in a warning, because that difference is in the data and not
+    in its storage; any other column a cast would change is left silently
+    (two float or two integer widths compare equal as they are).
+    """
+    casts, not_integers = {}, []
+    for column in reference.columns.intersection(frame.columns):
+        have, want = frame[column].dtype, reference[column].dtype
+        if have == want:
+            continue
+        if not all(isinstance(d, np.dtype) and d.kind in "iuf" for d in (have, want)):
+            continue
+        values = frame[column].to_numpy()
+        cast = None
+        if np.isfinite(values).all():
+            with np.errstate(invalid="ignore", over="ignore"):
+                cast = values.astype(want)
+            if not np.array_equal(cast.astype(have), values):
+                cast = None
+        if cast is not None:
+            casts[column] = cast
+        elif have.kind == "f" and want.kind in "iu":
+            not_integers.append(column)
+    if not_integers:
+        logger.warning(
+            "[%s] %d column(s) the real data holds as integers stay floats, because they hold "
+            "missing or fractional values: %s",
+            name,
+            len(not_integers),
+            not_integers[:10],
+        )
+    if not casts:
+        return frame
+    frame = frame.copy()
+    for column, values in casts.items():
+        frame[column] = values
+    return frame
+
+
 def read_like(path: Path, reference: pd.DataFrame) -> pd.DataFrame:
     """Read a data CSV the pipeline wrote, with ``reference``'s text columns kept as text.
 

@@ -247,13 +247,16 @@ def test_crashed_trials_are_failed_and_infeasible_studies_fall_back(tmp_path):
         trial.suggest_float("p", 0, 1)
         if trial.number == 0:
             raise RuntimeError("generator crashed")
-        return score_candidate(trial, lambda _: TrialScore(0.5, [1.0, -1.0, -1.0, -1.0]), None)
+        failed_one_screen = [1.0] + [-1.0] * (len(SCREENS) - 1)
+        return score_candidate(trial, lambda _: TrialScore(0.5, failed_one_screen), None)
 
     best = run_study(
         "hpo_y", objective, HPOConfig(n_trials=2, timeout_seconds=None), tmp_path, 0, drop_keys=()
     )
     study = optuna.load_study(study_name="hpo_y", storage=default_storage_url(tmp_path))
     assert study.trials[0].state == optuna.trial.TrialState.FAIL
+    # The second trial completed and failed a screen: "none passed" is a result.
+    assert study.trials[1].state == optuna.trial.TrialState.COMPLETE
     assert best == {}
 
 
@@ -398,11 +401,16 @@ def test_stage_time_limit_leaves_the_reserve_for_the_final_fits(tmp_path, monkey
 
 
 def test_stage_time_limit_already_used_up_skips_the_search(tmp_path, monkeypatch):
-    n, messages = _timed_study(
-        tmp_path, monkeypatch, limit_hours=1, reserve=0, started_ago=2 * 3600, trial_seconds=60
-    )
-    assert n == 0
-    assert any("no time left for the search" in m for m in messages)
+    from synthdata.generation.hpo import SearchIncomplete
+
+    # No trial ran, so there is no tuning result to cache: the search is
+    # reported as incomplete and a rerun (with time left) takes it up again.
+    with pytest.raises(SearchIncomplete, match="0 of 10 trial.*stopped at its time budget"):
+        _timed_study(
+            tmp_path, monkeypatch, limit_hours=1, reserve=0, started_ago=2 * 3600, trial_seconds=60
+        )
+    study = optuna.load_study(study_name="hpo_tvae", storage=default_storage_url(tmp_path))
+    assert len(study.trials) == 0
 
 
 # --- resumed studies do not repeat earlier trials -------------------------------
