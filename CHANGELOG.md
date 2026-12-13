@@ -23,7 +23,8 @@ The correlation metric in the ranking is now compared with the holdout and has a
 
 - The bootstrap spread of this metric was 8 to 34% too small against independent holdouts of simulated data; its noise is about 1% of its scale, so intervals of the overall score change little, but ties on this metric are declared slightly too rarely.
 - The anchored scale is compressed near the top (a generator at a true relative distance of 0.81 scored 0.88); the order of models is unaffected.
-- With missing values in the holdout or a synthetic dataset (imputation off), the metric uses SynthEval's per-pair code (slow) and has no holdout resampling for those datasets.
+- With missing or infinite values in the holdout or a synthetic dataset (imputation off), every column pair is computed on the rows where both have a value (SynthEval does this for Pearson and Cramér's V but gives no correlation ratio for a numeric column with a missing value, which would count as an association of 0 on one side only). Those datasets have no holdout resampling.
+- A config that lists `evaluation.custom.metrics` explicitly without `holdout_correlation` and keeps the default `primary_metrics` ranks utility without a correlation metric (logged, and shown as not computed in `primary_metrics.csv`), as for any other primary metric whose evaluator is switched off. Add `holdout_correlation` to the list, or name `corr_mat_diff` in `primary_metrics`.
 - Not measured on small data or on real clinical data.
 
 ## 0.43.0 (2026-12-13)

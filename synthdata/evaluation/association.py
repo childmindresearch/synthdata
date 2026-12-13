@@ -66,8 +66,18 @@ class EncodedFrame:
 
 
 def has_missing(frame: pd.DataFrame, columns: list) -> bool:
-    """True when any of ``columns`` holds a missing value."""
-    return bool(frame[columns].isna().to_numpy().any())
+    """True when any of ``columns`` holds a missing or non-finite value."""
+    return bool(_incomplete(frame[columns]).any())
+
+
+def _incomplete(frame: pd.DataFrame) -> np.ndarray:
+    """Per column: does it hold a missing or (numeric columns) infinite value."""
+    flags = frame.isna().to_numpy().any(axis=0)
+    for position, column in enumerate(frame.columns):
+        values = frame[column]
+        if not flags[position] and pd.api.types.is_float_dtype(values.dtype):
+            flags[position] = not np.isfinite(values.to_numpy(dtype=np.float64)).all()
+    return flags
 
 
 def _block_sum(values: np.ndarray, starts: np.ndarray) -> np.ndarray:
@@ -226,12 +236,57 @@ def centre_squared(draws: np.ndarray, point: np.ndarray) -> np.ndarray:
     return np.sqrt(np.clip(shifted, 0.0, None))
 
 
-def _library_matrix(frame: pd.DataFrame, cat_cols: list, num_cols: list) -> np.ndarray:
-    """SynthEval's own matrix (one test per column pair), for frames with
-    missing values, where it uses the rows complete for each pair."""
-    from syntheval.metrics.utility.metric_mixed_correlation import mixed_correlation
+def pairwise_complete_association(
+    frame: pd.DataFrame, cat_cols: list, num_cols: list
+) -> np.ndarray:
+    """The matrix of :func:`mixed_association` for a frame with missing values:
+    every pair of columns on the rows where both have a value.
 
-    matrix = mixed_correlation(frame, num_cols, cat_cols).fillna(0.0).to_numpy(copy=True)
+    SynthEval's own matrix does this for Pearson (pandas) and Cramér's V
+    (crosstab) but returns no value for the correlation ratio of a numeric
+    column holding any missing value, which would set that column's
+    associations with every categorical column to 0 on one side of the
+    difference only. Here all three use the pair's complete rows. Infinite
+    numeric values count as missing. Columns without missing values share one
+    matrix; each column with missing values costs one more, and each pair of
+    such columns one small one, so this is slow when most columns have gaps.
+    """
+    order = list(cat_cols) + list(num_cols)
+    cats = set(cat_cols)
+    frame = frame[order].copy()
+    for column in num_cols:
+        if pd.api.types.is_float_dtype(frame[column].dtype):
+            frame[column] = frame[column].where(
+                np.isfinite(frame[column].to_numpy(dtype=np.float64))
+            )
+    present = frame.notna().to_numpy()
+    gaps = [c for c, full in zip(order, present.all(axis=0), strict=True) if not full]
+    full_cols = [c for c in order if c not in set(gaps)]
+    position = {c: i for i, c in enumerate(order)}
+    matrix = np.eye(len(order))
+
+    def fill(columns: list, keep: np.ndarray) -> None:
+        cat = [c for c in columns if c in cats]
+        num = [c for c in columns if c not in cats]
+        index = [position[c] for c in cat + num]
+        if keep.sum() == 0:
+            return
+        values = mixed_association(EncodedFrame(frame.loc[keep, cat + num], cat, num))
+        matrix[np.ix_(index, index)] = values
+
+    if full_cols:
+        fill(full_cols, np.ones(len(frame), dtype=bool))
+    for a, column in enumerate(gaps):
+        keep = present[:, position[column]]
+        if full_cols:
+            # Overwrites the full columns' own block with the same pairs on
+            # fewer rows, so that block is restored afterwards.
+            index = [position[c] for c in full_cols]
+            block = matrix[np.ix_(index, index)].copy()
+            fill(full_cols + [column], keep)
+            matrix[np.ix_(index, index)] = block
+        for other in gaps[a + 1 :]:
+            fill([column, other], keep & present[:, position[other]])
     np.fill_diagonal(matrix, 1.0)
     return matrix
 
@@ -246,8 +301,8 @@ def run_holdout_correlation_evaluation(
     Columns are typed as for SynthEval: ``cat_cols`` categorical, every other
     column of the holdout numeric. Returns ``{"scores": {name: value},
     "rows": AssociationRows or None}``; ``{}`` without a holdout. With
-    missing values in the holdout the matrices come from SynthEval's own
-    per-pair code (pairwise-complete rows, slow) and ``rows`` is None, so the
+    missing or infinite values in the holdout the matrices come from
+    :func:`pairwise_complete_association` and ``rows`` is None, so the
     metric has no holdout resampling; a synthetic dataset with missing
     values is scored the same way and left out of the resampling.
     """
@@ -260,11 +315,11 @@ def run_holdout_correlation_evaluation(
     holdout_missing = has_missing(holdout, columns)
     if holdout_missing:
         logger.warning(
-            "[custom] the holdout has missing values: %s uses SynthEval's per-pair code "
-            "(slow) and has no holdout resampling in the ranking",
+            "[custom] the holdout has missing or infinite values: %s uses each column "
+            "pair's complete rows and has no holdout resampling in the ranking",
             HOLDOUT_CORRELATION_METRIC,
         )
-        reference = _library_matrix(holdout, cat_cols, num_cols)
+        reference = pairwise_complete_association(holdout, cat_cols, num_cols)
         encoded_holdout = None
     else:
         encoded_holdout = EncodedFrame(holdout, cat_cols, num_cols)
@@ -276,12 +331,12 @@ def run_holdout_correlation_evaluation(
             frame = frame[columns]
             if has_missing(frame, columns):
                 logger.warning(
-                    "[custom] %s has missing values: its %s uses SynthEval's per-pair code "
-                    "and has no holdout resampling",
+                    "[custom] %s has missing or infinite values: its %s uses each column "
+                    "pair's complete rows and has no holdout resampling",
                     name,
                     HOLDOUT_CORRELATION_METRIC,
                 )
-                matrix = upper_triangle(_library_matrix(frame, cat_cols, num_cols))
+                matrix = upper_triangle(pairwise_complete_association(frame, cat_cols, num_cols))
             else:
                 matrix = upper_triangle(mixed_association(EncodedFrame(frame, cat_cols, num_cols)))
                 if encoded_holdout is not None:

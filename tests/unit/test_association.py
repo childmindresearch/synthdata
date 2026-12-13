@@ -145,17 +145,48 @@ class TestMetric:
         b = self._run({"m": synthetic[synthetic.columns[::-1]]}, holdout)["scores"]["m"]
         assert a == pytest.approx(b, abs=1e-12)
 
-    def test_missing_values_fall_back_to_syntheval_without_resampling(self):
+    def test_missing_values_use_each_pairs_complete_rows_without_resampling(self):
         holdout, synthetic = _frame(200, seed=14), _frame(200, seed=15)
         gappy = synthetic.copy()
         gappy.loc[:4, "x"] = np.nan
+        gappy.loc[3:9, "y"] = np.nan
+        gappy["three"] = gappy["three"].astype(object)
+        gappy.loc[8:15, "three"] = None
+        order = CAT + NUM
+        matrix = association.pairwise_complete_association(gappy, CAT, NUM)
+        for i, a in enumerate(order):
+            for j, b in enumerate(order[i + 1 :], start=i + 1):
+                pair = gappy[[a, b]].dropna()
+                cat = [c for c in (a, b) if c in CAT]
+                num = [c for c in (a, b) if c in NUM]
+                expected = mixed_association(EncodedFrame(pair, cat, num))[0, 1]
+                assert matrix[i, j] == pytest.approx(expected, abs=1e-12), (a, b)
+                assert matrix[j, i] == pytest.approx(matrix[i, j], abs=1e-12)
+        # Nothing missing: the same matrix as the one-pass code.
+        np.testing.assert_allclose(
+            association.pairwise_complete_association(synthetic, CAT, NUM),
+            mixed_association(EncodedFrame(synthetic, CAT, NUM)),
+            atol=1e-12,
+        )
         result = self._run({"complete": synthetic, "gappy": gappy}, holdout)
-        expected = np.linalg.norm(_reference(holdout) - _reference(gappy), ord="fro")
+        expected = np.linalg.norm(_reference(holdout) - matrix, ord="fro")
         assert result["scores"]["gappy"] == pytest.approx(expected, abs=1e-9)
         assert set(result["rows"].synthetic) == {"complete"}
         holdout.loc[0, "y"] = np.nan
         result = self._run({"complete": synthetic}, holdout)
         assert result["rows"] is None and np.isfinite(result["scores"]["complete"])
+
+    def test_a_few_missing_or_infinite_cells_barely_move_the_metric(self):
+        # SynthEval gives no correlation ratio for a numeric column with a
+        # missing value, which reads as an association of 0 on one side only.
+        holdout, synthetic = _frame(300, seed=16), _frame(300, seed=17)
+        clean = self._run({"m": synthetic}, holdout)["scores"]["m"]
+        for bad in (np.nan, np.inf):
+            damaged = synthetic.copy()
+            damaged.loc[:9, "x"] = bad
+            result = self._run({"m": damaged}, holdout)
+            assert abs(result["scores"]["m"] - clean) < 0.1, bad
+            assert not result["rows"].synthetic
 
     def test_no_holdout_gives_nothing(self):
         assert self._run({"m": _frame(50)}, None) == {}
@@ -275,6 +306,10 @@ class TestBootstrap:
         monkeypatch.setattr(association, "mixed_association", fail)
         again = primary.bootstrap_draws(raw, spec, {}, rows, 30, seed=3)
         pd.testing.assert_frame_equal(first["utility"], again["utility"])
+        # The ranking sorts the table again before its second bootstrap.
+        reordered = primary.bootstrap_draws(raw.iloc[::-1], spec, {}, rows, 30, seed=3)
+        assert len(rows.association.cache) == 30
+        assert set(reordered["utility"].columns) == set(first["utility"].columns)
 
     def test_other_metrics_draws_do_not_change_when_the_metric_is_added(self):
         from tests.unit.test_primary import AUPRC, _rows_for, _spec_utility

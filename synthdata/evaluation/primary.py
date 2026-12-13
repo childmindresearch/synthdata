@@ -32,6 +32,7 @@ the report prints it. Reasons in docs/verification.md ("Ranking noise").
 """
 
 import dataclasses
+import hashlib
 
 import numpy as np
 import pandas as pd
@@ -637,12 +638,18 @@ def _correlation_draws(
     without a stable scale was dropped) does not recompute them.
     """
     out = np.empty((len(weights), len(names)))
+    known = list(association.synthetic)
+    column = {name: i for i, name in enumerate(known)}
+    take = np.array([column.get(name, -1) for name in names], dtype=int)
     for j, row in enumerate(weights):
-        key = (tuple(names), row.tobytes())
-        value = association.cache.get(key)
-        if value is None:
-            value = association.draw(row, names)
-            association.cache[key] = value
+        # Keyed on the resample alone: the table is sorted again between the
+        # two bootstraps, so the order of the replicates differs.
+        key = hashlib.blake2b(np.ascontiguousarray(row).tobytes(), digest_size=16).digest()
+        stored = association.cache.get(key)
+        if stored is None:
+            stored = association.draw(row, known)
+            association.cache[key] = stored
+        value = np.where(take >= 0, stored[take], np.nan) if known else np.full(len(names), np.nan)
         out[j] = value
         done = start + j + 1
         if done % 100 == 0 or done == n_draws:
