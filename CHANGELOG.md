@@ -88,6 +88,63 @@ Outputs are evidence, so a rerun no longer deletes or overwrites what an earlier
 - SynthEval's checkpoints of sets an evaluation no longer scores stay in `syntheval_benchmark/` as cache; no report or manifest lists them. Static Plotly exports (`png`/`pdf` through kaleido) were not checked for byte stability; a figure that differs is archived, never lost.
 - A run that reuses cached imputed data no longer rewrites the label-decoded views (`*_imputed_decoded.csv`) when they exist; it wrote them again from the cached values, which can differ from the written ones in a float's last digit.
 - A report rewritten by `synthdata-plot` first mentions a `superseded/` folder created by that same rewrite on the next rewrite.
+## 0.44.0 (2026-12-13)
+
+Datasets made outside the pipeline (several models' sets merged into one, another tool's output) can now be evaluated properly, and no dataset is ranked on its number of rows. **Results change only for a dataset whose row count differs from `generation.n_samples`**: it is now scored on a subsample of that size. Datasets the generate stage wrote have that size, or fall a few rows short of it when a class quota could not be filled; those are scored and ranked as before (and now flagged), so a clean run's numbers are unchanged and no golden re-record is needed. Re-running a stage on an existing experiment writes another `config_snapshot_<hash>.json`, because the config has two new keys. Two new config keys, two new output files, one new check.
+
+### Added
+
+- **`evaluation.external_datasets`**: `{name: path}` or `{name: [path, ...]}` (several files are replicates) names CSV files to score next to the experiment's own sets. Since 0.39.0 a CSV copied into an experiment's generation folder is skipped when the folder has a generation record, so this is the supported way. A missing, empty or unreadable file, a file lacking a training column or holding missing values, or a name already used stops the evaluation with a message; columns the training data lacks are ignored with a warning. `evaluation.models` does not filter these datasets. The pipeline cannot check that such a file was made from the experiment's train split: the report names these datasets at the top, their model cards say where they came from instead of describing a generator, and each file's path and SHA-256 go into the `evaluation` entry of `manifest.json`. See "Datasets made outside the pipeline" in the user manual.
+- **`evaluation.equalize_size`** (default `true`) and **`dataset_sizes.csv`**: every dataset is scored on the reference number of rows (`generation.n_samples`, the train size by default). A dataset with more rows is replaced, before any metric runs, by a seeded random subsample of that size drawn within each target class. A screen of every metric (on a 2,000-patient test fixture, 57 of 101 metrics moved with the number of synthetic rows alone, four of the six default primary metrics among them, in both directions: more rows raise TSTR and every record-matching privacy risk; after the change none of them moves with the supplied size) is the reason; see the row "Synthetic sample size" in `docs/verification.md`. **The scores then describe the subsample, not the full file**, privacy included: releasing all the rows exposes more than was scored. A dataset made outside the pipeline with fewer rows cannot be brought to size (in the screen 35 metrics differed between half-size and full-size sets): it is scored as supplied but **left out of the ranking** and shown in its own labelled table in the report, with every metric value in the new **`unranked_datasets.csv`**. `dataset_sizes.csv` (evaluation folder) lists each dataset's origin, rows supplied, rows scored and the reference. `equalize_size: false` scores everything as supplied; a larger dataset is then left out of the ranking as well.
+- **Check `rows_match_reference`** (`checks.csv`): warns for a dataset supplied with another number of rows than the reference (a generator that returned too few rows included), and when the baselines are smaller than the reference (`generation.n_samples` above the train size, or `imputation.enabled: false` on data with missing values, where the baselines are built from the complete train rows only). With `--strict-checks` such a dataset now fails the evaluation.
+
+- **`superseded/<UTC time>/`** in the evaluation folder: a file an earlier evaluation wrote there and this one no longer produces (the model card of a model that is no longer ranked, an `unranked_datasets.csv` that no longer applies) is moved there with a `README.txt` saying why, not deleted. Before, such model cards stayed in `model_cards/` and were linked from the new report. The archive's sensitivity tier is `real-detail` and `synthdata-export` leaves it behind, since files of an earlier evaluation can predate the suppression of small counts; `dataset_sizes.csv` and `unranked_datasets.csv` are `aggregate`. **This replaces the deletion introduced in 0.40.0**: an optional table (`tstr_holdout.csv`, `privacy_attacks.csv`, `privacy_subgroups.csv` with its detail file, `fairness_gaps.csv`, `fairness_gaps_by_group.csv`, `ovr_per_class.csv`, `primary_metrics.csv`, `checks.csv`) that a re-evaluation has nothing to write for is archived the same way instead of being deleted.
+- **Evaluation stops when `generation.n_samples` differs from the value the experiment was generated with** (read from its generation record). Before, only the baselines changed size; now that key also sets the rows every dataset is scored on.
+
+### Fixed
+
+- **The dashboard showed another experiment's results.** In a run without a generate stage (`synthdata-run --stages evaluate --experiment-id X`), the results panel (ranking, output checks, model cards, link to the report) was read from the most recently generated experiment, not from X, unless `experiment.id` was also set in the YAML. The files on disk were right. The page now takes the experiment from the run's own arguments and log.
+- **Datasets missing from the dashboard's model list.** The list held the models the config would generate, so a dataset the config does not name (one made elsewhere, a CSV in a folder without a record) appeared only when its first evaluation step started, and seemed to have gone missing after a restart. The page now lists every dataset the evaluation says it will score, from the start.
+- **Reused SynthEval results had no bar.** On a rerun of an interrupted evaluation, models whose SynthEval result was reused showed no SynthEval segment and the step counted fewer models than it had. They now show as done (hover: reused from an earlier run).
+- **Report and model cards stated the configured row count for every dataset**, also for one supplied with another size, and described a dataset the pipeline did not generate as "untuned: library defaults". The report header and the cards now give the rows supplied and the rows scored, and say when a dataset was made outside the experiment or read from a folder without a generation record.
+
+### Limits
+
+- A hand-made dataset smaller than the reference cannot be corrected: it is left out of the ranking (see above), and its scores in `unranked_datasets.csv` are not comparable with the ranked models'. It gets no model card. On a re-evaluation, model cards of models no longer ranked (and an `unranked_datasets.csv` that no longer applies) are moved to `superseded/<UTC time>/` in the evaluation folder, not deleted.
+- Only SynthEval keeps checkpoints: after an interrupted evaluation the synthcity, TSTR, privacy-attack and fairness steps run again for every dataset.
+- `synthdata-plot`'s real-against-synthetic column figures cover the experiment's own sets, not external ones.
+
+### Changed
+
+- **AGENTS.md**: the layout lists `evaluation/sizes.py` and `evaluation/external.py`; a new invariant (every dataset scored on the reference number of rows) and a pitfall (external datasets enter through the config key, and their origin must reach every output that describes them).
+
+## 0.43.0 (2026-12-13)
+
+Every output file now has a sensitivity tier, and the files meant to leave the data environment no longer show small counts or rare level names. No metric, rank or synthetic dataset changes; results stay comparable and no golden re-record is needed. A resumed experiment gets a second `config_snapshot_<hash>.json`, because the config has a new section.
+
+### Added
+
+- **Sensitivity tiers** (`synthdata/sensitivity.py`): each kind of output file is `real-rows`, `synthetic-rows`, `real-detail`, `aggregate` or `no-data`. Every stage ends by writing **`sensitivity_index.csv`** (one row per file: area, path, tier, what it holds); after `synthdata-impute` it is in the imputation folder, from generation on next to `manifest.json`. The file index of `report.md` has a tier column. A file no rule covers is listed as `unclassified`, logged and treated as real rows.
+- **`synthdata-export`**: copies the files up to a tier (default `aggregate`) into one folder, with `report.md` and the model cards rewritten so that a figure or link whose file stayed behind reads as plain text. `--list` prints every file's tier. Rows are never copied.
+- **`disclosure.min_cell_count`** (default 5): the smallest count of real rows the `aggregate` files show exactly. Set it to your data environment's output rule.
+- **`data_readiness_levels.csv`**: the levels behind the readiness findings with exact row counts (stays in the data environment).
+- **`missing_blocks_summary.csv`**: the missingness patterns without the rules' values or small counts, for sharing. `missing_blocks.csv` has a new `rule_columns` column.
+- **`privacy_subgroups_detail.csv`**: every protected group with its exact patient counts (stays in the data environment).
+
+### Changed
+
+- **`data_readiness.csv`** names no level any more: the `action` of `rare_categories`, `unseen_category` and `small_group` rows no longer lists levels or per-level counts, `small_group` shows `<5` for a smaller count, and `near_zero_variance` shows a lower bound when the exact ratio would reveal a count under 5.
+- **`data_readiness.csv` and `missing_blocks_summary.csv`** also hide a share that gives a small count away next to its total (2 rows observed out of 1000): the readiness value becomes a bound such as `>0.995`, the summary cell is blank. Exact 0 and 1 are still shown.
+- **`privacy_subgroups.csv`** and the report's group list leave out a protected group with fewer than 5 patients in train or in test. Such a group has no AUC, so no score is lost.
+- **`missing_blocks.csv`** has two more columns, `whole_rows` and `n_rows` (the exact counts behind its shares), which the summary uses to decide what to blank.
+- **`report.md`**: the split table pools levels with fewer than 5 rows in a split into one unnamed line. `split_report.csv` is unchanged.
+- **TabularARGN, CDTD and the Desbordante step of `synthdata-profile` and `synthdata-dependencies`** get their copy of the training rows under `<data_dir>/scratch/` instead of the system temp folder, and the next fit removes copies that a killed run on the same machine left behind. These steps now need write access to `data.data_dir`; the error says so when it is missing.
+- **Files left by an earlier version**: a `data_readiness.csv`, `privacy_subgroups.csv` or `report.md` written before this version is listed as `real-detail` and not exported until its stage is run again.
+
+### Not changed, on purpose
+
+- Plots of real columns and the log-disparity pages still draw every level, value and count; they are labelled `real-detail` instead of being pooled or masked, since that would hide the rare-level and small-subgroup failures they exist to show.
+- Small-count suppression hides the count itself only. A count can sometimes still be worked out from a total, so check an export against your data environment's rules (see the manual, "What is safe to share", and `docs/verification.md`, "Output disclosure").
 
 ## 0.42.0 (2026-12-10)
 

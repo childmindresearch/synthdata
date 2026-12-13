@@ -164,6 +164,13 @@ def _run_with_monitors(args, log_path: Path, echo: bool) -> int:
             cfg = None
             with contextlib.suppress(Exception):  # the dashboard never stops a run
                 cfg = load_config(args.config)
+                # The experiment this run works on, not the latest one
+                # generated: an evaluate-only run never logs a generate
+                # stage's "Experiment '...'" line.
+                if args.experiment_id:
+                    cfg.experiment.id = args.experiment_id
+                if args.dataset_version:
+                    cfg.data.version = args.dataset_version
             dashboard = DashboardWriter(log_path, cfg, args.dashboard_interval)
         return _run_stages(args, log_path, echo, env, monitor, dashboard)
     finally:

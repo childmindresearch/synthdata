@@ -42,6 +42,7 @@ The pipeline runs as four commands, in this order:
 | `synthdata-generate` | Tunes and trains each generator, writes synthetic datasets | One CSV per model in the experiment's `generation/` folder, the copies to share in `released/` |
 | `synthdata-evaluate` | Scores every synthetic dataset on the holdout, ranks them | `combined_evaluation.csv`, `report.md` |
 | `synthdata-plot` | Draws every figure and rewrites `report.md` with them embedded | PNG/HTML figures in the experiment's `plots/` folder |
+| `synthdata-export` | Copies the output files that may leave the data environment into one folder (see [What is safe to share](#what-is-safe-to-share)) | A folder with the shareable files and their `sensitivity_index.csv` |
 
 Every command takes the same `--config path/to/config.yaml`. That single YAML file is the source of truth for a run.
 
@@ -119,6 +120,7 @@ imputation:           # stage 2
 generation:           # stage 3: models, HPO, number of rows, replicates
 evaluation:           # stage 4: metrics, baselines, privacy attacks, ranking weights
 plots:                # stage 5
+disclosure:           # smallest count the shareable output files show (section 12)
 ```
 
 The settings you will most often change, by section:
@@ -141,9 +143,12 @@ The settings you will most often change, by section:
 | `generation.hpo.*` | Hyperparameter search budgets | see [section 7](#7-stage-3-generation-and-hyperparameter-search) |
 | `compute.workers`, `compute.cores_per_worker` | How many models generation and evaluation process at once, and the CPU threads each gets | `auto`, `4`; see [Using the machine's cores](#using-the-machines-cores) |
 | `evaluation.baselines` | Reference rows scored next to the models | `[train_copy, marginals]` |
+| `evaluation.external_datasets` | Datasets made outside the pipeline to score next to the experiment's own | `{ensemble: path/to/ensemble.csv}`; see [Datasets made outside the pipeline](#datasets-made-outside-the-pipeline) |
+| `evaluation.equalize_size` | Score a dataset with more rows than `generation.n_samples` on a subsample of that size | `true`; see [Dataset size](#dataset-size) |
 | `evaluation.primary_metrics` | The short, pre-registered metric set the ranking reads; every other metric is a diagnostic | the default six, see [Ranking](#ranking) |
 | `evaluation.ranking_bootstrap` | Bootstrap draws behind the ranking's intervals and ties | `1000`; `0` = t-intervals over seeds only |
 | `evaluation.rank_weights` | How much utility, privacy and fairness count in the overall score | `{utility: 1, privacy: 2, fairness: 1}` |
+| `disclosure.min_cell_count` | Smallest count of real rows that the output files meant for sharing show exactly; see [What is safe to share](#what-is-safe-to-share) | `5` (default), `10`, `11` |
 
 The three example configs are templates, not defaults for your data:
 
@@ -196,12 +201,14 @@ While it runs, `synthdata-run` rewrites `<UTC time>_dashboard.html` next to the 
 
 - whether the run is running, finished, failed or stopped (the runner process is gone without logging an end), with elapsed time and a note when the log has been quiet for 20 minutes;
 - each stage's status, duration and peak resource use;
-- a timeline with one bar per model, every model the config will produce listed from the start (*waiting* until it begins), each tuned model (`_hpo`) under its untuned one and the baselines last: each step (generation, SynthEval, synthcity, TSTR, privacy attacks) is a colored segment on it, replicates folded together, with clock-time ticks, the pipeline stages above and the error of a failed model. The untuned model's generation segment is its untuned fits; the tuned model's is the HPO search (light) and the tuned fits (dark). When no trial passes the screens, the tuned model says *none passed* and has no evaluation segments, since it is not fitted or evaluated. SynthEval is one segment: plain for its main pass, shaded for the one-vs-rest or binary-target passes. The baselines' generation shows at the start of evaluation, where they are drawn. How many models ran at once, and with how many CPU threads, is one line above the timeline. A model whose step finished but lost some metrics has an amber outline and lists the failed-metric count per step;
+- a timeline with one bar per model, every model the config will produce listed from the start (*waiting* until it begins) and, once an evaluation has named what it scores, every other dataset it found (one from `evaluation.external_datasets`, say), each tuned model (`_hpo`) under its untuned one and the baselines last: each step (generation, SynthEval, synthcity, TSTR, privacy attacks) is a colored segment on it, replicates folded together, with clock-time ticks, the pipeline stages above and the error of a failed model. The untuned model's generation segment is its untuned fits; the tuned model's is the HPO search (light) and the tuned fits (dark). When no trial passes the screens, the tuned model says *none passed* and has no evaluation segments, since it is not fitted or evaluated. SynthEval is one segment: plain for its main pass, shaded for the one-vs-rest or binary-target passes. The baselines' generation shows at the start of evaluation, where they are drawn. How many models ran at once, and with how many CPU threads, is one line above the timeline. A model whose step finished but lost some metrics has an amber outline and lists the failed-metric count per step;
 - each HPO study's status (*running* only while its own generation worker is; *stopped* when it ended short of its trial count, with the reason under it: *no gain in N trials* for patience, *time budget*, *stage time limit* or *generation failed*; *none passed, defaults used* when no trial passed the screens), its trials against its budget, how many trials failed each sanity screen, best score so far (trials that fail a screen don't count), a plot of every trial's score and the best so far, with the objective it scores and its range written under it (hover a dot, filled or hollow, to see the trial's score and which screens it failed, with the value and the limit), median trial time, and the time left while it runs or its total time once it ended;
 - RAM, CPU, GPU utilization and GPU memory over time, and use by model, grouped by step or by model;
 - errors and warnings from the log, repeated ones folded together, each with its traceback; a metric that synthcity or SynthEval caught and left out of its results counts as an error, and so does a model whose worker failed; the same failure on several models folds into one entry that lists them;
-- once evaluation is done, the ranking with each model's 95% interval drawn as a bar, whether it is statistically tied with the best, how many output checks passed and a link to `report.md`;
+- once evaluation is done, the ranking of the experiment the run worked on (the one given with `--experiment-id`, also in a run with only the evaluate stage) with each model's 95% interval drawn as a bar, whether it is statistically tied with the best, how many output checks passed and a link to `report.md`;
 - the whole log (up to 20,000 lines), filterable by model and by text.
+
+A rerun of an interrupted evaluation starts a new log and a new page. SynthEval results an earlier run finished are reused and show as a short finished segment (hover: *reused from an earlier run*); the other evaluation steps (synthcity, TSTR, privacy attacks, fairness gaps) keep no checkpoints and run again for every dataset.
 
 When its output goes to a file rather than a terminal (always with `--detach`), `synthdata-run` turns off progress bars (`TQDM_DISABLE=1`), since each redraw would be a line of its own in the log. Set `TQDM_DISABLE=0` to keep them.
 
@@ -276,7 +283,7 @@ Stage 1 runs inside `synthdata-impute`. It loads the data, cleans it, assigns co
 
 ### Data readiness check
 
-Before imputation, `synthdata-impute` checks the train split (all training rows, tuning rows included, before any imputation) for columns that tend to give weak synthetic data, break metrics or leak identity. It writes `data_readiness.csv` to `output/<name>/data_v_<version>/dataset/reports/`, with one row per finding: the check, the column, its value, the threshold, `warn` or `info`, and a suggested change. It also logs one line per check, and report.md section 6 summarizes the findings. Missingness indicators (`<column>__missing`) are left out: they are derived from columns the check already covers, and columns missing together would show up as duplicates. Nothing is changed automatically. If a run's results are weak, start here: drop constant, duplicate or identifier-like columns with `data.drop_columns`, merge rare or numerous categories in your data, and expect deep generators to underfit when there are few rows per column. The checks and their thresholds (`data.readiness`; set one to `null` to turn its check off, or `enabled: false` for all) are listed with their sources in [verification.md](verification.md#data-readiness).
+Before imputation, `synthdata-impute` checks the train split (all training rows, tuning rows included, before any imputation) for columns that tend to give weak synthetic data, break metrics or leak identity. It writes `data_readiness.csv` to `output/<name>/data_v_<version>/dataset/reports/`, with one row per finding: the check, the column, its value, the threshold, `warn` or `info`, and a suggested change. It also logs one line per check, and report.md section 6 summarizes the findings. Missingness indicators (`<column>__missing`) are left out: they are derived from columns the check already covers, and columns missing together would show up as duplicates. `data_readiness.csv` is written to be shared: it names columns but no level, and a count under `disclosure.min_cell_count` rows reads `<5` (a share that would give such a count away, like 2 observed rows out of 1000, reads as a bound such as `>0.995`). The levels behind the `rare_categories`, `unseen_category` and `small_group` findings, with their exact row counts, are in `data_readiness_levels.csv` next to it (columns `check`, `column`, `split`, `level`, `n_rows`), which stays in the data environment. Nothing is changed automatically. If a run's results are weak, start here: drop constant, duplicate or identifier-like columns with `data.drop_columns`, merge rare or numerous categories in your data, and expect deep generators to underfit when there are few rows per column. The checks and their thresholds (`data.readiness`; set one to `null` to turn its check off, or `enabled: false` for all) are listed with their sources in [verification.md](verification.md#data-readiness).
 
 ### Column roles
 
@@ -370,7 +377,9 @@ Whether a value is missing often carries information (a test that was not ordere
 | `columns`, `n_columns` | The columns of the pattern |
 | `missing_rows`, `missing_share` | Rows missing any of them, as a count and a share |
 | `whole_share` | Of those, the share missing all of them |
+| `whole_rows`, `n_rows` | The exact counts behind the two shares: rows missing all of the columns, and all rows checked |
 | `rule_auc`, `rule` | How well a depth-2 decision tree on the other columns predicts the missingness (cross-validated ROC AUC), and the tree's groups of rows. The target and any column blank in more than 10% of the pattern's missing rows are left out, so another form missing in the same rows cannot pass for a rule |
+| `rule_columns` | The columns the tree's splits use, by name only |
 | `indicator_only` | The column is missing so often that only its flag is kept; such columns are never put in a block |
 | `check_rule` | For blocks: the rule "the first column is blank, so the others are too", for checking synthetic data (below) |
 
@@ -381,6 +390,8 @@ visit_year <= 2019 and stay_days <= 30: 412 of 420 rows missing (98%) | visit_ye
 ```
 
 Text columns are named by their values (`site in {north, south}`, or `site is not north` when that is shorter), 0/1 columns by their value and whole-number columns by whole bounds (`visits 3 to 5`). `(visits >= 3 or blank)` means rows with a blank `visits` fell in that group too: the tree sends blanks down whichever side fits best. `visits blank` / `visits answered` is a split on whether the column is filled in at all. The counts are of the rows the report uses, so they add up to `missing_rows` and to the number of rows. A group that is 100% (or 0%) missing names a clean rule; look for it in the codebook before treating the gaps as "not assessed".
+
+`missing_blocks.csv` quotes real values and exact row counts in `rule` and `summary`, so it stays in the data environment. `missing_blocks_summary.csv`, written next to it, is the cut to share: the same rows without `rule` and `summary`, and with `missing_rows`, `missing_share` and `whole_share` left blank for a pattern missing in fewer than `disclosure.min_cell_count` rows. A share is also blank when it, or the rest, comes to fewer rows than that (but more than none).
 
 The labels are guesses to check against the codebook: the data cannot show why a value is missing. Blocks labelled skip logic or form not given are candidates for treating as "not assessed" rather than imputing.
 
@@ -461,6 +472,8 @@ CDTD ([Mueller, Gruber & Fok, ICLR 2025](https://arxiv.org/abs/2312.10431)) is a
 ```bash
 uv sync --project envs/cdtd            # optional: downloads Python 3.13 and its own PyTorch
 ```
+
+Both generators run as a separate process, which reads the training rows from a file. That copy is written to `scratch/` under the dataset's data folder (next to the splits, not in the system temp folder) and removed when the fit ends, so the data folder must be writable. The Desbordante step of `synthdata-profile` and `synthdata-dependencies` does the same. A run that is killed outright cannot remove it, so the next fit removes what dead runs on the same machine left there and logs a warning; a leftover from another machine is reported and left for you to remove.
 
 You do not have to run these yourself. Whenever the generate stage is selected, `synthdata-run` checks every enabled generator that has its own environment before any stage starts, and stops at once with the reason if one fails:
 
@@ -590,7 +603,7 @@ What you may change between runs of one experiment:
 
 Every other `generation.hpo` key (objective, screens, search space, training lengths, refits, patience, warm start) is part of a model's search fingerprint. A model's own settings (for example `generation.cdtd.fit_params` or `generation.tabpfn.model_version`) only stop a rerun that still includes that model.
 
-Evaluation and `synthdata-plot` read the recorded sets that belong to the latest generation run's models and replicates, not every CSV in the folder. So after you lower `n_replicates`, remove a model or turn its search off, the older sets stay on disk but are left out, with a warning naming them, and so is a set whose forced refit failed. Their shareable copies do not stay in `released/`: the generate stage moves them (and their figures) to `superseded/`, so `released/` holds the current sets only. If you configure such a set again later, it is read from cache and its shareable copy is written again. Sets a rerun loaded from cache, or had not reached when it was interrupted, are still read. Evaluation also stops with `StaleOutputsError` when the split or the imputed data it loads differ from what the synthetic data was generated from (scoring a model on a holdout drawn afterwards could test it on rows it was trained on), or when a CSV changed after generation wrote it.
+Evaluation and `synthdata-plot` read the recorded sets that belong to the latest generation run's models and replicates, not every CSV in the folder (to score a dataset made elsewhere, see [Datasets made outside the pipeline](#datasets-made-outside-the-pipeline)). Their shareable copies do not stay in `released/`: the generate stage moves them (and their figures) to `superseded/`, so `released/` holds the current sets only. If you configure such a set again later, it is read from cache and its shareable copy is written again. So after you lower `n_replicates`, remove a model or turn its search off, the older sets stay on disk but are left out, with a warning naming them, and so is a set whose forced refit failed. Sets a rerun loaded from cache, or had not reached when it was interrupted, are still read. Evaluation also stops with `StaleOutputsError` when the split or the imputed data it loads differ from what the synthetic data was generated from (scoring a model on a holdout drawn afterwards could test it on rows it was trained on), or when a CSV changed after generation wrote it.
 
 Four limits to know. An experiment started with an older version has no record: its outputs are reused as they are, with a warning, and the record written then is marked `unverified` (the CSVs that were in the folder at that moment are still read from cache without an entry; a file added later, or one whose refit failed, is not). The fingerprint of an imputed table is only compared once it exists, so imputing later (for example the search-phase imputation that turning `hpo.enabled` on adds) does not stop a rerun. A newer synthdata version resuming an experiment is logged as a warning and listed in the record, not refused, so a bug-fix release does not strand a long run. And a `hpo.best_params_path` you set yourself is trusted as given: only the default file in the experiment folder is covered by the record (a shared `hpo.storage` is covered, because each study stores its search fingerprint).
 
@@ -613,6 +626,38 @@ Two fixed reference datasets are scored next to the generators, so every run has
 
 A useful generator beats `baseline_marginals` on utility and stays well above `baseline_train_copy` on privacy.
 
+### Datasets made outside the pipeline
+
+Evaluation scores the sets the generate stage recorded for this experiment. To score a dataset you made yourself next to them (several models' sets merged into one, or the output of another tool), name its file in the config instead of copying it into the experiment's folder:
+
+```yaml
+evaluation:
+  external_datasets:
+    ensemble: output/sim/handmade/ensemble.csv        # one file
+    other_tool: [runs/a.csv, runs/b.csv]              # several files = seed replicates of one model
+```
+
+Then run `synthdata-evaluate` (or `synthdata-run --stages evaluate`) on the experiment whose models you want it compared with. Each file must be a CSV with the columns of the training data. A name is made of letters, digits, `_`, `-` and `.`, and cannot repeat a model of the experiment, start with `baseline_` or end in `_hpo`. A missing, empty or unreadable file, one that lacks a training column, or one with missing values (evaluation scores complete rows, so supply the data before missing values are put back, not a `released/` copy) stops the evaluation with a message naming it. Columns the training data does not have (a saved row index, say) are ignored with a warning. These datasets are scored whatever `evaluation.models` lists: that key filters the experiment's own sets only.
+
+Three things to know:
+
+- **The pipeline cannot check where such a file comes from.** It must be made from this experiment's train split. A dataset made from other rows, or from rows that are in the holdout here, gets scores that mean nothing, and nothing can warn you. The report says at the top which datasets were made outside the experiment, their model cards say so instead of describing a generator, and each file's path and SHA-256 are written to the `evaluation` entry of `manifest.json`.
+- **A CSV copied into an experiment's generation folder is not scored.** With a `generation_record.json` in the folder, any CSV the record does not list is skipped with a warning (see [What a rerun checks](#what-a-rerun-checks)). A folder that holds only CSVs and no record is still read whole, with a warning and with every dataset labelled "no generation record", but `external_datasets` is the supported way.
+- Plots that compare synthetic with real columns (`synthdata-plot`) cover the experiment's own sets only.
+
+### Dataset size
+
+Every dataset is scored on the same number of rows: the reference size, `generation.n_samples` (the train size by default), which is what each generator draws and what the baselines are built with. Many metrics move with the number of synthetic rows alone, whatever the quality of the data: a classifier trained on more synthetic rows scores higher, record-matching privacy scores rise with every extra row, and tests on more rows find more significant differences (the screen behind this is in [verification.md](verification.md), "Synthetic sample size"). A dataset with twice the rows would be ranked on its size as much as on its quality.
+
+So when a dataset has more rows than the reference (only possible for one made outside the pipeline: the generate stage never writes more), evaluation draws a random subsample of the reference size before any metric runs, within each target class so the class shares stay as supplied (a plain random draw when the target is continuous or a class has a single row; the note in `dataset_sizes.csv` says which), with a fixed seed so a rerun draws the same rows. Know what this means:
+
+- **Every score, privacy included, describes that subsample, not the full file.** Releasing all the rows exposes more than what was scored. If you intend to release the dataset, release a file of the reference size, or evaluate what you will release with `evaluation.equalize_size: false` and read its size-dependent scores with that in mind.
+- A dataset made outside the pipeline with **fewer** rows than the reference cannot be brought to size (that would need its generator), and its size-dependent metrics are not comparable with the others'. It is scored as supplied but **left out of the ranking**: it has no rank, interval or model card, is never recommended, and does not change any other model's score. The report shows it in its own table, "Scored but not ranked", at the end of the ranking section, and `unranked_datasets.csv` holds every metric value with its anchored scores (same baselines and primary metrics as the ranking, not comparable with it). A model with several replicate files is left out whole when one of them is short. In the report its values appear in that table only, not in the per-model tables of the later sections; the per-metric files (`tstr_holdout.csv` and the like) still hold every scored dataset. If no dataset at all can be ranked (no baselines and every dataset off size), evaluation stops before the metrics with a message. To have such a dataset ranked, supply it with at least the reference number of rows.
+- A dataset the generate stage wrote can be a little short as well: with `generation.match_class_prior`, a generator that cannot fill a class's share leaves it short instead of repeating rows (see the sampling diagnostics). That is the model's own output on this data, so it **stays ranked** and is flagged by `rows_match_reference`; read its size-dependent metrics with the shortfall in mind when it is more than a few rows.
+- `evaluation.equalize_size: false` scores every dataset as supplied. A larger one is then not scored on the reference number of rows either, so it is left out of the ranking in the same way. Use it to see what the full file scores, not to rank it.
+
+`dataset_sizes.csv` lists every scored dataset with its origin (`generated`, `external`, `unrecorded` or `baseline`), the rows supplied, the rows scored and the reference. A dataset off the reference size gets a `rows_match_reference` warning in `checks.csv` and a line under "Read with care" in the report; one scored on a subsample has both row counts on its model card. Model cards are written for ranked models only. A card left by an earlier evaluation for a model that is no longer ranked is not deleted, since it is evidence of that evaluation: it is moved to `superseded/<UTC time>/model_cards/` inside the evaluation folder, with a `README.txt` saying why, so it is no longer read as a result of the current run. The archive is tiered `real-detail` and is not exported (see [What is safe to share](#what-is-safe-to-share)): a file of an earlier evaluation can predate the suppression of small counts. An `unranked_datasets.csv` from an earlier evaluation is archived the same way when every dataset is now ranked, and so is any optional table (`privacy_attacks.csv`, `tstr_holdout.csv` and the like) that this evaluation has nothing to write for. Evaluate an experiment with the `generation.n_samples` it was generated with: with another value evaluation stops, since that key sets the number of rows every dataset is scored on. Setting `generation.n_samples` above the train size makes the train-copy baseline (which cannot have more rows than the train split) smaller than the generators' sets; that is flagged the same way. So is a run with `imputation.enabled: false` on data with missing values: the baselines are built from the complete train rows while each generator draws as many rows as the whole train split.
+
 ### Output checks
 
 Every evaluation also checks that its output looks the way it must, and writes the result to `checks.csv` (one row per check and model, `pass` or `warn`, with the value and the limit). The report counts them at the top and lists every warning under "Read with care". A baseline check that cannot run, because a configured baseline has no score of that type (it failed every evaluator, for example), is a warning that says so, not a missing row.
@@ -625,10 +670,11 @@ Every evaluation also checks that its output looks the way it must, and writes t
 | `out_of_train_range` | Over 1% of continuous cells lie outside the training minimum and maximum. |
 | `class_shares_match_train` | A class's share differs from train by more than 2 points (only with `generation.match_class_prior`). |
 | `screen_missing_classes`, `screen_category_coverage`, `screen_protected_coverage`, `screen_protected_share_gap`, `screen_dcr_closer_to_train` | The final dataset fails the HPO screen of that name (`generation.hpo.constraints`), measured with train as the fitted data and the holdout as the unseen rows. Reported whether or not the search enforced the screens. |
+| `rows_match_reference` | A dataset was supplied with another number of rows than the reference (`generation.n_samples`): it was scored on a subsample, or its size-dependent metrics are not comparable (see [Dataset size](#dataset-size)). Also when the train-copy baseline is smaller than the reference. |
 | `train_copy_has_the_lowest_privacy` | Some model scores lower on privacy than the copy of the real rows. |
 | `train_copy_beats_marginals_on_utility`, `..._on_tstr` | The copy of the real rows does not beat independently sampled columns on utility or holdout TSTR. |
 
-The limits match the HPO screens, so a model the search picked with the screens enforced should pass the first five and the `screen_` rows unless its final training drifted. The last three test the metrics rather than the generators: the two baselines have known places, and a baseline in the wrong place means a metric is broken (or, for TSTR, that the target carries no signal in this data). Investigate before trusting the ranking.
+The limits match the HPO screens, so a model the search picked with the screens enforced should pass the first five and the `screen_` rows unless its final training drifted, and every generated dataset passes `rows_match_reference`. The last three test the metrics rather than the generators: the two baselines have known places, and a baseline in the wrong place means a metric is broken (or, for TSTR, that the target carries no signal in this data). Investigate before trusting the ranking.
 
 Checks never stop the run. Add `--strict-checks` to `synthdata-evaluate` to exit with an error when any check warns (useful in scripts), or set `evaluation.run_checks: false` to skip them.
 
@@ -692,7 +738,7 @@ Singling-out risk reads low even for `baseline_train_copy`. Anonymeter compares 
   **Models with no class signal.** `fairness_signal` is 0 when the synthetic-trained classifier's holdout balanced accuracy has a bootstrap 95% interval that reaches chance (1 / number of classes): it learned almost nothing about the target. Such a classifier predicts much the same for every group, so its errors come out about as large as the real gaps, the score of a dataset that erased the disparities. That is a fair score, so these models are ranked like any other; `fairness_signal` is reported, not ranked, to show which ones they are. `fairness_gaps.csv` gives each model's balanced accuracy, its interval and the three scores; `fairness_gaps_by_group.csv` gives every synthetic and real gap per class and group.
 - **Subgroup gaps** (SynthEval, custom; reported, not ranked): the same three gaps, but computed by SynthEval with a classifier fitted and scored inside the synthetic data. When that data has no class signal, the classifier predicts one class for everyone and every gap is exactly 0, which looked perfectly fair: on the simulated clinical dataset, ARF, TabularARGN, DDPM and the marginals baseline all scored 0 this way. They compare two groups at a time, so a protected column with more groups is compared one group against the rest (each group with at least 5% of the train rows), and the gaps are averaged, as the one-vs-rest passes do for target classes. A numeric protected column, such as birth year, is compared bin by bin, using the bins in `data.protected_bins` (see [section 5](#5-stage-1-load-and-split-the-data)). The holdout fairness gaps use the same groups.
 - **Log disparity** (Bhanot et al., 2021): how far each protected subgroup's outcome share drifts from the real data. Continuous protected columns use the bins in `data.protected_bins` (`evaluation.log_disparity.protected_bins` overrides them for this metric only); `target_map` and `protected_map` give readable labels.
-- **Privacy per group** (custom, needs the `holdout_distance` check): the distance membership attack (`distance_mia_auc`) run separately inside each protected group, using the same groups as the subgroup gaps. `subgroup_distance_mia_auc_gap` is the largest difference between two groups of one protected column (0 = every group is equally exposed) and `subgroup_distance_mia_auc_max` is the most exposed group's AUC (0.5 = no leak). Both are reported, not ranked. `privacy_subgroups.csv` lists every group with its patient counts, AUC and standard error; groups with fewer than 10 train or test patients get no AUC, and a gap smaller than about two standard errors is likely noise.
+- **Privacy per group** (custom, needs the `holdout_distance` check): the distance membership attack (`distance_mia_auc`) run separately inside each protected group, using the same groups as the subgroup gaps. `subgroup_distance_mia_auc_gap` is the largest difference between two groups of one protected column (0 = every group is equally exposed) and `subgroup_distance_mia_auc_max` is the most exposed group's AUC (0.5 = no leak). Both are reported, not ranked. `privacy_subgroups.csv` lists each group with its patient counts, AUC and standard error, leaving out groups with fewer than `disclosure.min_cell_count` patients in train or in test; `privacy_subgroups_detail.csv` lists every group and stays in the data environment. Groups with fewer than 10 train or test patients get no AUC, and a gap smaller than about two standard errors is likely noise.
 
 ### Ranking
 
@@ -741,7 +787,7 @@ Evaluation scores several synthetic datasets at once, each in its own process, u
 
 With seed replicates, every table shows one row per model with the mean and its 95% interval (`seeds` counts the replicates). The `metrics_utility`, `metrics_privacy` and `metrics_fairness` plots, embedded in the report, show every metric in its own panel, most important first (the order is `METRIC_PRIORITY` in `synthdata/plotting/evaluation_plots.py`), with the models in the same order in every figure: the dot is the mean over seeds, the bar its 95% interval, the title says whether higher, lower or closer to 0 is better, and a green dashed line marks the ideal value where one exists. `metric_directions.csv` lists the direction and ideal of every metric; [metrics-guide.md](metrics-guide.md) explains what each one measures.
 6. **Data and preparation.** The split table, missingness, imputation checks and the HPO results.
-7. **File index.** Every output file with a one-line description.
+7. **File index.** Every output file with its [sensitivity tier](#what-is-safe-to-share) and a one-line description.
 
 Next to it, `model_cards/<model>.md` holds one model card per candidate model, linked at the top of the report and from the dashboard. A card puts on one page what the model is (generator, tuned or not and the tuned settings, seeds, data version, code and package versions), what the synthetic data is for and not for, its rank, its primary metrics next to the two baselines, its TSTR/TSTS, Anonymeter and fairness-gap results next to the baselines, the output checks it warned on and the metrics it is missing, and caveats. It is the page to hand someone who asks "can we use this model's data?". Every value comes from the run's own files; the layout is in [model-card-template.md](model-card-template.md). Set `evaluation.model_cards: false` to skip the cards.
 
@@ -771,6 +817,7 @@ output/<name>/                           output_dir in the config
       report.md                          the page to open
       released/                          the synthetic datasets to share
       manifest.json                      what each stage ran and produced
+      sensitivity_index.csv              every file of the experiment with its sensitivity tier
       config/                            config_snapshot.json (and one per changed config)
       generation/                        synthetic CSVs as scored, generation_record.json, search files, diagnostics/
       evaluation/                        tables, model_cards/, plot artifacts
@@ -860,13 +907,35 @@ The data-readiness check (`identifier_like` in `data_readiness.csv`) flags any f
 
 ### What is safe to share
 
-| Location | Holds | Share? |
+The output folders mix real rows, synthetic rows, tables that quote real values and tables of model-level metrics. So that you do not have to open a file to know which it is, every file has one of five sensitivity tiers:
+
+| Tier | What such a file holds | How far it may travel |
 | --- | --- | --- |
-| `data/<name>/` | Real rows: splits, imputed data | Never. Treat it like the source data. |
-| `output/<name>/data_v_<version>/exp_v_<id>/released/` | Synthetic rows with missing values put back | This is the release candidate, after you have read the privacy section of the report. |
-| `exp_v_<id>/generation/` | The scored synthetic rows, HPO studies, sampling diagnostics | Within the project team. |
-| `superseded/` inside any of these folders | What earlier runs wrote there, kept as evidence | As the folder it is in: `data/.../superseded/` holds real rows, never share it. Do not share a `superseded/` copy of synthetic data in place of the current `released/` set: the current report does not describe it. |
-| `exp_v_<id>/evaluation/`, `plots/`, `report.md` and `model_cards/`, and `dataset/` | Aggregate metrics, but also real-data distributions in the plots (including extreme values) and subgroup counts in the fairness tables, some of them small | Within the project team. Review before showing outside it: a small subgroup count or an outlier in a plot can identify a patient. |
+| `real-rows` | Real patient rows: the source cache, the splits, the imputed data, a generator's scratch copy | Never leaves the data environment. Treat it like the source data. |
+| `synthetic-rows` | Synthetic rows | `released/<model>.csv` is the release candidate, after you have read the privacy section of the report. The other synthetic CSVs (imputed, as scored) stay with the project team. |
+| `real-detail` | No rows, but a real value, the name of a level that few rows hold, an exact count that can be small, or one column's real distribution: the data and generation plots, the log-disparity pages, `split_report.csv`, `missing_blocks.csv`, `data_readiness_levels.csv`, the imputation reports, `released/*_recorded_values.csv` (exact shares of rows with a value), `optuna_studies.db` and the run log (both can hold error text that quotes a value) | Stays, unless a person has reviewed that file. |
+| `aggregate` | Model-level metrics, column names and what you typed into the config (including the rules in `evaluation.dependency_rules`): the metric tables, `report.md` as text, the model cards, the metric overview figures, `data_readiness.csv`, `missing_blocks_summary.csv` | Collaborators outside the data environment. Not public: these files name the dataset's columns. |
+| `no-data` | Timings, resource use, package versions, locks | Anywhere. |
+
+A `superseded/` folder holds what earlier runs wrote, of unknown age: an experiment's is listed as `synthetic-rows` (it can hold the sets a refit replaced), the one under `dataset/` as `real-detail`, and the one in the data folder holds real rows. None of them is exported. Do not share a `superseded/` copy of synthetic data in place of the current `released/` set: the current report does not describe it.
+
+A tier belongs to a kind of file and is the worst case of what that kind can hold; the pipeline does not scan a file's content. The rules are in [`synthdata/sensitivity.py`](../synthdata/sensitivity.py).
+
+**Where to see the tiers.** Every stage ends by writing `sensitivity_index.csv`: one row per file with its `area` (data, imputation, generation, evaluation, plots, ...), its path inside that area, its `tier`, what it `holds`, and the area's `folder` relative to the index. After `synthdata-impute` it is in `output/<name>/data_v_<version>/dataset/reports/`; from generation on it is in the experiment folder, next to `manifest.json`, and covers the whole experiment. The areas of an experiment are its folders: `generation`, `released`, `evaluation`, `plots`, `cache`, `config`, `superseded`, and `experiment` for the files directly in it (the report, the manifest, the index). The file index at the end of `report.md` shows the same tiers. A file no rule covers is listed as `unclassified`, logged as a warning and treated as real rows.
+
+**What `aggregate` promises.** These files show no count of fewer than `disclosure.min_cell_count` real rows or patients (default 5; set it to your data environment's output rule, often 10 or 11) and name no level that fewer than that many rows hold. A small count reads `<5` or is left blank, a share that would give one away next to its total reads as a bound or is left blank, a protected group that small is left out, and the levels of a split that are too small are pooled into one unnamed line in the report. The exact values are kept in the `real-detail` files, so nothing is lost inside the data environment. Two limits: only the small count itself is hidden, so it can sometimes be worked out by subtracting other printed counts from a total; and exact 0% and 100% are shown. Check what you take out against your data environment's own output rules.
+
+A `data_readiness.csv`, `privacy_subgroups.csv` or `report.md` written by a version before 0.43.0 can still name rare levels and small counts. Such a file is listed as `real-detail` and is not exported until you run its stage again (`synthdata-impute`, `synthdata-evaluate`, or `synthdata-plot` for the report).
+
+**Taking files out.** `synthdata-export` copies the files up to a tier into one folder:
+
+```bash
+uv run synthdata-export --config configs/config_sim.yaml --dest /path/to/export        # aggregate and no-data
+uv run synthdata-export --config configs/config_sim.yaml --list                        # print every file's tier, copy nothing
+uv run synthdata-export --config configs/config_sim.yaml --dest /path/to/review --max-tier real-detail
+```
+
+It takes the latest experiment (or `--experiment-id`), lays the files out as `<dest>/<area>/<file>` and writes a `sensitivity_index.csv` of what it copied. `report.md` and the model cards are rewritten on the way: a figure whose file stayed behind becomes the line "Figure not exported", and a link to a file that stayed behind keeps its label with "(not exported)". At the default tier that gives the report without the plots of real columns, with the metric overview figures still embedded. Caches, checkpoints and lock files are left behind, and so is any `unclassified` file. `--dest` must be an empty or new folder outside the data and output folders. Rows are never copied, whatever the tier; share synthetic data from `released/`. `--max-tier real-detail` is for a review inside the data environment, not for sending.
 
 All training runs locally: the pipeline downloads the TabPFN weights and, for `data.source: uci`, the UCI data, and uploads nothing. TabPFN's own usage reporting (row and column counts, library versions) is switched off by default; set `TABPFN_DISABLE_TELEMETRY=0` in `.env` to allow it.
 

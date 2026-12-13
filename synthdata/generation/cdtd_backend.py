@@ -33,6 +33,7 @@ def run_cdtd(
     params: dict | None = None,
     fit_params: dict | None = None,
     sample_params: dict | None = None,
+    scratch_dir: str | Path | None = None,
 ) -> pd.DataFrame:
     """Fit CDTD on ``train_df`` in its environment and return ``n_samples`` raw synthetic rows."""
     source = sidecar.resolve_env_dir(source_dir)
@@ -50,7 +51,7 @@ def run_cdtd(
         "seed": int(seed),
         "n_samples": int(n_samples),
     }
-    return sidecar.run_in_env(env_dir, RUNNER, train_df, spec, "cdtd")
+    return sidecar.run_in_env(env_dir, RUNNER, train_df, spec, "cdtd", scratch_dir=scratch_dir)
 
 
 def generate_cdtd(
@@ -67,6 +68,7 @@ def generate_cdtd(
     sample_params: dict | None = None,
     class_prior: pd.Series | None = None,
     pool_factor: float = 3.0,
+    scratch_dir: str | Path | None = None,
 ) -> pd.DataFrame:
     """One CDTD fit on ``train_df`` and ``n_samples`` synthetic rows.
 
@@ -89,6 +91,7 @@ def generate_cdtd(
         params=params,
         fit_params=fit_params,
         sample_params=sample_params,
+        scratch_dir=scratch_dir,
     )
     pool = sidecar.decode_categories(raw, train_df, value_maps, "cdtd")
     if class_prior is None:

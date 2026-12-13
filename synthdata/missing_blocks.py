@@ -30,6 +30,22 @@ logger = get_logger(__name__)
 
 #: File written next to ``data_readiness.csv`` in the imputation output folder.
 BLOCKS_FILENAME = "missing_blocks.csv"
+#: The shareable cut of it (sensitivity tier ``aggregate``): see :func:`shareable_summary`.
+SUMMARY_FILENAME = "missing_blocks_summary.csv"
+SUMMARY_COLUMNS = [
+    "pattern",
+    "kind",
+    "label",
+    "columns",
+    "n_columns",
+    "missing_rows",
+    "missing_share",
+    "whole_share",
+    "rule_auc",
+    "rule_columns",
+    "indicator_only",
+    "check_rule",
+]
 #: Labels, in the order they are checked.
 SKIP_LOGIC = "skip_logic_candidate"
 FORM_NOT_GIVEN = "form_not_given_candidate"
@@ -174,6 +190,7 @@ def _tree_leaves(tree, x: pd.DataFrame, y: np.ndarray, levels: dict) -> list[dic
             leaves.append(
                 {
                     "condition": " and ".join(parts) or "all rows",
+                    "columns": list(path),
                     "rows": int(mask.sum()),
                     "missing": int(y[mask].sum()),
                 }
@@ -290,7 +307,8 @@ def describe_patterns(
     ``summary`` (see :func:`summarize`), ``columns``, ``n_columns``,
     ``missing_rows`` and ``missing_share`` (rows missing any of its columns),
     ``whole_share`` (of those, rows missing all of them), ``rule_auc`` and
-    ``rule`` (see :func:`missingness_rule`), ``indicator_only`` (the column
+    ``rule`` (see :func:`missingness_rule`), ``rule_columns`` (the columns
+    the rule's splits use, names only), ``indicator_only`` (the column
     is in ``exclude_from_blocks``, so it stays out of blocks; the pipeline
     keeps only its flag) and ``check_rule``. The rule's predictors leave out the
     pattern's own columns, ``exclude_from_rules`` (e.g. the target) and every
@@ -344,8 +362,13 @@ def describe_patterns(
                 "whole_share": round(whole, 3),
                 "rule_auc": round(auc, 3),
                 "rule": rule,
+                "rule_columns": "; ".join(
+                    dict.fromkeys(c for leaf in leaves for c in leaf["columns"])
+                ),
                 "indicator_only": kind == "column" and members[0] in no_blocks,
                 "check_rule": block_rules(members) if kind == "block" else "",
+                "whole_rows": int(all_missing.sum()),
+                "n_rows": len(frame),
             }
         )
     return pd.DataFrame(
@@ -362,10 +385,57 @@ def describe_patterns(
             "whole_share",
             "rule_auc",
             "rule",
+            "rule_columns",
             "indicator_only",
             "check_rule",
+            "whole_rows",
+            "n_rows",
         ],
     )
+
+
+def shareable_summary(table: pd.DataFrame, min_cell_count: int = 5) -> pd.DataFrame:
+    """The part of :func:`describe_patterns`'s table that quotes no real value.
+
+    Kept: which columns go missing together, the label, the shares, the
+    tree's AUC, the columns its splits use (``rule_columns``, names only) and
+    ``check_rule`` (which only says "blank, so blank"). Left out: ``rule``
+    and ``summary``, whose text quotes thresholds, level names and the exact
+    rows of each group. A pattern missing in fewer than ``min_cell_count``
+    rows has ``missing_rows``, ``missing_share`` and ``whole_share`` blank,
+    since each of them would give the count away. A share is also blank when
+    it, or the rest, comes to 1 to ``min_cell_count - 1`` rows: ``whole_share``
+    of the pattern's missing rows, ``missing_share`` of all rows.
+    """
+    from synthdata.sensitivity import share_gives_small_count, suppress_small
+
+    summary = table.reindex(columns=SUMMARY_COLUMNS).copy()
+    counts = pd.to_numeric(table["missing_rows"], errors="coerce")
+    small = (counts < min_cell_count).to_numpy()
+    summary["missing_rows"] = suppress_small(counts, min_cell_count)
+    for column in ("missing_share", "whole_share"):
+        summary[column] = pd.to_numeric(summary[column], errors="coerce").mask(small)
+    # Decided on the exact counts (whole_rows, n_rows), not on the rounded shares: 9997 of
+    # 10000 rows rounds to a share of 1.0 and would otherwise pass for "every row".
+    shares = {c: pd.to_numeric(table[c], errors="coerce") for c in ("missing_share", "whole_share")}
+    if "n_rows" in table.columns:
+        all_rows = pd.to_numeric(table["n_rows"], errors="coerce")
+    else:  # a table from before the column existed: the rounded share is all there is
+        all_rows = counts / shares["missing_share"]
+    if "whole_rows" in table.columns:
+        whole = pd.to_numeric(table["whole_rows"], errors="coerce")
+    else:
+        whole = shares["whole_share"] * counts
+    for column, parts, totals in (
+        ("missing_share", counts, all_rows),
+        ("whole_share", whole, counts),
+    ):
+        gives_away = [
+            share_gives_small_count(part / total if total else float("nan"), total, min_cell_count)
+            for part, total in zip(parts, totals, strict=True)
+        ]
+        summary[column] = summary[column].mask(np.array(gives_away, dtype=bool))
+    return summary
 
 
 def detection_frame(dataset) -> pd.DataFrame:
@@ -384,7 +454,11 @@ def detection_frame(dataset) -> pd.DataFrame:
 
 
 def save_blocks_report(cfg, dataset, output_dir: str | Path | None = None) -> pd.DataFrame:
-    """Write ``missing_blocks.csv`` and log a summary; returns the table."""
+    """Write ``missing_blocks.csv`` and log a summary; returns the table.
+
+    ``missing_blocks_summary.csv`` (:func:`shareable_summary`) is written next
+    to it: the cut that can leave the data environment.
+    """
     from synthdata.experiment import imputation_output_dir
 
     frame = detection_frame(dataset)
@@ -405,6 +479,9 @@ def save_blocks_report(cfg, dataset, output_dir: str | Path | None = None) -> pd
     path.parent.mkdir(parents=True, exist_ok=True)
     with versioned_write(path, path.parent) as draft:
         table.to_csv(draft, index=False)
+    min_cell_count = getattr(getattr(cfg, "disclosure", None), "min_cell_count", 5)
+    with versioned_write(path.with_name(SUMMARY_FILENAME), path.parent) as draft:
+        shareable_summary(table, min_cell_count).to_csv(draft, index=False)
     blocks = table[table["kind"] == "block"]
     logger.info(
         "Missingness patterns: %d block(s) covering %d column(s), %d other column(s); "

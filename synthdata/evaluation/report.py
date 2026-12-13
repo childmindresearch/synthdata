@@ -10,6 +10,7 @@ ranking summary with its bootstrap intervals among them) are read back from
 the evaluation directory, so both writes give the same page.
 """
 
+import contextlib
 import os
 from pathlib import Path
 from typing import cast
@@ -17,11 +18,13 @@ from typing import cast
 import numpy as np
 import pandas as pd
 
-from synthdata import layout
+from synthdata import layout, sensitivity
 from synthdata.config import Config
 from synthdata.data import Dataset
+from synthdata.evaluation import sizes
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.combine import (
+    UNRANKED_FILENAME,
     mean_and_interval,
     simple_rank_summary,
     summarize_replicates,
@@ -41,6 +44,7 @@ from synthdata.evaluation.privacy_attacks import (
     SUBGROUP_MIN_PATIENTS,
     SUBGROUP_PRIVACY_METRICS,
 )
+from synthdata.sensitivity import band_count, drop_small_groups
 from synthdata.utils import SUPERSEDED_DIRNAME, get_logger, split_replicate_name, versioned_write
 
 logger = get_logger(__name__)
@@ -229,6 +233,8 @@ def _load_extras(evaluation_dir: Path, combined: pd.DataFrame, extras: dict) -> 
         "privacy_attacks": ("privacy_attacks.csv", {}),
         "privacy_subgroups": ("privacy_subgroups.csv", {}),
         "checks": ("checks.csv", {}),
+        "dataset_sizes": (sizes.SIZES_FILENAME, {}),
+        "unranked": (UNRANKED_FILENAME, {"index_col": 0, "header": [0, 1, 2]}),
     }
     for key, (name, kwargs) in readers.items():
         path = evaluation_dir / name
@@ -386,6 +392,129 @@ def _privacy_flags(attacks) -> list[str]:
     return flags
 
 
+def _off_size_text(dataset_sizes) -> str:
+    """Datasets supplied with another number of rows than the reference, for the header."""
+    off = sizes.mismatched(dataset_sizes)
+    if off.empty:
+        return ""
+    parts = [
+        f"`{row['model']}` {int(row['rows_supplied'])}"
+        + (
+            f" (scored on {int(row['rows_scored'])})"
+            if int(row["rows_scored"]) != int(row["rows_supplied"])
+            else " (scored as supplied)"
+        )
+        for row in off.to_dict("records")
+    ]
+    return "; supplied with another number of rows: " + ", ".join(parts)
+
+
+def _unranked_names(unranked) -> list[str]:
+    """Models in the table of datasets left out of the ranking, without replicate suffix."""
+    if unranked is None or unranked.empty:
+        return []
+    return list(dict.fromkeys(split_replicate_name(str(m))[0] for m in unranked.index))
+
+
+def _without_unranked(extras: dict) -> dict:
+    """Drop the datasets left out of the ranking from the per-model evidence tables.
+
+    The files (``tstr_holdout.csv`` and the like) hold every scored dataset,
+    but in the report a left-out dataset appears in its own table only: next
+    to the ranked models, unmarked, its values would be read as comparable.
+    """
+    left_out = set(_unranked_names(extras.get("unranked")))
+    if not left_out:
+        return extras
+    extras = dict(extras)
+
+    def kept(name) -> bool:
+        return split_replicate_name(str(name))[0] not in left_out
+
+    for key in ("tstr_table", "fairness_gaps", "ovr_per_class"):
+        table = extras.get(key)
+        if table is not None and not table.empty:
+            extras[key] = table[[kept(m) for m in table.index]]
+    for key in ("privacy_attacks", "privacy_subgroups"):
+        table = extras.get(key)
+        if table is not None and not table.empty and "model" in table.columns:
+            extras[key] = table[[kept(m) for m in table["model"]]]
+    reports = extras.get("log_disparity_reports")
+    if reports:
+        extras["log_disparity_reports"] = {m: r for m, r in reports.items() if kept(m)}
+    return extras
+
+
+def _unranked_lines(unranked, dataset_sizes) -> list[str]:
+    """The datasets scored but left out of the ranking, as their own labelled table."""
+    if unranked is None or unranked.empty:
+        return []
+    table = unranked.apply(pd.to_numeric, errors="coerce")
+    bases = [split_replicate_name(str(m))[0] for m in table.index]
+    dims = [d for d in _DIMS if ("__all__", d, "rank") in table.columns]
+    rows = []
+    for model in dict.fromkeys(bases):
+        own = table[[b == model for b in bases]]
+        entry: dict = {"dataset": model, "files": len(own)}
+        if dataset_sizes is not None and not dataset_sizes.empty:
+            sized = dataset_sizes[dataset_sizes["model"].isin(own.index)]
+            if not sized.empty:
+                low, high = int(sized["rows_supplied"].min()), int(sized["rows_supplied"].max())
+                entry["rows"] = str(low) if low == high else f"{low} to {high}"
+                entry["reference rows"] = int(sized["reference_rows"].iloc[0])
+        for dim in dims:
+            entry[dim] = f"{own[('__all__', dim, 'rank')].mean():.3f}"
+        rows.append(entry)
+    lines = [
+        "",
+        "### Scored but not ranked: another number of rows than the reference",
+        "",
+        "These datasets were not scored on the number of rows every ranked dataset was scored "
+        "on: they have fewer rows, and rows cannot be added without the generator (or they "
+        "have more and `evaluation.equalize_size` is off). Many metrics move with the number "
+        "of synthetic rows alone (a classifier trained on fewer rows scores lower, "
+        "record-matching privacy risks are lower with fewer rows), so they are kept out of "
+        "the ranking above and out of the tables of the sections below: they have no rank, "
+        "interval, tie or model card, and they do not enter the recommendation. "
+        + (
+            "The scores below use the same baselines and primary metrics as the ranking, "
+            "**but are not comparable with it**. "
+            if dims
+            else ""
+        )
+        + f"Every metric value is in `{UNRANKED_FILENAME}` and the per-metric files. To rank "
+        "such a dataset, supply it with at least the reference number of rows.",
+        "",
+        _dataframe_to_markdown(pd.DataFrame(rows)),
+    ]
+    return lines
+
+
+def _origin_lines(dataset_sizes) -> list[str]:
+    """Header lines naming the datasets this experiment's generate stage cannot vouch for."""
+    if dataset_sizes is None or dataset_sizes.empty:
+        return []
+    lines = []
+    external = dataset_sizes.loc[dataset_sizes["source"] == sizes.EXTERNAL, "model"]
+    if len(external):
+        lines.append(
+            "- **Made outside this experiment** (`evaluation.external_datasets`): "
+            + ", ".join(
+                f"`{m}`" for m in dict.fromkeys(split_replicate_name(str(m))[0] for m in external)
+            )
+            + ". The pipeline did not generate them and cannot check that they were made "
+            "from this train split; their scores are only valid if they were."
+        )
+    unrecorded = dataset_sizes.loc[dataset_sizes["source"] == sizes.UNRECORDED, "model"]
+    if len(unrecorded):
+        lines.append(
+            f"- **No generation record**: the generation folder has no verified `generation_record.json`, "
+            f"so nothing says which run or tool wrote its {len(unrecorded)} CSV(s), or from "
+            "which data and settings. They are scored as found."
+        )
+    return lines
+
+
 def _glance_section(cfg, dataset, combined, extras, model_names, experiment, paths, links) -> str:
     summary = _summary(combined, extras.get("ranking_summary"))
     lines = ["## 1. At a glance", ""]
@@ -400,9 +529,18 @@ def _glance_section(cfg, dataset, combined, extras, model_names, experiment, pat
     meta += [
         f"- **Seed**: `{cfg.seed}`; **seed replicates per model**: {replicates}; "
         f"**synthetic rows per model**: {cfg.generation.rows_for(len(dataset.train_df))}"
-        + (" (train size)" if cfg.generation.n_samples is None else ""),
+        + (" (train size)" if cfg.generation.n_samples is None else "")
+        + _off_size_text(extras.get("dataset_sizes")),
         f"- **Models evaluated ({len(model_names)})**: " + ", ".join(f"`{m}`" for m in model_names),
+        *_origin_lines(extras.get("dataset_sizes")),
     ]
+    left_out = _unranked_names(extras.get("unranked"))
+    if left_out:
+        meta.append(
+            "- **Scored but not ranked** (not scored on the reference number of rows): "
+            + ", ".join(f"`{m}`" for m in left_out)
+            + ". See the end of [Ranking](#2-ranking)."
+        )
     lines += meta + [""]
 
     best, tied = _recommendation(summary)
@@ -763,6 +901,7 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
             "reach, and the privacy it must stay well above. `baseline_marginals` samples each "
             "column independently: the utility floor a useful generator must beat.",
         ]
+    lines += _unranked_lines(extras.get("unranked"), extras.get("dataset_sizes"))
     weights = ", ".join(f"{k} {v:g}" for k, v in cfg.evaluation.rank_weights.items())
     if _anchored(combined):
         lines += ["", *_primary_lines(combined, ranking_summary, weights, paths, links)]
@@ -1017,7 +1156,9 @@ _FAIRNESS_GAP_METRICS = [
 ]
 
 
-def _subgroup_privacy_lines(combined, extras, paths: _Paths, links: _Links) -> list:
+def _subgroup_privacy_lines(
+    combined, extras, paths: _Paths, links: _Links, min_cell: int = 5
+) -> list:
     """The fairness-of-privacy subsection: the distance membership attack per group."""
     lines = ["### Privacy by protected group", ""]
     columns = [
@@ -1026,11 +1167,14 @@ def _subgroup_privacy_lines(combined, extras, paths: _Paths, links: _Links) -> l
         if ("custom", "fairness", m) in combined.columns
     ]
     groups = extras.get("privacy_subgroups")
+    if groups is not None:
+        # The report is a shareable file: no group under the minimum count is named.
+        groups = drop_small_groups(groups, ["n_train_patients", "n_test_patients"], min_cell)
     if not columns or groups is None or groups.empty:
         return [
             *lines,
             "Not computed this run: it needs the `holdout_distance` check and at least one "
-            "protected column.",
+            f"protected column with a group of {min_cell} or more patients in train and in test.",
         ]
     summary = combined[columns].copy()
     summary.columns = [c[2] for c in columns]
@@ -1066,8 +1210,11 @@ def _subgroup_privacy_lines(combined, extras, paths: _Paths, links: _Links) -> l
         "",
         _dataframe_to_markdown(_collapse_replicates(auc).reset_index()),
         "",
-        f"Patients per group (train/test): {sizes}. Groups with fewer than "
-        f"{SUBGROUP_MIN_PATIENTS} patients on either side get no AUC. Small groups give noisy "
+        f"Patients per group (train/test): {sizes}. Groups with fewer than {min_cell} "
+        "patients on either side are not listed here (the exact table, for use inside the "
+        "data environment, is "
+        f"{links.maybe(paths.evaluation / 'privacy_subgroups_detail.csv')}). Groups with fewer "
+        f"than {SUBGROUP_MIN_PATIENTS} patients on either side get no AUC. Small groups give noisy "
         "AUCs: read a gap smaller than about two standard errors (`auc_se` in "
         f"{links.maybe(paths.evaluation / 'privacy_subgroups.csv')}) as noise.",
     ]
@@ -1115,7 +1262,7 @@ def _fairness_gap_lines(extras, paths: _Paths, links: _Links) -> list:
     return lines
 
 
-def _fairness_section(combined, extras, paths: _Paths, links: _Links) -> str:
+def _fairness_section(combined, extras, paths: _Paths, links: _Links, min_cell: int = 5) -> str:
     lines = [
         "## 5. Fairness",
         "",
@@ -1189,7 +1336,7 @@ def _fairness_section(combined, extras, paths: _Paths, links: _Links) -> str:
         ]
     else:
         lines.append("Log disparity was not computed this run.")
-    lines += ["", *_subgroup_privacy_lines(combined, extras, paths, links)]
+    lines += ["", *_subgroup_privacy_lines(combined, extras, paths, links, min_cell)]
     lines += ["", "### All fairness metrics", "", *_metric_plots(paths, links, "fairness")]
     return "\n".join(lines)
 
@@ -1199,16 +1346,50 @@ def _fairness_section(combined, extras, paths: _Paths, links: _Links) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _small_csv(path: Path, max_rows: int = 30) -> list[str]:
+def _min_cell(cfg) -> int:
+    """``disclosure.min_cell_count``: the smallest real count the report prints exactly."""
+    return int(getattr(getattr(cfg, "disclosure", None), "min_cell_count", 5))
+
+
+def _split_table(path: Path, min_cell: int, max_rows: int = 30) -> list[str]:
+    """``split_report.csv`` for the report, with no level of fewer than ``min_cell`` rows.
+
+    The file itself keeps every level and exact count (it sits with the real
+    rows). Here the levels of one column and split that hold fewer than
+    ``min_cell`` rows are pooled into one unnamed line, whose count is shown
+    only when it reaches ``min_cell`` itself.
+    """
     if not path.exists():
         return []
     try:
         df = pd.read_csv(path)
     except (ValueError, pd.errors.ParserError):
         return []
-    if df.empty or len(df) > max_rows:
+    needed = {"split", "column", "level", "n_rows", "share"}
+    if df.empty or not needed <= set(df.columns):
         return []
-    return [_dataframe_to_markdown(df), ""]
+    rows = []
+    for key, group in df.groupby(["split", "column"], sort=False):
+        split, column = cast(tuple, key)
+        small = (group["n_rows"] < min_cell) & (column != "(all)")
+        rows += (
+            group.loc[~small].assign(n_rows=lambda g: g["n_rows"].astype(str)).to_dict("records")
+        )
+        if small.any():
+            pooled = int(group.loc[small, "n_rows"].sum())
+            rows.append(
+                {
+                    "split": split,
+                    "column": column,
+                    "level": f"({int(small.sum())} level(s) under {min_cell} rows)",
+                    "n_rows": band_count(pooled, min_cell),
+                    "share": float(group.loc[small, "share"].sum()) if pooled >= min_cell else "",
+                }
+            )
+    table = pd.DataFrame(rows, columns=["split", "column", "level", "n_rows", "share"])
+    if len(table) > max_rows:
+        return []
+    return [_dataframe_to_markdown(table), ""]
 
 
 def _readiness_lines(path: Path, links: _Links) -> list[str]:
@@ -1240,7 +1421,7 @@ def _data_section(cfg, paths: _Paths, links: _Links) -> str:
     lines = ["## 6. Data and preparation", "", "### Patient-level split", ""]
     if paths.data is not None:
         split = paths.data / "split_report.csv"
-        lines += _small_csv(split)
+        lines += _split_table(split, _min_cell(cfg))
         lines.append(f"Table: {links.maybe(split)}")
     lines += ["", "### Data readiness", ""]
     lines += _readiness_lines(paths.imputation / "data_readiness.csv", links)
@@ -1290,13 +1471,28 @@ _FILE_DESCRIPTIONS = {
     "metric_directions.csv": "Whether higher, lower or closer to 0 is better for each metric, and its ideal value.",
     "ovr_per_class.csv": "Two-class SynthEval metrics per class (one vs rest).",
     "privacy_attacks.csv": "Every Anonymeter attack with interval and success rates.",
-    "privacy_subgroups.csv": "Distance membership AUC per protected group, with patient counts and standard error.",
+    "privacy_subgroups.csv": "Distance membership AUC per protected group, with patient counts and standard error; groups under the minimum count are left out.",
+    "privacy_subgroups_detail.csv": "The same for every protected group, with exact patient counts.",
     "checks.csv": "Output sanity checks: pass or warn per model, with value and limit.",
+    UNRANKED_FILENAME: (
+        "Datasets scored but left out of the ranking (not scored on the reference number of "
+        "rows): every "
+        "metric value, and their anchored scores, not comparable with the ranked models'"
+    ),
+    "dataset_sizes.csv": (
+        "Each scored dataset's origin, the rows supplied, the rows scored and the reference "
+        "number of rows."
+    ),
     "split_report.csv": "Rows, patients and class balance of each split.",
     "imputation_drift.csv": "Per-column drift between the HPO-phase and final imputation.",
     "imputation_validation_report.csv": "Per-column check that imputed values are plausible.",
     "data_readiness.csv": "Columns likely to be hard to model, with a suggested change (advisory).",
+    "data_readiness_levels.csv": "The levels behind the readiness findings, with exact row counts.",
     "missing_blocks.csv": "Columns missing together and each missingness pattern's candidate label (advisory).",
+    "missing_blocks_summary.csv": "The same patterns without the rules' values or small counts: the cut to share.",
+    "dependency_violations.csv": "Share of rows breaking each accepted dependency rule, per model.",
+    "sensitivity_index.csv": "Every file of this run with its sensitivity tier.",
+    "syntheval_preset.json": "The SynthEval metrics that ran, with their settings.",
     "hpo_best_params.json": "Best hyperparameters found per model.",
     "generation_failures.json": "Models whose generation failed in this run, with the error.",
     "generation_record.json": (
@@ -1314,18 +1510,63 @@ _FILE_DESCRIPTIONS = {
 }
 
 
+def _area_folders(paths: _Paths) -> dict[str, Path]:
+    """This run's folders by sensitivity area (see ``synthdata.sensitivity.AREAS``)."""
+    folders = sensitivity.dataset_area_folders(paths.imputation, paths.dataset_plots)
+    folders |= sensitivity.experiment_area_folders(
+        paths.generation, paths.evaluation, paths.plots, paths.manifest
+    )
+    if paths.data is not None:
+        folders["data"] = paths.data
+    return folders
+
+
+def _tier(path: Path, folders: dict[str, Path]) -> str:
+    """A file's sensitivity tier; for a folder, the most sensitive tier inside it."""
+    if path.is_dir():
+        found = {
+            hit[1]
+            for hit in (
+                sensitivity.tier_of_path(p, folders) for p in path.rglob("*") if p.is_file()
+            )
+            if hit is not None
+        }
+        order = [*sensitivity.TIERS, sensitivity.UNCLASSIFIED]
+        return max(found, key=order.index) if found else ""
+    # check_text False: the report on disk is the one being replaced by this one.
+    hit = sensitivity.tier_of_path(path, folders, check_text=False)
+    return hit[1] if hit is not None else ""
+
+
 def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
+    folders = _area_folders(paths)
     lines = [
         "## 7. File index",
         "",
-        "| File | What it holds |",
-        "| --- | --- |",
+        "Each file has a sensitivity tier, which says how far it may travel. This report's "
+        "text is `aggregate`; the figures and tables it links to have their own tier, and a "
+        "folder is listed with the most sensitive tier inside it.",
+        "",
+        sensitivity.tier_table_markdown(),
+        "",
+    ]
+    if paths.manifest is not None:
+        lines += [
+            "Every file of this run is listed with its tier in "
+            f"`{sensitivity.INDEX_FILENAME}` next to `manifest.json`; `synthdata-export` "
+            "copies the files up to a tier into one folder.",
+            "",
+        ]
+    lines += [
+        sensitivity.REPORT_INDEX_HEADER,
+        "| --- | --- | --- |",
     ]
 
     def add(path: Path, description: str | None = None):
         if path.exists() and path != report_path:
             desc = description or _FILE_DESCRIPTIONS.get(path.name, "")
-            lines.append(f"| {links.file(path, path.name)} | {desc} |")
+            tier = _tier(path, folders)
+            lines.append(f"| {links.file(path, path.name)} | {tier and f'`{tier}`'} | {desc} |")
 
     for path in sorted(paths.evaluation.glob("*")):
         if path.is_file():
@@ -1360,9 +1601,22 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
     # Only the sets evaluation read (see record.current_csvs); a folder
     # without a record is listed whole, as it was evaluated.
     scored = latest_datasets(paths.generation)
+    sizes_path = paths.evaluation / sizes.SIZES_FILENAME
+    subsampled = {}
+    if sizes_path.exists():
+        with contextlib.suppress(ValueError, KeyError, pd.errors.ParserError):
+            table = pd.read_csv(sizes_path)
+            table = table[table["rows_scored"] != table["rows_supplied"]]
+            subsampled = dict(zip(table["model"], table["rows_scored"], strict=True))
     for path in sorted(paths.generation.glob("*.csv")):
         if scored is None or path.stem in scored:
-            add(path, f"Synthetic data from `{path.stem}` (imputed, as scored).")
+            add(
+                path,
+                f"Synthetic data from `{path.stem}` (imputed; the scores are for a "
+                f"{int(subsampled[path.stem])}-row subsample of it)."
+                if path.stem in subsampled
+                else f"Synthetic data from `{path.stem}` (imputed, as scored).",
+            )
     add(
         paths.released,
         "Synthetic data to share: missing values put back where the real data has them.",
@@ -1381,10 +1635,13 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
     )
     if paths.manifest is not None:
         add(paths.manifest)
+        add(paths.manifest.parent / sensitivity.INDEX_FILENAME)
     if paths.config is not None:
         add(paths.config / "config_snapshot.json")
     for name in (
         "data_readiness.csv",
+        "data_readiness_levels.csv",
+        "missing_blocks_summary.csv",
         "missing_blocks.csv",
         "imputation_validation_report.csv",
         "imputation_drift.csv",
@@ -1435,7 +1692,7 @@ def build_evaluation_report(
     """
     evaluation_dir = Path(evaluation_dir or cfg.evaluation.output_dir)
     report_dir = Path(report_dir) if report_dir else layout.report_path(evaluation_dir).parent
-    extras = _load_extras(evaluation_dir, combined, extras)
+    extras = _without_unranked(_load_extras(evaluation_dir, combined, extras))
     # The evaluated datasets, baselines included: the caller's
     # ``selected_datasets`` is the generation folder when synthdata-plot
     # rewrites the report, which is not the same list.
@@ -1458,7 +1715,7 @@ def build_evaluation_report(
         "",
         _privacy_section(cfg, combined, extras, paths, links),
         "",
-        _fairness_section(combined, extras, paths, links),
+        _fairness_section(combined, extras, paths, links, _min_cell(cfg)),
         "",
         _data_section(cfg, paths, links),
         "",

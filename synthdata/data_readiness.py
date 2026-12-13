@@ -10,6 +10,14 @@ Results go to ``data_readiness.csv`` (one row per finding: check, column,
 value, threshold, status, action) in the imputation output folder, a grouped
 warning per check in the log, and a table in report.md (section 6).
 
+``data_readiness.csv`` is meant to be shareable (sensitivity tier
+``aggregate``, see :mod:`synthdata.sensitivity`), so it names columns but no
+level, and shows a count of fewer than ``disclosure.min_cell_count`` rows as
+``<k``. The levels behind the ``rare_categories``, ``unseen_category`` and
+``small_group`` findings, with their exact row counts, go to
+``data_readiness_levels.csv`` (tier ``real-detail``), which stays in the data
+environment.
+
 Every check and default threshold, with its source, is listed in
 docs/verification.md ("Data readiness"); thresholds are set in
 ``data.readiness`` (:class:`synthdata.config.DataReadinessConfig`).
@@ -22,11 +30,15 @@ import pandas as pd
 
 from synthdata.config import Config, DataReadinessConfig
 from synthdata.data import Dataset, identifier_like_columns
+from synthdata.sensitivity import band_count, band_share
 from synthdata.utils import get_logger, versioned_write
 
 logger = get_logger(__name__)
 
 READINESS_FILENAME = "data_readiness.csv"
+#: The levels behind the findings, with exact counts (stays in the data environment).
+LEVELS_FILENAME = "data_readiness_levels.csv"
+LEVEL_COLUMNS = ["check", "column", "split", "level", "n_rows"]
 
 COLUMNS = ["check", "column", "value", "threshold", "status", "action"]
 
@@ -112,7 +124,7 @@ def _constant(series: pd.Series) -> bool:
 
 
 def _near_zero_variance(series: pd.Series, freq_ratio: float, unique_percent: float):
-    """caret ``nearZeroVar``: (frequency ratio, percent unique) if flagged, else None."""
+    """caret ``nearZeroVar``: (frequency ratio, percent unique, the two counts) if flagged."""
     values = series.dropna()
     counts = values.value_counts()
     if len(counts) < 2:
@@ -121,7 +133,7 @@ def _near_zero_variance(series: pd.Series, freq_ratio: float, unique_percent: fl
     percent_unique = 100 * len(counts) / len(values)
     # caret: freqRatio > freqCut & percentUnique <= uniqueCut
     if ratio > freq_ratio and percent_unique <= unique_percent:
-        return ratio, percent_unique
+        return ratio, percent_unique, int(counts.iloc[0]), int(counts.iloc[1])
     return None
 
 
@@ -154,13 +166,29 @@ def _split_rows(dataset: Dataset) -> dict:
     return splits
 
 
-def assess(dataset: Dataset, cfg: DataReadinessConfig) -> pd.DataFrame:
+def assess(dataset: Dataset, cfg: DataReadinessConfig, min_cell_count: int = 5) -> pd.DataFrame:
     """Every finding of the readiness check on ``dataset``'s train split.
 
     Missingness indicators (``<column>__missing``) are left out: they are
     derived from columns checked here (``heavy_missingness`` covers them), and
     columns missing together give identical indicators that would read as
     duplicates to drop.
+
+    No level is named and a count under ``min_cell_count`` rows reads ``<k``
+    (``disclosure.min_cell_count``); :func:`assess_with_levels` also returns
+    the levels and their exact counts.
+    """
+    return assess_with_levels(dataset, cfg, min_cell_count)[0]
+
+
+def assess_with_levels(
+    dataset: Dataset, cfg: DataReadinessConfig, min_cell_count: int = 5
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """:func:`assess`'s findings, and the levels behind them with exact row counts.
+
+    The second table (:data:`LEVEL_COLUMNS`) has one row per level of a
+    ``rare_categories``, ``unseen_category`` or ``small_group`` finding. It
+    quotes real values and small counts, so it is written to its own file.
     """
     train = dataset.train_df
     indicators = set(getattr(dataset, "missing_indicator_columns", {}) or {})
@@ -172,6 +200,13 @@ def assess(dataset: Dataset, cfg: DataReadinessConfig) -> pd.DataFrame:
         c for c in features if c not in categorical and pd.api.types.is_numeric_dtype(train[c])
     ]
     rows = []
+    level_rows = []
+
+    def _levels(check, column, split, counts) -> None:
+        level_rows.extend(
+            {"check": check, "column": column, "split": split, "level": level, "n_rows": int(n)}
+            for level, n in counts.items()
+        )
 
     constant = [c for c in features if _constant(train[c])]
     rows += [_row("constant", c, train[c].dropna().nunique(), 1) for c in constant]
@@ -187,7 +222,11 @@ def assess(dataset: Dataset, cfg: DataReadinessConfig) -> pd.DataFrame:
                     _row(
                         "near_zero_variance",
                         c,
-                        round(hit[0], 1),
+                        # The ratio of the two largest counts gives the second
+                        # one away when it is small: then only a lower bound.
+                        round(hit[0], 1)
+                        if hit[3] >= min_cell_count
+                        else f">{round(hit[2] / min_cell_count, 1):g}",
                         f"ratio > {cfg.near_zero_freq_ratio:g} and "
                         f"unique <= {cfg.near_zero_unique_percent:g}%",
                         detail=f"{hit[1]:.1f}% distinct",
@@ -224,14 +263,23 @@ def assess(dataset: Dataset, cfg: DataReadinessConfig) -> pd.DataFrame:
         missing = train[features].isna().mean()
         for c, value in missing[missing >= cfg.max_missing_fraction].items():
             rows.append(
-                _row("heavy_missingness", c, round(float(value), 3), cfg.max_missing_fraction)
+                _row(
+                    "heavy_missingness",
+                    c,
+                    band_share(value, len(train), min_cell_count),
+                    cfg.max_missing_fraction,
+                )
             )
     for c in dataset.indicator_only_values.columns:
         rows.append(
             _row(
                 "heavy_missingness",
                 c,
-                round(float(dataset.indicator_only_values[c].loc[train.index].isna().mean()), 3),
+                band_share(
+                    dataset.indicator_only_values[c].loc[train.index].isna().mean(),
+                    len(train),
+                    min_cell_count,
+                ),
                 "indicator-only",
                 status="info",
                 detail="already kept as its missing indicator only",
@@ -251,11 +299,9 @@ def assess(dataset: Dataset, cfg: DataReadinessConfig) -> pd.DataFrame:
                         c,
                         len(rare),
                         f"< {cfg.min_category_rows} rows",
-                        detail="levels "
-                        + ", ".join(map(str, rare.index[:5]))
-                        + (", ..." if len(rare) > 5 else ""),
                     )
                 )
+                _levels("rare_categories", c, "train", rare)
         if cfg.max_levels is not None and c in nominal and len(counts) > cfg.max_levels:
             rows.append(_row("high_cardinality", c, len(counts), cfg.max_levels))
 
@@ -274,10 +320,11 @@ def assess(dataset: Dataset, cfg: DataReadinessConfig) -> pd.DataFrame:
                             c,
                             len(unseen),
                             0,
-                            detail=f"in {name}: "
-                            + ", ".join(map(str, sorted(unseen, key=str)[:5])),
+                            detail=f"in {name}",
                         )
                     )
+                    counts = split[c].value_counts()
+                    _levels("unseen_category", c, name, counts[counts.index.isin(unseen)])
             if _constant(split[c]):
                 rows.append(_row("split_constant", c, name, "not constant", status="info"))
 
@@ -295,7 +342,13 @@ def assess(dataset: Dataset, cfg: DataReadinessConfig) -> pd.DataFrame:
             zeros = float((values == 0).mean())
             if zeros >= cfg.max_zero_fraction:
                 rows.append(
-                    _row("zero_inflated", c, round(zeros, 3), cfg.max_zero_fraction, status="info")
+                    _row(
+                        "zero_inflated",
+                        c,
+                        band_share(zeros, len(values), min_cell_count),
+                        cfg.max_zero_fraction,
+                        status="info",
+                    )
                 )
 
     for c in identifier_like_columns(train, features, dataset.categorical_columns):
@@ -327,14 +380,14 @@ def assess(dataset: Dataset, cfg: DataReadinessConfig) -> pd.DataFrame:
                         _row(
                             "small_group",
                             c,
-                            int(small.min()),
+                            band_count(small.min(), min_cell_count),
                             cfg.min_group_rows,
-                            detail=f"in {name}: "
-                            + "; ".join(f"{c} = {k} has {v} row(s)" for k, v in small.items()),
+                            detail=f"in {name}: {len(small)} group(s)",
                         )
                     )
+                    _levels("small_group", c, name, small)
 
-    return pd.DataFrame(rows, columns=COLUMNS)
+    return pd.DataFrame(rows, columns=COLUMNS), pd.DataFrame(level_rows, columns=LEVEL_COLUMNS)
 
 
 def log_findings(findings: pd.DataFrame, path: Path | None = None) -> None:
@@ -361,15 +414,20 @@ def log_findings(findings: pd.DataFrame, path: Path | None = None) -> None:
 def save_readiness_report(cfg: Config, dataset: Dataset) -> pd.DataFrame | None:
     """Run the check, write ``data_readiness.csv`` and log the findings.
 
-    Returns the findings, or None when ``data.readiness.enabled`` is off.
+    The levels behind the findings go to ``data_readiness_levels.csv`` next to
+    it. Returns the findings, or None when ``data.readiness.enabled`` is off.
     """
     from synthdata.experiment import imputation_output_dir
 
     if not cfg.data.readiness.enabled:
         return None
-    findings = assess(dataset, cfg.data.readiness)
+    findings, levels = assess_with_levels(
+        dataset, cfg.data.readiness, cfg.disclosure.min_cell_count
+    )
     path = imputation_output_dir(cfg) / READINESS_FILENAME
     with versioned_write(path, path.parent) as draft:
         findings.to_csv(draft, index=False)
+    with versioned_write(path.with_name(LEVELS_FILENAME), path.parent) as draft:
+        levels.to_csv(draft, index=False)
     log_findings(findings, path)
     return findings

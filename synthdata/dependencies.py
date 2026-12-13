@@ -328,11 +328,17 @@ def ucc_rows(train: pd.DataFrame, uccs: list) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=COLUMNS)
 
 
-def run_hyucc(train: pd.DataFrame, ucc_columns: list, env_dir: str | Path) -> list:
+def run_hyucc(
+    train: pd.DataFrame,
+    ucc_columns: list,
+    env_dir: str | Path,
+    scratch_dir: str | Path | None = None,
+) -> list:
     """All minimal unique column combinations of ``ucc_columns``, from Desbordante's HyUCC.
 
     Runs in its own environment (Desbordante is AGPL-3.0). HyUCC is exact and
-    has no size limit.
+    has no size limit. The copy of ``ucc_columns`` handed to it is written
+    under ``scratch_dir`` (see ``synthdata.generation.sidecar.run_in_env``).
     """
     from synthdata.generation.sidecar import run_in_env
 
@@ -341,7 +347,9 @@ def run_hyucc(train: pd.DataFrame, ucc_columns: list, env_dir: str | Path) -> li
     data = _as_text(train[ucc_columns])
     data.columns = data.columns.map(str)
     spec = {"ucc_columns": list(data.columns)}
-    found = run_in_env(env_dir, "run_desbordante.py", data, spec, "desbordante")
+    found = run_in_env(
+        env_dir, "run_desbordante.py", data, spec, "desbordante", scratch_dir=scratch_dir
+    )
     names = {str(c): c for c in ucc_columns}
     return [[names[c] for c in json.loads(lhs)] for lhs in found["lhs"]]
 
@@ -358,6 +366,7 @@ def dependencies_table(
     alpha: float = 0.05,
     permutations: int = 5,
     seed: int = 0,
+    scratch_dir: str | Path | None = None,
 ) -> tuple[pd.DataFrame, dict]:
     """The report (see the module docstring) and the full tables behind it.
 
@@ -386,7 +395,7 @@ def dependencies_table(
     frames = [
         fd_rows(scored, categorical, max_error),
         condition_rows(rules, pairs, max_error),
-        ucc_rows(train, run_hyucc(train, ucc_columns, env_dir)),
+        ucc_rows(train, run_hyucc(train, ucc_columns, env_dir, scratch_dir)),
         numeric_redundancy(train, continuous, min_r2, seed),
     ]
     frames = [f for f in frames if not f.empty]
@@ -404,6 +413,7 @@ def save_dependencies_report(
     two determining columns, ``dependencies_pairs2.parquet``.
     """
     from synthdata.experiment import imputation_output_dir
+    from synthdata.generation.sidecar import scratch_dir_for
     from synthdata.missing_blocks import detection_frame
 
     train = detection_frame(dataset).drop(columns=[dataset.target_column])
@@ -418,6 +428,8 @@ def save_dependencies_report(
     ]
     ucc_columns = [c for c in dataset.role_columns if c in train.columns]
     options.setdefault("seed", cfg.seed)
+    # Real rows never go to the system temp folder: the runner's copy stays in the data folder.
+    options.setdefault("scratch_dir", scratch_dir_for(dataset.data_dir))
     table, tables = dependencies_table(train, holdout, categorical, ucc_columns, **options)
     folder = Path(output_dir or imputation_output_dir(cfg))
     folder.mkdir(parents=True, exist_ok=True)

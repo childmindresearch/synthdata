@@ -36,6 +36,8 @@ uv run synthdata-evaluate --config path/to/your-config.yaml --plot
 uv run synthdata-plot     --config path/to/your-config.yaml
 ```
 
+Every output file gets a sensitivity tier in a `sensitivity_index.csv`. To copy only the files that may leave the data environment into one folder, run `uv run synthdata-export --config path/to/your-config.yaml --dest path/to/empty-folder` (see [What is safe to share](docs/user-manual.md#what-is-safe-to-share)).
+
 Or run impute, generate and evaluate in one go (each drawing its figures) with a log file, in the background on a remote machine (see [Long runs and remote machines](docs/user-manual.md#long-runs-and-remote-machines)):
 
 ```bash

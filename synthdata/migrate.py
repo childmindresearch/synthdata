@@ -150,6 +150,9 @@ class Relocator:
                 return new.manifest_path
             if path.parent == old.config_dir and path.name.startswith("config_snapshot"):
                 return new.config_dir / path.name
+            if path.parent == old.config_dir and path.name != "latest.json":
+                # What else was next to the manifest (sensitivity_index.csv) stays next to it.
+                return new.root / path.name
         for tree, new_root, base, place in self.trees:
             target = _relocate(path, tree, new_root, base, place)
             if target is not None:
@@ -472,7 +475,8 @@ def migrate_experiment(
                     "use the config it was run with. Nothing was moved."
                 )
     trees = [old.generation_dir, old.evaluation_dir, old.plots_dir]
-    files = [old.manifest_path, *sorted(old.config_dir.glob("config_snapshot*.json"))]
+    records = sorted(p for p in old.config_dir.glob("*") if p.is_file())
+    files = [old.manifest_path, *(p for p in records if p != old.manifest_path)]
     planned = plan_moves(relocator, trees, files)
     if not planned and not marker.is_file():
         raise MigrationError(

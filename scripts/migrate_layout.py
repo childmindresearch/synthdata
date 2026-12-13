@@ -19,6 +19,7 @@ import argparse
 
 from filelock import FileLock, Timeout
 
+from synthdata import sensitivity
 from synthdata.config import load_config
 from synthdata.experiment import (
     _build_experiment,
@@ -116,6 +117,8 @@ def main() -> None:
             for experiment_id in experiment_ids:
                 migrate_experiment(cfg, experiment_id, relocator, dry_run=True)
             moved = migrate_dataset_outputs(cfg, relocator, dry_run=args.dry_run)
+            if moved and not args.dry_run:
+                sensitivity.write_index_safely(cfg, data_dir=sensitivity.data_folder(cfg))
             for experiment_id in experiment_ids:
                 moves = migrate_experiment(cfg, experiment_id, relocator, dry_run=args.dry_run)
                 moved += moves
@@ -135,6 +138,8 @@ def main() -> None:
                             "earlier entries of this manifest are the places of that layout."
                         ),
                     )
+                    # The index lists folders relative to itself: written again for the new places.
+                    sensitivity.write_index_safely(cfg, experiment, sensitivity.data_folder(cfg))
         except MigrationError as error:
             raise SystemExit(str(error)) from None
         if args.dry_run:

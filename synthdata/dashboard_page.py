@@ -394,6 +394,8 @@ def _timeline(d: dict) -> str:
             if status == "done" and model in none_passed and s["step"] == "generation":
                 status = "none passed"
             parts = [model, s["step"], what, status, _duration(s["end"] - s["start"])]
+            if all(t.get("reused") for t in s["tasks"]):
+                parts = [model, s["step"], what, "reused from an earlier run"]
             tip = " · ".join(p for p in parts if p)
             n_failed = sum(t.get("metric_failures", 0) for t in s["tasks"])
             if n_failed:
