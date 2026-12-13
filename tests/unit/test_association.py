@@ -125,6 +125,19 @@ class TestMetric:
         )
         assert result["rows"] is None and np.isfinite(result["scores"]["m"])
 
+    def test_a_baseline_without_a_matrix_or_a_failing_reference_turns_resampling_off(self, caplog):
+        holdout, train = _frame(100, seed=2), _frame(400, seed=3)
+        gappy = train.copy()
+        gappy.loc[:5, "y"] = np.nan
+        datasets = {"baseline_train_copy": gappy, "m": _frame(100, seed=1)}
+        result = self._run(datasets, holdout, train)
+        assert result["rows"] is None and len(result["scores"]) == 2
+        assert "no matrix for baseline_train_copy" in caplog.text
+        # the scores survive a reference that cannot be computed
+        result = self._run({"m": _frame(100, seed=1)}, holdout, train.drop(columns=["z"]))
+        assert result["rows"] is None and np.isfinite(result["scores"]["m"])
+        assert "training data's matrix failed" in caplog.text
+
     def test_training_data_with_gaps_still_gives_a_reference(self):
         train = _frame(400, seed=3)
         clean = self._run({"m": _frame(100, seed=1)}, _frame(100, seed=2), train)
@@ -200,7 +213,7 @@ class TestMetric:
             damaged.loc[:9, "x"] = bad
             result = self._run({"m": damaged}, holdout)
             assert abs(result["scores"]["m"] - clean) < 0.1, bad
-            assert not result["rows"].synthetic
+            assert result["rows"] is None
 
     def test_no_holdout_gives_nothing(self):
         assert self._run({"m": _frame(50)}, None) == {}
@@ -351,7 +364,25 @@ class TestBootstrap:
         # The ranking sorts the table again before its second bootstrap.
         reordered = primary.bootstrap_draws(raw.iloc[::-1], spec, {}, rows, 30, seed=3)
         assert len(rows.association.cache) == 30
-        assert set(reordered["utility"].columns) == set(first["utility"].columns)
+        pd.testing.assert_frame_equal(
+            reordered["utility"][first["utility"].columns], first["utility"]
+        )
+
+    def test_the_bootstrap_scores_are_the_anchored_second_order_draws(self):
+        # One replicate per model, so a draw's score is the anchored metric draw:
+        # pins each model's linear term to its own column.
+        raw, spec, rows, _, _ = self._setup(n=200)
+        draws = primary.bootstrap_draws(raw, spec, {}, rows, 40, seed=5)["utility"]
+        names = list(rows.association.synthetic)
+        terms = np.stack(list(rows.association.cache.values()))
+        metric = pd.DataFrame(
+            second_order_draws(terms[:, 0], terms[:, 1:], raw.loc[names, COLUMN].to_numpy()),
+            columns=names,
+        )
+        worst, best = metric["baseline_marginals"], metric["baseline_train_copy"]
+        for model in ("good", "weak"):
+            expected = ((worst - metric[model]) / (worst - best)).to_numpy()
+            np.testing.assert_allclose(np.sort(draws[model]), np.sort(expected), atol=1e-9)
 
     def test_other_metrics_draws_do_not_change_when_the_metric_is_added(self):
         from tests.unit.test_primary import AUPRC, _rows_for, _spec_utility

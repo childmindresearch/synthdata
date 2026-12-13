@@ -29,6 +29,7 @@ import dataclasses
 import numpy as np
 import pandas as pd
 
+from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC
 from synthdata.utils import get_logger
 
@@ -392,11 +393,43 @@ def run_holdout_correlation_evaluation(
             scores[name] = difference_norm(reference, matrix)
         except Exception as exc:  # noqa: BLE001 -- one dataset must not stop the others
             logger.warning("[custom] %s: holdout correlation difference failed: %s", name, exc)
-    rows = None
-    if encoded_holdout is not None and train is not None and not train.empty:
-        rows = AssociationRows(
-            holdout=encoded_holdout,
-            synthetic=matrices,
-            reference=_matrix(train[columns], cat_cols, num_cols).astype(np.float32),
-        )
-    return {"scores": scores, "rows": rows}
+    return {
+        "scores": scores,
+        "rows": _resampling_rows(encoded_holdout, matrices, train, list(synthetic_datasets)),
+    }
+
+
+def _resampling_rows(
+    encoded_holdout: EncodedFrame | None,
+    matrices: dict,
+    train: pd.DataFrame | None,
+    names: list,
+) -> AssociationRows | None:
+    """The bootstrap's inputs, or None (with the reason logged) when the
+    metric cannot be resampled on the holdout for this run."""
+    if encoded_holdout is None or not matrices:
+        return None
+    reason = None
+    # A baseline that keeps its table value in every draw while the models
+    # vary would leave the shared holdout noise in every anchored score.
+    frozen = [n for n in names if is_baseline(n) and n not in matrices]
+    if frozen:
+        reason = f"no matrix for {', '.join(frozen)} (missing or infinite values, or it failed)"
+    elif train is None or train.empty:
+        reason = "no training data to take the population reference from"
+    else:
+        try:
+            cat_cols, num_cols = encoded_holdout.cat_cols, encoded_holdout.num_cols
+            reference = _matrix(train[cat_cols + num_cols], cat_cols, num_cols)
+            # _matrix orders categorical columns first, as every other matrix here.
+            return AssociationRows(
+                holdout=encoded_holdout, synthetic=matrices, reference=reference.astype(np.float32)
+            )
+        except Exception as exc:  # noqa: BLE001 -- the scores stand without the noise model
+            reason = f"the training data's matrix failed: {exc}"
+    logger.warning(
+        "[custom] %s has no holdout resampling in the ranking: %s",
+        HOLDOUT_CORRELATION_METRIC,
+        reason,
+    )
+    return None
