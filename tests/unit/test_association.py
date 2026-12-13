@@ -9,9 +9,9 @@ from syntheval.metrics.utility.metric_mixed_correlation import mixed_correlation
 from synthdata.evaluation import association, combine, primary
 from synthdata.evaluation.association import (
     EncodedFrame,
-    centre_squared,
     difference_norm,
     mixed_association,
+    second_order_draws,
     upper_triangle,
 )
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC
@@ -115,8 +115,22 @@ class TestMatrixMatchesSynthEval:
 
 
 class TestMetric:
-    def _run(self, synthetic, holdout):
-        return association.run_holdout_correlation_evaluation(synthetic, holdout, CAT)
+    def _run(self, synthetic, holdout, train=None):
+        train = _frame(400, seed=99) if train is None else train
+        return association.run_holdout_correlation_evaluation(synthetic, holdout, CAT, train=train)
+
+    def test_no_training_data_no_resampling(self):
+        result = association.run_holdout_correlation_evaluation(
+            {"m": _frame(100, seed=1)}, _frame(100, seed=2), CAT
+        )
+        assert result["rows"] is None and np.isfinite(result["scores"]["m"])
+
+    def test_training_data_with_gaps_still_gives_a_reference(self):
+        train = _frame(400, seed=3)
+        clean = self._run({"m": _frame(100, seed=1)}, _frame(100, seed=2), train)
+        train.loc[:5, "y"] = np.nan
+        gappy = self._run({"m": _frame(100, seed=1)}, _frame(100, seed=2), train)
+        assert np.abs(gappy["rows"].reference - clean["rows"].reference).max() < 0.05
 
     def test_value_is_syntheval_norm_with_the_holdout_as_the_real_side(self):
         holdout, synthetic = _frame(300, seed=10), _frame(500, seed=11, strength=0.3)
@@ -207,18 +221,18 @@ def test_difference_norm_counts_each_pair_twice():
     )
 
 
-def test_centre_squared():
+def test_second_order_draws():
     rng = np.random.default_rng(0)
     point = np.array([5.0, 0.0, 2.0])
-    # draws of a norm that carries an extra noise term of about 9 in the square
-    draws = np.sqrt(point**2 + 9.0 + rng.normal(0, 1.0, (4000, 3)))
-    centred = centre_squared(draws, point)
-    np.testing.assert_allclose((centred[:, [0, 2]] ** 2).mean(axis=0), point[[0, 2]] ** 2)
-    assert abs(centred[:, 0].mean() - 5.0) < 0.01 < draws[:, 0].mean() - 5.0
-    # a point value of 0 cannot be centred below 0: half the draws are cut there
-    assert (centred[:, 1] >= 0).all() and (centred[:, 1] == 0).mean() == pytest.approx(
-        0.5, abs=0.05
-    )
+    quadratic = 9.0 + rng.normal(0, 1.0, 4000)
+    linear = rng.normal(3.0, [1.0, 0.0, 0.5], (4000, 3))
+    draws = second_order_draws(quadratic, linear, point)
+    # both terms are centred: the squared draws average the squared point value
+    np.testing.assert_allclose((draws[:, [0, 2]] ** 2).mean(axis=0), point[[0, 2]] ** 2)
+    expected = point[0] ** 2 + quadratic - quadratic.mean() + linear[:, 0] - linear[:, 0].mean()
+    np.testing.assert_allclose(draws[:, 0] ** 2, expected)
+    # a point value of 0 cannot go below 0: half the draws are cut there
+    assert (draws[:, 1] >= 0).all() and (draws[:, 1] == 0).mean() == pytest.approx(0.5, abs=0.05)
 
 
 class TestBootstrap:
@@ -235,7 +249,7 @@ class TestBootstrap:
             datasets[f"baseline_marginals{suffix}"] = shuffled
             datasets[f"good{suffix}"] = _frame(3 * n, seed=50 + r)
             datasets[f"weak{suffix}"] = _frame(3 * n, seed=60 + r, strength=0.4)
-        result = association.run_holdout_correlation_evaluation(datasets, holdout, CAT)
+        result = association.run_holdout_correlation_evaluation(datasets, holdout, CAT, train=train)
         raw = pd.DataFrame({COLUMN: result["scores"]})
         raw.columns = pd.MultiIndex.from_tuples(raw.columns)
         spec = primary.resolve_primary([HOLDOUT_CORRELATION_METRIC], raw, pd.DataFrame())
@@ -282,19 +296,47 @@ class TestBootstrap:
             assert abs(utility[model].mean() - point[model]) < 2 * utility[model].std()
         assert primary.unseparated_metrics(draws["span"]) == {}
 
-    def test_raw_draws_sit_above_the_point_value_and_centring_removes_it(self):
-        raw, spec, rows, _, _ = self._setup()
+    def test_terms_add_up_to_the_metric_on_the_resample(self):
+        # Around the holdout's own matrix the squared point value, the
+        # quadratic term and the linear term are the recomputed metric exactly.
+        import dataclasses
+
+        raw, _, rows, _, _ = self._setup(n=200)
         names = list(raw.index)
+        around_holdout = dataclasses.replace(
+            rows.association, reference=rows.association.point, cache={}
+        )
+        rng = np.random.default_rng(4)
+        weights = rng.multinomial(100, np.full(100, 0.01))[rows.holdout_keys]
+        terms = around_holdout.terms(weights)
+        recomputed = rows.association.draw(weights, names)
+        order = [names.index(n) for n in rows.association.synthetic]
+        point = raw[COLUMN].to_numpy()[order]
+        np.testing.assert_allclose(
+            point**2 + terms[0] + terms[1:], recomputed[order] ** 2, atol=1e-4
+        )
+        # Around the training matrix the copy has no linear term to speak of.
+        copy = list(rows.association.synthetic).index("baseline_train_copy")
+        assert abs(rows.association.terms(weights)[1 + copy]) < 1e-5
+
+    def test_recomputed_draws_sit_above_the_point_value_and_the_ranked_draws_do_not(self):
+        raw, spec, rows, _, _ = self._setup()
+        names = list(rows.association.synthetic)
         rng = np.random.default_rng(2)
         counts = rng.multinomial(150, np.full(150, 1 / 150), 100)[:, rows.holdout_keys]
-        drawn = np.stack([rows.association.draw(w, names) for w in counts])
-        point = raw[COLUMN].to_numpy()
+        recomputed = np.stack([rows.association.draw(w, names) for w in counts])
+        terms = np.stack([rows.association.terms(w) for w in counts])
+        point = raw.loc[names, COLUMN].to_numpy()
         good = names.index("good")
-        assert drawn[:, good].mean() > point[good] + 2 * drawn[:, good].std() / 10
-        centred = centre_squared(drawn, point)
-        assert abs(centred[:, good].mean() - point[good]) < 0.25 * (
-            drawn[:, good].mean() - point[good]
-        )
+        shift = recomputed[:, good].mean() - point[good]
+        assert shift > 2 * recomputed[:, good].std() / 10
+        draws = second_order_draws(terms[:, 0], terms[:, 1:], point)
+        assert abs(draws[:, good].mean() - point[good]) < 0.25 * shift
+        # The term a recomputed draw gains (the holdout's own noise times its
+        # resampling noise) is shared by all models: without it the copy's
+        # draws spread less than the recomputed ones.
+        copy = names.index("baseline_train_copy")
+        assert draws[:, copy].std() < recomputed[:, copy].std()
 
     def test_same_seed_same_draws_and_cached_resamples_are_reused(self, monkeypatch):
         raw, spec, rows, _, _ = self._setup(n=200)

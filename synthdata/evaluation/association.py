@@ -195,21 +195,33 @@ def difference_norm(upper_a: np.ndarray, upper_b: np.ndarray) -> float:
 
 @dataclasses.dataclass
 class AssociationRows:
-    """What the ranking bootstrap needs to recompute the metric on a resample.
+    """What the ranking bootstrap needs to redraw the metric on a resample.
 
     ``holdout``: the encoded holdout rows, in test-split order. ``synthetic``:
     ``{name: upper triangle of the dataset's association matrix}`` (float32:
-    one matrix per replicate is kept in memory).
+    one matrix per replicate is kept in memory). ``reference``: upper triangle
+    of the training data's matrix, the estimate of the population matrix that
+    does not depend on the holdout (see :func:`second_order_draws`).
     """
 
     holdout: EncodedFrame
     synthetic: dict
-    #: Raw draws of an earlier call with the same resamples (see primary.bootstrap_draws).
+    reference: np.ndarray
+    #: Terms of an earlier call with the same resamples (see primary.bootstrap_draws).
     cache: dict = dataclasses.field(default_factory=dict)
+    _point: np.ndarray | None = dataclasses.field(default=None, repr=False)
+
+    @property
+    def point(self) -> np.ndarray:
+        """Upper triangle of the full holdout's matrix."""
+        if self._point is None:
+            self._point = upper_triangle(mixed_association(self.holdout))
+        return self._point
 
     def draw(self, weights: np.ndarray, names: list) -> np.ndarray:
-        """The metric of every dataset in ``names`` on one holdout resample
-        (NaN for a dataset without a matrix)."""
+        """The metric itself of every dataset in ``names`` on one holdout
+        resample (NaN for a dataset without a matrix). Not what the ranking
+        uses: see :meth:`terms`."""
         holdout = upper_triangle(mixed_association(self.holdout, weights))
         return np.array(
             [
@@ -218,22 +230,55 @@ class AssociationRows:
             ]
         )
 
+    def terms(self, weights: np.ndarray) -> np.ndarray:
+        """The two noise terms of the squared metric on one holdout resample:
+        ``[quadratic, linear of each dataset in self.synthetic order]``.
 
-def centre_squared(draws: np.ndarray, point: np.ndarray) -> np.ndarray:
-    """Bootstrap draws of a norm, centred on the point value in squared space.
+        With ``d`` the resampled holdout matrix minus the full holdout's:
+        quadratic = ``|d|^2``, linear = ``2 <d, reference - dataset>`` (full
+        matrices, so each pair counts twice).
+        """
+        change = upper_triangle(mixed_association(self.holdout, weights)) - self.point
+        towards = float(np.dot(change, self.reference))
+        linear = [4.0 * (towards - float(np.dot(change, s))) for s in self.synthetic.values()]
+        return np.array([2.0 * float(np.dot(change, change)), *linear])
 
-    ``draws``: (draws x datasets); ``point``: the value on the full holdout
-    per dataset. A norm of a difference of estimated matrices carries the
-    estimation noise of the holdout matrix as a positive term, and a resample
-    adds that term a second time, so raw draws sit above the point value
-    (about the size of the noise floor) and differences between datasets come
-    out too narrow. The noise term is additive in the squared norm, so each
-    dataset's squared draws are shifted to have the squared point value as
-    their mean, then the root is taken (0 where the shift goes negative).
+
+def second_order_draws(quadratic: np.ndarray, linear: np.ndarray, point: np.ndarray) -> np.ndarray:
+    """Bootstrap draws of the metric from its two noise terms.
+
+    ``quadratic``: (draws,), ``linear``: (draws x datasets), both from
+    :meth:`AssociationRows.terms`; ``point``: the metric on the full holdout
+    per dataset. With H the holdout matrix, R the population's and S a
+    dataset's, the squared metric is ``|R-S|^2 + 2<H-R, R-S> + |H-R|^2``: a
+    fixed part, a part linear in the holdout's sampling noise and the noise
+    floor. The metric recomputed on a resample H* is
+    ``|H-S|^2 + 2<H*-H, H-S> + |H*-H|^2``, whose linear part is taken around
+    H instead of R and so carries ``2<H*-H, H-R>``, the holdout's own noise
+    times its resampling noise, which the real sampling distribution does not
+    have (the standard bootstrap is not consistent for a squared distance
+    near zero: Babu 1984; Chen & Fang 2019). So the draw is built from the
+    terms: the squared point value, plus the quadratic term and the linear
+    term around the training matrix (R's estimate that is independent of the
+    holdout), each centred over the draws; then the root (0 where negative).
     """
-    squared = np.asarray(draws, dtype=np.float64) ** 2
-    shifted = squared - squared.mean(axis=0, keepdims=True) + np.asarray(point) ** 2
-    return np.sqrt(np.clip(shifted, 0.0, None))
+    quadratic = np.asarray(quadratic, dtype=np.float64)[:, None]
+    linear = np.asarray(linear, dtype=np.float64)
+    squared = (
+        np.asarray(point, dtype=np.float64) ** 2
+        + quadratic
+        - quadratic.mean(axis=0, keepdims=True)
+        + linear
+        - linear.mean(axis=0, keepdims=True)
+    )
+    return np.sqrt(np.clip(squared, 0.0, None))
+
+
+def _matrix(frame: pd.DataFrame, cat_cols: list, num_cols: list) -> np.ndarray:
+    """Upper triangle of a frame's matrix, by the one-pass code when it is complete."""
+    if has_missing(frame, cat_cols + num_cols):
+        return upper_triangle(pairwise_complete_association(frame, cat_cols, num_cols))
+    return upper_triangle(mixed_association(EncodedFrame(frame, cat_cols, num_cols)))
 
 
 def pairwise_complete_association(
@@ -295,6 +340,7 @@ def run_holdout_correlation_evaluation(
     synthetic_datasets: dict,
     holdout: pd.DataFrame | None,
     cat_cols: list,
+    train: pd.DataFrame | None = None,
 ) -> dict:
     """``corr_mat_diff_holdout`` of every synthetic dataset.
 
@@ -304,7 +350,9 @@ def run_holdout_correlation_evaluation(
     missing or infinite values in the holdout the matrices come from
     :func:`pairwise_complete_association` and ``rows`` is None, so the
     metric has no holdout resampling; a synthetic dataset with missing
-    values is scored the same way and left out of the resampling.
+    values is scored the same way and left out of the resampling. ``train``
+    (the training data) is the population reference of the resampling
+    (:func:`second_order_draws`); without it ``rows`` is None.
     """
     if holdout is None or holdout.empty:
         logger.warning("[custom] the holdout correlation difference needs a test split; skipping")
@@ -344,9 +392,11 @@ def run_holdout_correlation_evaluation(
             scores[name] = difference_norm(reference, matrix)
         except Exception as exc:  # noqa: BLE001 -- one dataset must not stop the others
             logger.warning("[custom] %s: holdout correlation difference failed: %s", name, exc)
-    rows = (
-        AssociationRows(holdout=encoded_holdout, synthetic=matrices)
-        if encoded_holdout is not None
-        else None
-    )
+    rows = None
+    if encoded_holdout is not None and train is not None and not train.empty:
+        rows = AssociationRows(
+            holdout=encoded_holdout,
+            synthetic=matrices,
+            reference=_matrix(train[columns], cat_cols, num_cols).astype(np.float32),
+        )
     return {"scores": scores, "rows": rows}

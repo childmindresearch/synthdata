@@ -377,7 +377,10 @@ def run_holdout_correlation_evaluation(
     if not _selected(selection_cfg, HOLDOUT_CORRELATION_NAME):
         return {}
     return association.run_holdout_correlation_evaluation(
-        synthetic_datasets, dataset.test_imputed_df, dataset.all_categorical_columns
+        synthetic_datasets,
+        dataset.test_imputed_df,
+        dataset.all_categorical_columns,
+        train=dataset.train_imputed_df,
     )
 
 

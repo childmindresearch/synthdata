@@ -38,7 +38,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
-from synthdata.evaluation.association import AssociationRows, centre_squared
+from synthdata.evaluation.association import AssociationRows, second_order_draws
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC
 from synthdata.utils import get_logger, split_replicate_name
 
@@ -626,31 +626,31 @@ def _metric_draws(rows: HoldoutRows, metric: str, name: str, w_hold, w_member, m
     return None
 
 
-def _correlation_draws(
+def _correlation_terms(
     association: AssociationRows, weights: np.ndarray, names: list, start: int, n_draws: int
 ) -> np.ndarray:
-    """The holdout correlation difference of every replicate on each resample
-    of one chunk (``weights``: (b, holdout rows) whole-number row counts).
+    """The noise terms of the holdout correlation difference on each resample
+    of one chunk (``weights``: (b, holdout rows) whole-number row counts):
+    column 0 the quadratic term, then the linear term of every replicate in
+    ``names`` (NaN without a matrix). See ``association.second_order_draws``.
 
     One association matrix of the resampled holdout serves every replicate.
-    The draws of a resample are kept on ``association`` under the resample's
+    The terms of a resample are kept on ``association`` under the resample's
     row counts, so the second bootstrap of an evaluation (after a metric
     without a stable scale was dropped) does not recompute them.
     """
-    out = np.empty((len(weights), len(names)))
-    known = list(association.synthetic)
-    column = {name: i for i, name in enumerate(known)}
-    take = np.array([column.get(name, -1) for name in names], dtype=int)
+    out = np.empty((len(weights), 1 + len(names)))
+    column = {name: i + 1 for i, name in enumerate(association.synthetic)}
+    take = np.array([0] + [column.get(name, -1) for name in names], dtype=int)
     for j, row in enumerate(weights):
         # Keyed on the resample alone: the table is sorted again between the
         # two bootstraps, so the order of the replicates differs.
         key = hashlib.blake2b(np.ascontiguousarray(row).tobytes(), digest_size=16).digest()
         stored = association.cache.get(key)
         if stored is None:
-            stored = association.draw(row, known)
+            stored = association.terms(row)
             association.cache[key] = stored
-        value = np.where(take >= 0, stored[take], np.nan) if known else np.full(len(names), np.nan)
-        out[j] = value
+        out[j] = np.where(take >= 0, stored[take], np.nan)
         done = start + j + 1
         if done % 100 == 0 or done == n_draws:
             logger.info("[ranking] holdout correlation difference: draw %d of %d", done, n_draws)
@@ -673,7 +673,7 @@ def bootstrap_draws(
     distance attack's member units), recomputes :data:`RESAMPLED_METRICS`
     from ``rows`` for every replicate (the holdout correlation difference
     from the resampled holdout's association matrix, centred on its point
-    value in squared space, see :func:`association.centre_squared`), redraws :data:`ATTACK_METRICS` from
+    value from its noise terms, see :func:`association.second_order_draws`), redraws :data:`ATTACK_METRICS` from
     their attack counts (:func:`anonymeter_risk_draws`, from a generator of
     their own so the holdout resamples do not depend on which attacks ran),
     resamples each model's replicates with replacement, re-anchors and
@@ -708,9 +708,9 @@ def bootstrap_draws(
     hold_codes, patients = (
         pd.factorize(pd.Series(rows.holdout_keys)) if rows is not None else (None, [])
     )
-    # The holdout correlation difference is recomputed per draw from one
-    # association matrix of the resampled holdout, then centred over all
-    # draws (association.centre_squared), so the scores are computed in a
+    # The holdout correlation difference is redrawn from one association
+    # matrix of the resampled holdout per draw; its terms are centred over all
+    # draws (association.second_order_draws), so the scores are computed in a
     # second pass over the chunks.
     correlation = [
         k
@@ -719,7 +719,7 @@ def bootstrap_draws(
         and rows is not None
         and _has_rows(rows, HOLDOUT_CORRELATION_METRIC)
     ]
-    correlation_draws = np.full((n_draws, len(names)), np.nan) if correlation else None
+    correlation_draws = np.full((n_draws if correlation else 0, 1 + len(names)), np.nan)
     chunks: list = []
     for start in range(0, n_draws, _CHUNK):
         b = min(_CHUNK, n_draws - start)
@@ -744,8 +744,8 @@ def bootstrap_draws(
                             -np.inf if lower is None else lower,
                             np.inf if upper is None else upper,
                         )
-            if correlation_draws is not None:
-                correlation_draws[start : start + b] = _correlation_draws(
+            if correlation:
+                correlation_draws[start : start + b] = _correlation_terms(
                     rows.association, counts[:, hold_codes], names, start, n_draws
                 )
         for (i, k), value in attack_draws.items():
@@ -762,7 +762,7 @@ def bootstrap_draws(
     for k in correlation:
         # A replicate without a matrix, or with a missing point value, keeps
         # its value from the table in every draw.
-        centred = centre_squared(correlation_draws, base[:, k])
+        centred = second_order_draws(correlation_draws[:, 0], correlation_draws[:, 1:], base[:, k])
         usable = ~np.isnan(centred).any(axis=0) & ~np.isnan(base[:, k])
         for start, values, _ in chunks:
             values[:, usable, k] = centred[start : start + len(values)][:, usable]
