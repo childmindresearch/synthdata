@@ -1280,6 +1280,10 @@ _FILE_DESCRIPTIONS = {
     "missing_blocks.csv": "Columns missing together and each missingness pattern's candidate label (advisory).",
     "hpo_best_params.json": "Best hyperparameters found per model.",
     "generation_failures.json": "Models whose generation failed in this run, with the error.",
+    "generation_record.json": (
+        "Fingerprints of the data and settings the synthetic data was made from, and each "
+        "CSV's SHA-256."
+    ),
     "optuna_studies.db": "Optuna studies (open with optuna-dashboard).",
     "manifest.json": "What each stage of this experiment ran and produced.",
     "config_snapshot.json": "The full configuration this experiment ran with.",
@@ -1313,14 +1317,25 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
         (paths.evaluation_plots / "syntheval_plots", "SynthEval's per-metric diagnostic plots."),
     ):
         add(directory, description)
+    from synthdata.generation.record import latest_datasets
+
+    # Only the sets evaluation read (see record.current_csvs); a folder
+    # without a record is listed whole, as it was evaluated.
+    scored = latest_datasets(paths.generation)
     for path in sorted(paths.generation.glob("*.csv")):
-        add(path, f"Synthetic data from `{path.stem}` (imputed, as scored).")
+        if scored is None or path.stem in scored:
+            add(path, f"Synthetic data from `{path.stem}` (imputed, as scored).")
     released = paths.generation / "released"
     add(
         released,
         "Synthetic data to share: missing values put back where the real data has them.",
     )
-    for name in ("hpo_best_params.json", "optuna_studies.db", "generation_failures.json"):
+    for name in (
+        "hpo_best_params.json",
+        "optuna_studies.db",
+        "generation_failures.json",
+        "generation_record.json",
+    ):
         add(paths.generation / name)
     add(
         paths.generation / "diagnostics" / "class_sampling.csv",

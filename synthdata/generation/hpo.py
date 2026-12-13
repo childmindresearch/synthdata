@@ -41,6 +41,7 @@ from synthdata.evaluation.tstr import (
     target_classes,
     tstr_scores,
 )
+from synthdata.generation.record import StaleOutputsError
 from synthdata.utils import ensure_dir, get_logger, load_json, save_json
 
 logger = get_logger(__name__)
@@ -134,6 +135,9 @@ STUDY_OBJECTIVE_ATTR = "objective"
 #: (see :func:`objective_headroom_skip` and :func:`defaults_headroom_skip`):
 #: ``{"reason": ..., "detail": {...}}``.
 HEADROOM_SKIP_ATTR = "headroom_skip"
+#: Study attribute: fingerprint of the data and settings the search ran on
+#: (see :func:`check_study_fingerprint`).
+STUDY_FINGERPRINT_ATTR = "search_fingerprint"
 #: User attribute that makes an objective function fit with another seed
 #: (the top-k refit; see :func:`trial_seed`).
 REFIT_SEED_ATTR = "refit_seed"
@@ -889,15 +893,73 @@ def _format_skip(skip: dict) -> str:
     return "; ".join(rows)
 
 
-def headroom_skip(hpo_cfg: HPOConfig, output_dir: str | Path, study_name: str) -> dict | None:
-    """The headroom skip recorded on a stored study, or None."""
+def _stored_study(hpo_cfg: HPOConfig, output_dir: str | Path, study_name: str):
     try:
-        study = optuna.load_study(
-            study_name=study_name, storage=create_storage(hpo_cfg, output_dir)
-        )
+        return optuna.load_study(study_name=study_name, storage=create_storage(hpo_cfg, output_dir))
     except KeyError:
         return None
-    return study.user_attrs.get(HEADROOM_SKIP_ATTR)
+
+
+def headroom_skip(hpo_cfg: HPOConfig, output_dir: str | Path, study_name: str) -> dict | None:
+    """The headroom skip recorded on a stored study, or None."""
+    study = _stored_study(hpo_cfg, output_dir, study_name)
+    return None if study is None else study.user_attrs.get(HEADROOM_SKIP_ATTR)
+
+
+def fallback_is_final(hpo_cfg: HPOConfig, output_dir: str | Path, study_name: str) -> bool:
+    """Whether an empty best-params entry of ``study_name`` stands for a finished search.
+
+    It does when the stored study shows why the search has no best trial: the
+    headroom gate skipped it, or trials completed and none passed the
+    screens. Older versions also wrote an empty entry when every trial
+    crashed or the stage ran out of time; such an entry (no completed trial,
+    no skip) is not a result, and the search is run again.
+    """
+    study = _stored_study(hpo_cfg, output_dir, study_name)
+    if study is None:
+        return False
+    if study.user_attrs.get(HEADROOM_SKIP_ATTR):
+        return True
+    return any(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials)
+
+
+def check_study_fingerprint(study: optuna.Study, fingerprint: str | None) -> None:
+    """Stop when ``study`` was run on other data or settings than ``fingerprint`` stands for.
+
+    ``fingerprint`` is the search fingerprint of ``generation_record.json``
+    (:mod:`synthdata.generation.record`), stored on the study with its first
+    trial. The record already guards a study kept in the experiment folder;
+    this also covers a ``hpo.storage`` shared between experiments. A study
+    with trials and no fingerprint (from an older version) is adopted with a warning.
+    """
+    if fingerprint is None:
+        return
+    stored = study.user_attrs.get(STUDY_FINGERPRINT_ATTR)
+    if stored is None:
+        if study.trials:
+            logger.warning(
+                "[%s] resuming a study with %d trial(s) and no search fingerprint (from an "
+                "older synthdata): it cannot be checked against the current data and settings",
+                study.study_name,
+                len(study.trials),
+            )
+        study.set_user_attr(STUDY_FINGERPRINT_ATTR, fingerprint)
+    elif stored != fingerprint:
+        raise StaleOutputsError(
+            f"The stored Optuna study {study.study_name!r} was run on different data or "
+            "search settings than the current ones (search fingerprint "
+            f"{stored[:12]} != {fingerprint[:12]}). Its trials cannot be mixed with new ones: "
+            "start a new experiment, or point generation.hpo.storage at a new file."
+        )
+
+
+def check_stored_study(
+    hpo_cfg: HPOConfig, output_dir: str | Path, study_name: str, fingerprint: str | None
+) -> None:
+    """:func:`check_study_fingerprint` on the stored study ``study_name``, if there is one."""
+    study = _stored_study(hpo_cfg, output_dir, study_name)
+    if study is not None:
+        check_study_fingerprint(study, fingerprint)
 
 
 def score_candidate(
@@ -1496,8 +1558,16 @@ def run_study(
     reserve_seconds: float = 0.0,
     default_params: dict | None = None,
     headroom: dict | None = None,
+    fingerprint: str | None = None,
 ) -> dict:
     """Run (or resume, via SQLite storage) an Optuna study; return best params.
+
+    ``{}`` is a result: the search was skipped (0 trials or the headroom
+    gate), or trials completed and none passed the screens. A search that
+    ends with no completed trial at all (every trial crashed or was pruned,
+    or the time ran out first) raises :class:`SearchIncomplete` instead, so
+    nothing is cached for it and a rerun resumes it. ``fingerprint`` is
+    checked against the stored study (:func:`check_study_fingerprint`).
 
     The trial count and timeout come from ``model_budget`` for ``model``
     (default: ``study_name`` without its ``hpo_`` prefix); 0 trials skips the
@@ -1533,6 +1603,7 @@ def run_study(
         return {}
     objective_fn = _with_fail_reason(objective_fn)
     study = create_study(study_name, hpo_cfg, output_dir, seed)
+    check_study_fingerprint(study, fingerprint)
     started = time.monotonic()
 
     def skip_search(skip: dict) -> dict:
@@ -1577,6 +1648,15 @@ def run_study(
             n_remaining = 0
         else:
             timeout = int(left) if timeout is None else min(timeout, int(left))
+    if n_remaining == 0 and not study.trials:
+        # Out of time before the first trial. Stop here, before an objective is
+        # chosen from no trials and stored: a rerun then starts the search as a
+        # new one would (defaults first, objective selection, headroom gate).
+        # Start-up trials an interrupted run left in the probe study are kept
+        # and used below instead.
+        probe = _stored_study(hpo_cfg, output_dir, f"{study_name}_probe")
+        if probe is None or not any(t.state.is_finished() for t in probe.trials):
+            raise _no_completed_trial(study_name, 0, n_trials)
 
     def time_left():
         return None if timeout is None else max(int(timeout - (time.monotonic() - started)), 0)
@@ -1725,8 +1805,7 @@ def run_study(
 
     completed = [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE]
     if not completed:
-        logger.warning("[%s] all trials pruned/failed; falling back to defaults", study_name)
-        return {}
+        raise _no_completed_trial(study_name, n_finished(study), n_trials)
     feasible = [t for t in completed if _feasible(t)]
     if search_deadline is not None and time.time() >= search_deadline:
         logger.warning("[%s] no time left to refit the top trials; taking the best", study_name)
@@ -1764,6 +1843,28 @@ def run_study(
     return best
 
 
+class SearchIncomplete(RuntimeError):
+    """A search ended without one completed trial: a failure, not a tuning result."""
+
+
+def _no_completed_trial(study_name: str, finished: int, n_trials: int) -> SearchIncomplete:
+    if finished < n_trials:
+        ran = f"{finished} of {n_trials} trial(s) ran, then it stopped at its time budget"
+        remedy = "a rerun of the same experiment resumes the search"
+    else:
+        ran = f"all {n_trials} trial(s) of its budget ran"
+        remedy = (
+            "the trial budget is used up, so a rerun cannot add trials: fix the cause of the "
+            "failures (see the trial errors in the log), then raise n_trials or use a new "
+            "experiment id"
+        )
+    return SearchIncomplete(
+        f"{study_name}: the search has no completed trial ({ran}; every trial that ran failed "
+        "or was pruned). This is not a tuning result, so no best params are cached and the "
+        f"tuned model is not fitted; {remedy}."
+    )
+
+
 class BestParamsCache:
     """JSON-backed cache of ``{family: {model_name: params}}`` best hyperparameters."""
 
@@ -1776,6 +1877,13 @@ class BestParamsCache:
 
     def has(self, family: str, model_name: str) -> bool:
         return model_name in self._data.get(family, {})
+
+    def remove(self, family: str, model_name: str) -> None:
+        """Drop ``model_name``'s entry (one that does not stand for a finished search)."""
+        with FileLock(f"{self.path}.lock"):
+            self._data = load_json(self.path, default={})
+            self._data.get(family, {}).pop(model_name, None)
+            save_json(self.path, self._data)
 
     def set(self, family: str, model_name: str, params: dict) -> None:
         # Models tuned in parallel processes share this file: re-read it under
