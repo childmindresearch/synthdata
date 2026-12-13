@@ -14,6 +14,7 @@ from scipy import stats
 
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.catalog import (
+    HOLDOUT_CORRELATION_METRIC,
     LOG_DISPARITY_METRICS,
     SYNTHCITY_CATEGORY_TO_TYPE,
     SYNTHCITY_UNRANKED_SUBMETRICS,
@@ -213,6 +214,24 @@ def _tstr_frames(
     return raw, oriented
 
 
+def _holdout_correlation_frames(
+    result: dict | None, model_names: list
+) -> "tuple[pd.DataFrame, pd.DataFrame]":
+    """The holdout-referenced correlation difference as a custom utility column
+    (lower is better; synthdata.evaluation.association)."""
+    scores = (result or {}).get("scores") or {}
+    if not scores:
+        empty = pd.DataFrame(index=model_names)
+        return empty, empty
+    column = pd.MultiIndex.from_tuples([("custom", "utility", HOLDOUT_CORRELATION_METRIC)])
+    raw = pd.DataFrame(
+        pd.Series(scores, dtype=float).reindex(model_names).to_numpy(),
+        index=model_names,
+        columns=column,
+    )
+    return raw, -raw
+
+
 def _privacy_attack_frames(
     privacy_result: dict | None, model_names: list
 ) -> "tuple[pd.DataFrame, pd.DataFrame]":
@@ -386,6 +405,7 @@ def build_combined_table(
     privacy_result: dict | None = None,
     fairness_gap_table: pd.DataFrame | None = None,
     primary_metrics: list | None = None,
+    correlation_result: dict | None = None,
 ) -> pd.DataFrame:
     """Build the single combined, ranked, multi-index evaluation table.
 
@@ -402,6 +422,9 @@ def build_combined_table(
     adds the holdout TSTR macro scores as a ``("custom", "utility")`` group, and
     ``privacy_result`` (from :func:`synthdata.evaluation.custom_eval.run_privacy_evaluation`)
     the Anonymeter risks and holdout-referenced distances as ``("custom", "privacy")``.
+    ``correlation_result`` (from
+    :func:`synthdata.evaluation.custom_eval.run_holdout_correlation_evaluation`)
+    adds ``corr_mat_diff_holdout`` to ``("custom", "utility")``.
     ``fairness_gap_table`` (from
     :func:`synthdata.evaluation.fairness_gaps.build_fairness_gap_table`) adds
     the holdout fairness gap errors to ``("custom", "fairness")``; they and
@@ -438,6 +461,13 @@ def build_combined_table(
     )
     ld_raw, ld_oriented = _log_disparity_frames(log_disparity_reports, model_names)
     ts_raw, ts_oriented = _tstr_frames(tstr_result, model_names)
+    hc_raw, hc_oriented = _holdout_correlation_frames(correlation_result, model_names)
+    if not hc_raw.empty and not ts_raw.empty:
+        # One ("custom", "utility") group: keep its columns together.
+        ts_raw = pd.concat([ts_raw, hc_raw], axis=1)
+        ts_oriented = pd.concat([ts_oriented, hc_oriented], axis=1)
+    elif not hc_raw.empty:
+        ts_raw, ts_oriented = hc_raw, hc_oriented
     pa_raw, pa_oriented = _privacy_attack_frames(privacy_result, model_names)
     fg_raw, fg_oriented = _fairness_gap_frames(fairness_gap_table, model_names)
 

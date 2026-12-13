@@ -4,6 +4,28 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.46.0 (2026-12-13)
+
+The correlation metric in the ranking is now compared with the holdout and has a noise model. Utility and overall scores change, so results need a new experiment id and the golden run needs re-recording. Reasons, measurements and the alternatives tested are in `docs/verification.md` (row `corr_mat_diff_holdout`, and "Ranking noise").
+
+### Added
+
+- **`corr_mat_diff_holdout`** (custom utility metric, evaluator `holdout_correlation` in `evaluation.custom`, on by default): SynthEval's mixed correlation difference (Pearson, correlation ratio, Cramér's V) with the holdout as the real side. It is computed by a vectorised form of SynthEval's matrix that gives the same numbers and takes well under a second per dataset where SynthEval's own code takes about a minute on a wide table.
+- **Noise for the correlation metric in the ranking bootstrap**: each draw recomputes the holdout's association matrix on the resampled patients, and the draws are centred on the reported value. `primary_metrics.csv` lists the metric with `noise_model` `holdout resample`. The log counts the draws; on a wide table they add a few minutes to an evaluation with the default 1000 draws.
+
+### Changed
+
+- **Default `evaluation.primary_metrics`**: `corr_mat_diff_holdout` replaces `corr_mat_diff`, also in the three example configs. Against the train split a copy of train scores exactly 0, which no generator can reach by sampling the population, so a perfect generator anchored below 1 (0.85 on simulated data) and a generator that repeated the training rows with a little noise scored above it. Against the holdout the copy is a fresh sample too and stays a fair top anchor. **Edit your own config** to get the new behaviour: a config that lists `corr_mat_diff` keeps ranking on it, with seed replicates as its only noise, and the report says so.
+- **`corr_mat_diff`** (SynthEval) is still computed and reported as a diagnostic.
+- **Legacy composite**: `corr_mat_diff_holdout` joins the custom utility group, so `legacy` columns move slightly.
+
+### Known limits
+
+- The bootstrap spread of this metric was 8 to 34% too small against independent holdouts of simulated data; its noise is about 1% of its scale, so intervals of the overall score change little, but ties on this metric are declared slightly too rarely.
+- The anchored scale is compressed near the top (a generator at a true relative distance of 0.81 scored 0.88); the order of models is unaffected.
+- With missing values in the holdout or a synthetic dataset (imputation off), the metric uses SynthEval's per-pair code (slow) and has no holdout resampling for those datasets.
+- Not measured on small data or on real clinical data.
+
 ## 0.43.0 (2026-12-13)
 
 Every output file now has a sensitivity tier, and the files meant to leave the data environment no longer show small counts or rare level names. No metric, rank or synthetic dataset changes; results stay comparable and no golden re-record is needed. A resumed experiment gets a second `config_snapshot_<hash>.json`, because the config has a new section.

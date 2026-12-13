@@ -373,8 +373,14 @@ PRIVACY_ATTACK_NAMES = ("anonymeter", "holdout_distance", "domias")
 #: Name of the holdout fairness-gap evaluator (synthdata.evaluation.fairness_gaps).
 FAIRNESS_GAPS_NAME = "fairness_gaps"
 
+#: Name of the holdout correlation evaluator and its metric
+#: (synthdata.evaluation.association).
+HOLDOUT_CORRELATION_NAME = "holdout_correlation"
+HOLDOUT_CORRELATION_METRIC = "corr_mat_diff_holdout"
+
 CUSTOM_METRIC_TYPE = {
     TSTR_NAME: "utility",
+    HOLDOUT_CORRELATION_NAME: "utility",
     FAIRNESS_GAPS_NAME: "fairness",
     **{name: "privacy" for name in PRIVACY_ATTACK_NAMES},
     **{name: "fairness" for name in LOG_DISPARITY_METRICS},

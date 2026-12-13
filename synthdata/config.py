@@ -1067,13 +1067,13 @@ CLASS_AVERAGING = ("ovr_macro", "binary")
 EVALUATION_BASELINES = ("train_copy", "marginals")
 
 #: Default ``evaluation.primary_metrics``: holdout TSTR macro AUPRC and the
-#: mixed-type correlation difference (utility), the holdout distance
+#: mixed-type correlation difference against the holdout (utility), the holdout distance
 #: membership attack and Anonymeter linkability and inference (privacy),
 #: and the holdout demographic parity gap error (fairness). Reasons in
 #: docs/verification.md ("Primary metric set").
 DEFAULT_PRIMARY_METRICS = (
     "tstr_macro_auprc",
-    "corr_mat_diff",
+    "corr_mat_diff_holdout",
     "distance_mia_auc",
     "anonymeter_linkability_risk",
     "anonymeter_inference_risk",
@@ -1100,8 +1100,8 @@ class EvaluationConfig:
 
     #: Metric selection per framework (see FrameworkSelectionConfig):
     #: synthcity's metrics, SynthEval's metrics, and this project's own
-    #: ("custom": holdout TSTR, Anonymeter, holdout distances, log disparity,
-    #: equalized odds / equal opportunity).
+    #: ("custom": holdout TSTR, the holdout correlation difference, Anonymeter,
+    #: holdout distances, log disparity, equalized odds / equal opportunity).
     synthcity: FrameworkSelectionConfig = dataclasses.field(
         default_factory=FrameworkSelectionConfig
     )

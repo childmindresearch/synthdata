@@ -238,7 +238,7 @@ evaluation:
   # Everything else is a diagnostic. [] = the earlier min-max composite.
   primary_metrics:
     - tstr_macro_auprc
-    - corr_mat_diff
+    - corr_mat_diff_holdout
     - distance_mia_auc
     - anonymeter_linkability_risk
     - anonymeter_inference_risk

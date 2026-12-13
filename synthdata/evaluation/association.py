@@ -1,0 +1,297 @@
+"""Holdout-referenced correlation difference (``corr_mat_diff_holdout``).
+
+The Frobenius norm of the difference between the mixed association matrices
+of the holdout and of a synthetic dataset: Pearson's r for numeric pairs, the
+correlation ratio (eta) for categorical-numeric pairs and Cramér's V for
+categorical pairs. It is SynthEval's ``corr_mat_diff`` with the holdout as
+the real side instead of the training split.
+
+Why the holdout. Against the training split a copy of train scores exactly
+0, while an independent sample of the same population, which is all a
+perfect generator can produce, scores the sampling noise of two matrices. The
+anchored score of a perfect generator is then below 1 and a generator that
+repeats the training rows' noise scores above it. Against the holdout the
+copy is itself an independent sample, so it is a fair top anchor, and the
+metric joins the ranking's holdout resampling (:mod:`.primary`).
+
+Why custom code. SynthEval computes one pandas crosstab and one chi-squared
+test per column pair, about a minute per matrix on a few hundred columns;
+the ranking bootstrap needs one matrix per draw. :func:`mixed_association`
+takes every pair's contingency table from one Gram matrix of the one-hot
+levels and accepts row weights, and returns SynthEval's numbers (unit-tested
+against ``syntheval.metrics.utility.metric_mixed_correlation``, including
+scipy's Yates correction of 2x2 tables). Details and measurements:
+docs/verification.md, row ``corr_mat_diff_holdout``.
+"""
+
+import dataclasses
+
+import numpy as np
+import pandas as pd
+
+from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC
+from synthdata.utils import get_logger
+
+logger = get_logger(__name__)
+
+
+class EncodedFrame:
+    """One dataset's rows, encoded once so every resample is a weighted product.
+
+    Categorical columns become one block of 0/1 level indicators each (stored
+    as float32: counts of rows are whole numbers far below its exact range),
+    numeric columns a float64 matrix. Levels are the values present in this
+    frame, as SynthEval's per-dataset crosstab sees them.
+    """
+
+    def __init__(self, frame: pd.DataFrame, cat_cols: list, num_cols: list):
+        self.cat_cols, self.num_cols = list(cat_cols), list(num_cols)
+        self.n_rows = len(frame)
+        codes, sizes = [], []
+        for column in self.cat_cols:
+            code, uniques = pd.factorize(frame[column])
+            codes.append(code)
+            sizes.append(len(uniques))
+        self.sizes = np.asarray(sizes, dtype=int)
+        self.starts = (np.cumsum(self.sizes) - self.sizes).astype(int)
+        self.levels = np.zeros((self.n_rows, int(self.sizes.sum())), dtype=np.float32)
+        rows = np.arange(self.n_rows)
+        for start, code in zip(self.starts, codes, strict=True):
+            self.levels[rows, start + code] = 1.0
+        self.numeric = frame[self.num_cols].to_numpy(dtype=np.float64)
+
+    @property
+    def n_columns(self) -> int:
+        return len(self.cat_cols) + len(self.num_cols)
+
+
+def has_missing(frame: pd.DataFrame, columns: list) -> bool:
+    """True when any of ``columns`` holds a missing value."""
+    return bool(frame[columns].isna().to_numpy().any())
+
+
+def _block_sum(values: np.ndarray, starts: np.ndarray) -> np.ndarray:
+    """Sum a (levels x levels) array over each pair of column blocks."""
+    return np.add.reduceat(np.add.reduceat(values, starts, axis=0), starts, axis=1)
+
+
+def mixed_association(encoded: EncodedFrame, weights: np.ndarray | None = None) -> np.ndarray:
+    """SynthEval's mixed correlation matrix of ``encoded`` (categorical columns
+    first, then numeric; diagonal 1), optionally on a resample.
+
+    ``weights``: how many times each row is drawn (whole numbers, 0 leaves a
+    row out); None counts every row once. The result equals SynthEval's
+    ``mixed_correlation`` on the frame with its rows repeated that many times.
+    An entry that is undefined because a column is constant is 0, as in the
+    fork's ``_corr_difference``.
+    """
+    n_cat, n_num = len(encoded.cat_cols), len(encoded.num_cols)
+    levels, numeric = encoded.levels, encoded.numeric
+    if weights is None:
+        weighted_levels = levels
+        total = float(encoded.n_rows)
+        row_weights = None
+    else:
+        row_weights = np.asarray(weights, dtype=np.float64)
+        weighted_levels = levels * row_weights.astype(levels.dtype)[:, None]
+        total = float(row_weights.sum())
+    out = np.zeros((n_cat + n_num, n_cat + n_num))
+    inverse_count = None
+
+    if n_cat and total > 0:
+        # Weighted count of every pair of levels: all contingency tables at once.
+        # Memory is the square of the number of levels (12 bytes each here),
+        # so the steps below reuse one array.
+        gram = (weighted_levels.T @ levels).astype(np.float64)
+        count = np.diag(gram).copy()
+        present = count > 0
+        inverse_count = np.where(present, 1.0 / np.where(present, count, 1.0), 0.0)
+        n_present = np.add.reduceat(present.astype(int), encoded.starts)
+        smaller = np.minimum(n_present[:, None], n_present[None, :]) - 1
+        binary = n_present == 2
+        yates = None
+        if binary.any():
+            # scipy.stats.chi2_contingency applies Yates' correction to 2x2
+            # tables: every cell moves 0.5 towards its expected count (never
+            # past it). All four |O - E| are equal there.
+            first = encoded.starts + np.array(
+                [
+                    int(np.argmax(present[start : start + size]))
+                    for start, size in zip(encoded.starts, encoded.sizes, strict=True)
+                ]
+            )
+            observed = gram[np.ix_(first, first)]
+            expected = count[first][:, None] * count[first][None, :] / total
+            excess = np.maximum(np.abs(observed - expected) - 0.5, 0.0)
+            sum_inverse = np.add.reduceat(inverse_count, encoded.starts)
+            yates = excess**2 * total * sum_inverse[:, None] * sum_inverse[None, :]
+        # chi2 = N * (sum over cells of O^2 / (row total * column total) - 1)
+        np.multiply(gram, gram, out=gram)
+        gram *= inverse_count[:, None]
+        gram *= inverse_count[None, :]
+        chi2 = total * (_block_sum(gram, encoded.starts) - 1.0)
+        del gram
+        if yates is not None:
+            chi2 = np.where(binary[:, None] & binary[None, :], yates, chi2)
+        chi2 = np.where(smaller > 0, np.maximum(chi2, 0.0), 0.0)
+        out[:n_cat, :n_cat] = np.sqrt(chi2 / (total * smaller + 1e-16))
+
+    if n_num and total > 0:
+        if row_weights is None:
+            drawn = numeric
+            centred = numeric - numeric.mean(axis=0)
+            cross = centred.T @ centred
+        else:
+            drawn = numeric[row_weights > 0]
+            centred = numeric - (row_weights @ numeric) / total
+            cross = (centred * row_weights[:, None]).T @ centred
+        squares = np.diag(cross).copy()
+        # A column with one value among the drawn rows has no association;
+        # test the values themselves, its sum of squares can be float residue.
+        constant = (np.ptp(drawn, axis=0) == 0) | (squares <= 0)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            pearson = cross / np.sqrt(squares[:, None] * squares[None, :])
+        pearson[constant, :] = 0.0
+        pearson[:, constant] = 0.0
+        out[n_cat:, n_cat:] = np.clip(pearson, -1.0, 1.0)
+        if n_cat and inverse_count is not None:
+            # eta^2 = between-level sum of squares / total sum of squares
+            sums = weighted_levels.T.astype(np.float64) @ centred
+            between = np.add.reduceat(sums * sums * inverse_count[:, None], encoded.starts, axis=0)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                eta = np.sqrt(np.clip(between / squares[None, :], 0.0, 1.0))
+            eta[:, constant] = 0.0
+            # One level among the drawn rows: no association (the between
+            # sum of squares is then float residue, not an exact 0).
+            eta[n_present < 2, :] = 0.0
+            out[:n_cat, n_cat:] = eta
+            out[n_cat:, :n_cat] = eta.T
+    np.fill_diagonal(out, 1.0)
+    return out
+
+
+def upper_triangle(matrix: np.ndarray) -> np.ndarray:
+    """The entries above the diagonal, as one vector."""
+    return matrix[np.triu_indices(len(matrix), k=1)]
+
+
+def difference_norm(upper_a: np.ndarray, upper_b: np.ndarray) -> float:
+    """Frobenius norm of the difference of two symmetric matrices with equal
+    diagonals, from their upper triangles (each pair counts twice, as in
+    SynthEval's norm of the full matrix)."""
+    diff = np.asarray(upper_a, dtype=np.float64) - np.asarray(upper_b, dtype=np.float64)
+    return float(np.sqrt(2.0 * np.dot(diff, diff)))
+
+
+@dataclasses.dataclass
+class AssociationRows:
+    """What the ranking bootstrap needs to recompute the metric on a resample.
+
+    ``holdout``: the encoded holdout rows, in test-split order. ``synthetic``:
+    ``{name: upper triangle of the dataset's association matrix}`` (float32:
+    one matrix per replicate is kept in memory).
+    """
+
+    holdout: EncodedFrame
+    synthetic: dict
+    #: Raw draws of an earlier call with the same resamples (see primary.bootstrap_draws).
+    cache: dict = dataclasses.field(default_factory=dict)
+
+    def draw(self, weights: np.ndarray, names: list) -> np.ndarray:
+        """The metric of every dataset in ``names`` on one holdout resample
+        (NaN for a dataset without a matrix)."""
+        holdout = upper_triangle(mixed_association(self.holdout, weights))
+        return np.array(
+            [
+                difference_norm(holdout, self.synthetic[name]) if name in self.synthetic else np.nan
+                for name in names
+            ]
+        )
+
+
+def centre_squared(draws: np.ndarray, point: np.ndarray) -> np.ndarray:
+    """Bootstrap draws of a norm, centred on the point value in squared space.
+
+    ``draws``: (draws x datasets); ``point``: the value on the full holdout
+    per dataset. A norm of a difference of estimated matrices carries the
+    estimation noise of the holdout matrix as a positive term, and a resample
+    adds that term a second time, so raw draws sit above the point value
+    (about the size of the noise floor) and differences between datasets come
+    out too narrow. The noise term is additive in the squared norm, so each
+    dataset's squared draws are shifted to have the squared point value as
+    their mean, then the root is taken (0 where the shift goes negative).
+    """
+    squared = np.asarray(draws, dtype=np.float64) ** 2
+    shifted = squared - squared.mean(axis=0, keepdims=True) + np.asarray(point) ** 2
+    return np.sqrt(np.clip(shifted, 0.0, None))
+
+
+def _library_matrix(frame: pd.DataFrame, cat_cols: list, num_cols: list) -> np.ndarray:
+    """SynthEval's own matrix (one test per column pair), for frames with
+    missing values, where it uses the rows complete for each pair."""
+    from syntheval.metrics.utility.metric_mixed_correlation import mixed_correlation
+
+    matrix = mixed_correlation(frame, num_cols, cat_cols).fillna(0.0).to_numpy(copy=True)
+    np.fill_diagonal(matrix, 1.0)
+    return matrix
+
+
+def run_holdout_correlation_evaluation(
+    synthetic_datasets: dict,
+    holdout: pd.DataFrame | None,
+    cat_cols: list,
+) -> dict:
+    """``corr_mat_diff_holdout`` of every synthetic dataset.
+
+    Columns are typed as for SynthEval: ``cat_cols`` categorical, every other
+    column of the holdout numeric. Returns ``{"scores": {name: value},
+    "rows": AssociationRows or None}``; ``{}`` without a holdout. With
+    missing values in the holdout the matrices come from SynthEval's own
+    per-pair code (pairwise-complete rows, slow) and ``rows`` is None, so the
+    metric has no holdout resampling; a synthetic dataset with missing
+    values is scored the same way and left out of the resampling.
+    """
+    if holdout is None or holdout.empty:
+        logger.warning("[custom] the holdout correlation difference needs a test split; skipping")
+        return {}
+    columns = list(holdout.columns)
+    cat_cols = [c for c in columns if c in set(cat_cols)]
+    num_cols = [c for c in columns if c not in set(cat_cols)]
+    holdout_missing = has_missing(holdout, columns)
+    if holdout_missing:
+        logger.warning(
+            "[custom] the holdout has missing values: %s uses SynthEval's per-pair code "
+            "(slow) and has no holdout resampling in the ranking",
+            HOLDOUT_CORRELATION_METRIC,
+        )
+        reference = _library_matrix(holdout, cat_cols, num_cols)
+        encoded_holdout = None
+    else:
+        encoded_holdout = EncodedFrame(holdout, cat_cols, num_cols)
+        reference = mixed_association(encoded_holdout)
+    reference = upper_triangle(reference)
+    scores, matrices = {}, {}
+    for name, frame in synthetic_datasets.items():
+        try:
+            frame = frame[columns]
+            if has_missing(frame, columns):
+                logger.warning(
+                    "[custom] %s has missing values: its %s uses SynthEval's per-pair code "
+                    "and has no holdout resampling",
+                    name,
+                    HOLDOUT_CORRELATION_METRIC,
+                )
+                matrix = upper_triangle(_library_matrix(frame, cat_cols, num_cols))
+            else:
+                matrix = upper_triangle(mixed_association(EncodedFrame(frame, cat_cols, num_cols)))
+                if encoded_holdout is not None:
+                    matrices[name] = matrix.astype(np.float32)
+            scores[name] = difference_norm(reference, matrix)
+        except Exception as exc:  # noqa: BLE001 -- one dataset must not stop the others
+            logger.warning("[custom] %s: holdout correlation difference failed: %s", name, exc)
+    rows = (
+        AssociationRows(holdout=encoded_holdout, synthetic=matrices)
+        if encoded_holdout is not None
+        else None
+    )
+    return {"scores": scores, "rows": rows}
