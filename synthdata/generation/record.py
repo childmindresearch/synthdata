@@ -16,7 +16,9 @@ folder, closes that gap. It holds:
 - ``latest``: the models, searches and replicate count of the latest
   generation run;
 - ``datasets``: the SHA-256 of every synthetic CSV a run wrote or loaded
-  from cache.
+  from cache;
+- ``adopted``: only in a folder taken over from an older version, the CSVs
+  that were in it then and have no entry in ``datasets`` yet.
 
 :func:`check_and_record` runs at the start of the generation stage and stops
 it (:class:`StaleOutputsError`) when the folder holds outputs made from
@@ -301,6 +303,8 @@ def check_and_record(cfg: Config, dataset: Dataset, output_dir, units: list[str]
                     RECORD_FILE,
                 )
                 record["unverified"] = True
+                # The only CSVs without an entry that may still be read from cache.
+                record["adopted"] = sorted(path.stem for path in output_dir.glob("*.csv"))
         else:
             if record.get("record_version") != RECORD_VERSION:
                 raise StaleOutputsError(
@@ -383,19 +387,57 @@ def record_dataset(output_dir, name: str, path) -> None:
         if record is None:
             return
         record["datasets"][name] = {"sha256": file_fingerprint(path)}
+        if name in record.get("adopted", []):
+            record["adopted"].remove(name)
         _save_record(output_dir, record)
 
 
 def forget_dataset(output_dir, name: str) -> None:
-    """Drop ``name`` from the recorded datasets, before it is fitted again.
+    """Drop ``name`` from the record, before it is fitted again.
 
     If the fit then fails, the CSV an earlier fit left is no longer a
-    recorded set, so evaluation does not score a model the run lists as failed.
+    recorded set: evaluation does not score a model the run lists as failed,
+    and a later run does not take that CSV for cached data
+    (:func:`cache_is_trusted`).
     """
     with FileLock(f"{record_path(output_dir)}.lock"):
         record = read_record(output_dir)
-        if record is not None and record["datasets"].pop(name, None) is not None:
+        if record is None:
+            return
+        listed = record["datasets"].pop(name, None) is not None
+        adopted = name in record.get("adopted", [])
+        if adopted:
+            record["adopted"].remove(name)
+        if listed or adopted:
             _save_record(output_dir, record)
+
+
+def cache_is_trusted(output_dir, name: str, path) -> tuple[bool, str]:
+    """Whether the CSV ``path`` may be used as the cached set ``name``, and why not.
+
+    A set the record lists must still have its recorded SHA-256. A CSV the
+    record does not list was not written by a finished fit this record covers
+    (a set whose refit failed or was interrupted, or a file put there by
+    hand), so nothing ties it to the recorded data and settings and it is not
+    used. The one exception is a CSV that was already in a folder taken over
+    from an older version (``adopted``): it is used as it is, as the warning
+    at adoption says, until it is fitted again. No record at all (a direct
+    call of a per-model worker): nothing to check.
+    """
+    record = read_record(output_dir)
+    if record is None:
+        return True, ""
+    entry = record.get("datasets", {}).get(name)
+    if entry is not None:
+        if file_fingerprint(path) == entry["sha256"]:
+            return True, ""
+        return False, f"it changed after it was written (its SHA-256 differs from {RECORD_FILE})"
+    if name in record.get("adopted", []):
+        return True, ""
+    return False, (
+        f"{RECORD_FILE} has no entry for it (a fit of it did not finish, or the file was not "
+        "written by this experiment)"
+    )
 
 
 def recorded_sha256(output_dir, name: str) -> str | None:

@@ -456,6 +456,128 @@ def test_a_set_changed_after_it_was_written_is_refitted_and_never_evaluated(one_
     assert csv.read_bytes() == written
 
 
+def test_a_csv_the_record_does_not_list_is_not_taken_for_cached_data(one_model, caplog):
+    """A file with a model's name proves nothing about what it was made from."""
+    cfg, dataset, fit = one_model
+    cfg.generation.synthcity.names = ["ctgan"]
+    run_generation(cfg, dataset)
+    planted = _output(cfg) / "tvae__rep1.csv"
+    dataset.train_df.assign(age=-1.0).to_csv(planted, index=False)
+
+    cfg.generation.synthcity.names = ["ctgan", "tvae"]
+    with caplog.at_level(logging.WARNING):
+        result = run_generation(cfg, dataset)
+
+    assert fit.call_count == 2 and "has no entry for it" in caplog.text
+    assert (result["tvae__rep1"]["age"] != -1.0).all()
+    assert record.recorded_sha256(_output(cfg), "tvae__rep1") is not None
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["recorded folder", "adopted folder"])
+def test_a_changed_set_whose_refit_failed_is_not_adopted_by_the_next_run(one_model, mocker, legacy):
+    cfg, dataset, fit = one_model
+    csv = _output(cfg) / "ctgan__rep1.csv"
+    if legacy:
+        # An experiment of an older version: the CSV is there, the record is not.
+        _output(cfg).mkdir(parents=True, exist_ok=True)
+        dataset.train_df.assign(age=float(cfg.seed)).to_csv(csv, index=False)
+    run_generation(cfg, dataset)
+    written = csv.read_bytes()
+    csv.write_bytes(b"".join(written.splitlines(keepends=True)[:-3]))
+    shortened = csv.read_bytes()
+
+    failing = mocker.patch(
+        "synthdata.generation.pipeline.sc.fit_generate", side_effect=RuntimeError("out of memory")
+    )
+    assert run_generation(cfg, dataset) == {}
+    assert csv.read_bytes() == shortened and failing.call_count == 1
+
+    # The shortened file has no recorded hash now; it is still not cached data.
+    assert run_generation(cfg, dataset) == {}
+    assert failing.call_count == 2
+    assert record.latest_datasets(_output(cfg)) == {}
+
+    failing.side_effect = lambda name, *args, **kwargs: dataset.train_df.assign(age=1.0)
+    result = run_generation(cfg, dataset)
+    assert len(result["ctgan__rep1"]) == len(dataset.train_df)
+    assert csv.read_bytes() != shortened
+    # Recorded again, it is cached data like any other set.
+    run_generation(cfg, dataset)
+    assert failing.call_count == 3
+
+
+def test_a_set_whose_forced_refit_failed_is_fitted_again_without_force(one_model, mocker):
+    cfg, dataset, fit = one_model
+    run_generation(cfg, dataset)
+    cfg.generation.force_retrain = True
+    failing = mocker.patch(
+        "synthdata.generation.pipeline.sc.fit_generate", side_effect=RuntimeError("out of memory")
+    )
+    assert run_generation(cfg, dataset) == {}
+
+    cfg.generation.force_retrain = False
+    failing.side_effect = lambda name, *args, **kwargs: dataset.train_df.assign(age=2.0)
+    result = run_generation(cfg, dataset)
+    assert failing.call_count == 2
+    assert list(result) == ["ctgan__rep1"]
+    assert "ctgan__rep1" not in read_failures(_output(cfg))
+
+
+def test_an_adopted_folder_trusts_only_the_csvs_it_held_when_adopted(one_model, caplog):
+    cfg, dataset, fit = one_model
+    _output(cfg).mkdir(parents=True, exist_ok=True)
+    dataset.train_df.to_csv(_output(cfg) / "ctgan__rep1.csv", index=False)
+    dataset.train_df.to_csv(_output(cfg) / "tvae__rep1.csv", index=False)
+    run_generation(cfg, dataset)
+    fit.assert_not_called()
+    # tvae was not in this run's models, so its CSV has no entry yet.
+    stored = json.loads((_output(cfg) / RECORD_FILE).read_text())
+    assert stored["adopted"] == ["tvae__rep1"] and list(stored["datasets"]) == ["ctgan__rep1"]
+
+    # A file that arrives after the adoption is not covered by it.
+    dataset.train_df.to_csv(_output(cfg) / "rtvae__rep1.csv", index=False)
+    cfg.generation.synthcity.names = ["ctgan", "tvae", "rtvae"]
+    with caplog.at_level(logging.WARNING):
+        run_generation(cfg, dataset)
+    assert [call.args[0] for call in fit.call_args_list] == ["rtvae"]
+    assert "rtvae__rep1.csv as cached data" in caplog.text
+    assert json.loads((_output(cfg) / RECORD_FILE).read_text())["adopted"] == []
+
+
+def test_a_fit_is_recorded_before_its_shareable_copy_is_written(one_model, mocker):
+    """A failure after the CSV is written must not cost the fit."""
+    cfg, dataset, fit = one_model
+    cfg.imputation.missing_indicators.remask_synthetic = True
+    dataset.missing_indicator_columns = {"score": "score_missing"}
+    remask = mocker.patch(
+        "synthdata.generation.pipeline.remask_synthetic", side_effect=OSError("disk full")
+    )
+    assert run_generation(cfg, dataset) == {}
+    assert remask.call_count == 1 and fit.call_count == 1
+    assert record.recorded_sha256(_output(cfg), "ctgan__rep1") is not None
+
+    remask.side_effect = lambda df, *args: df
+    assert list(run_generation(cfg, dataset)) == ["ctgan__rep1"]
+    assert fit.call_count == 1
+    assert (_output(cfg) / "released" / "ctgan__rep1.csv").exists()
+
+
+def test_a_failed_refit_does_not_leave_the_earlier_shareable_copy(one_model, mocker):
+    cfg, dataset, _ = one_model
+    cfg.imputation.missing_indicators.remask_synthetic = True
+    dataset.missing_indicator_columns = {"score": "score_missing"}
+    run_generation(cfg, dataset)
+    released = _output(cfg) / "released" / "ctgan__rep1.csv"
+    assert released.exists()
+
+    cfg.generation.force_retrain = True
+    mocker.patch(
+        "synthdata.generation.pipeline.sc.fit_generate", side_effect=RuntimeError("out of memory")
+    )
+    assert run_generation(cfg, dataset) == {}
+    assert not released.exists()
+
+
 def test_folders_without_a_record_are_read_whole_with_a_warning(tmp_path, caplog):
     reference = pd.DataFrame({"x": [1.0, 2.0], "y": ["a", "b"]})
     reference.to_csv(tmp_path / "ctgan__rep1.csv", index=False)
