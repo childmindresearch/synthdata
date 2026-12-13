@@ -125,12 +125,20 @@ def save_imputation_plots(
         category_orders=dataset.ordinal_category_orders,
     )
     save_matplotlib_figure(
-        fig1, output_dir / "imputation" / "observed_vs_imputed", cfg.plots.dpi, cfg.plots.formats
+        fig1,
+        output_dir / "imputation" / "observed_vs_imputed",
+        cfg.plots.dpi,
+        cfg.plots.formats,
+        root=output_dir,
     )
 
     fig2 = plot_validation_summary(validation_df)
     save_matplotlib_figure(
-        fig2, output_dir / "imputation" / "validation_summary", cfg.plots.dpi, cfg.plots.formats
+        fig2,
+        output_dir / "imputation" / "validation_summary",
+        cfg.plots.dpi,
+        cfg.plots.formats,
+        root=output_dir,
     )
 
     import matplotlib.pyplot as plt

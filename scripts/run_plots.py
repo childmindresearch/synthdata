@@ -29,7 +29,7 @@ import pandas as pd
 from synthdata.config import load_config
 from synthdata.data import load_dataset, load_imputed_splits
 from synthdata.experiment import dataset_plots_dir, load_experiment
-from synthdata.utils import get_logger, set_global_seed
+from synthdata.utils import get_logger, one_archive_run, set_global_seed, superseded_folders
 
 logger = get_logger("run_plots")
 
@@ -46,6 +46,7 @@ def _load_synthetic_datasets(cfg) -> dict:
     return {path.stem: pd.read_csv(path, low_memory=False) for path in current_csvs(output_dir)}
 
 
+@one_archive_run
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Regenerate all figures for the sections listed in plots.sections."
@@ -154,7 +155,18 @@ def main() -> None:
 
     if experiment is not None:
         experiment.record(
-            "plots", artifacts={"plots_dir": str(experiment.plots_dir)}, sections=sorted(sections)
+            "plots",
+            artifacts={
+                "plots_dir": str(experiment.plots_dir),
+                # Figures, report or model cards that came out different from
+                # the ones an earlier run left were moved here first.
+                "superseded": [
+                    str(folder)
+                    for root in (experiment.plots_dir, experiment.evaluation_dir)
+                    for folder in superseded_folders(root)
+                ],
+            },
+            sections=sorted(sections),
         )
 
     logger.info("Done. Figures saved under %s", cfg.plots.output_dir)

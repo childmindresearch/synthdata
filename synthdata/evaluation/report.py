@@ -26,7 +26,7 @@ from synthdata.evaluation.combine import (
     summarize_replicates,
 )
 from synthdata.evaluation.fairness_gaps import FAIRNESS_GAP_METRICS, FAIRNESS_SIGNAL_COLUMN
-from synthdata.evaluation.model_cards import CARDS_DIRNAME, write_model_cards
+from synthdata.evaluation.model_cards import _REWRITTEN, CARDS_DIRNAME, write_model_cards
 from synthdata.evaluation.primary import (
     NOISE_NONE,
     NOISE_OFF,
@@ -41,7 +41,7 @@ from synthdata.evaluation.privacy_attacks import (
     SUBGROUP_PRIVACY_METRICS,
 )
 from synthdata.experiment import dataset_version_scope
-from synthdata.utils import get_logger, split_replicate_name
+from synthdata.utils import SUPERSEDED_DIRNAME, get_logger, split_replicate_name, versioned_write
 
 logger = get_logger(__name__)
 
@@ -291,7 +291,14 @@ def _collapse_replicates(table: pd.DataFrame) -> pd.DataFrame:
         row: dict = {"seeds": len(group)}
         for column in table.columns:
             values = pd.to_numeric(group[column], errors="coerce")
-            if pd.api.types.is_numeric_dtype(table[column]) and values.notna().any():
+            # A column of numbers held as objects (SynthEval's results, before
+            # they are written and read back) is numeric too: the report must
+            # read the same whether evaluation or synthdata-plot writes it.
+            numeric = pd.api.types.is_numeric_dtype(table[column]) or (
+                values.notna().sum() == group[column].notna().sum()
+                and not group[column].map(lambda v: isinstance(v, (str, bool))).any()
+            )
+            if numeric and values.notna().any():
                 mean, low, high = mean_and_interval(values, 0.95)
                 row[column] = (
                     _fmt_metric(mean) if pd.isna(low) else f"{mean:.3f} [{low:.3f}, {high:.3f}]"
@@ -789,8 +796,14 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
 # ---------------------------------------------------------------------------
 
 
-def _distribution_summary(directory: Path, links: _Links) -> list[str]:
+def _distribution_summary(
+    directory: Path, links: _Links, models: list[str] | None = None
+) -> list[str]:
     """Per model: how far its columns are from the real ones, its worst columns, links.
+
+    Only the datasets in ``models`` (the ones this evaluation scored) are
+    shown: the table and the figure folder also keep sets of earlier
+    generation runs (a replicate or model since taken out of the config).
 
     Reads ``column_differences.csv`` (columns x models, written with the
     figures; see synthdata.plotting.generation_plots.column_differences) and
@@ -801,6 +814,10 @@ def _distribution_summary(directory: Path, links: _Links) -> list[str]:
     if not table_path.exists():
         return links.plots(directory)
     table = pd.read_csv(table_path, index_col=0)
+    if models is not None:
+        table = table[[column for column in table.columns if column in set(models)]]
+        if table.empty:
+            return []
     lines = [
         "How far each column's synthetic distribution is from the real train split: total "
         "variation distance for categorical columns, Kolmogorov-Smirnov statistic for "
@@ -836,9 +853,9 @@ def _distribution_summary(directory: Path, links: _Links) -> list[str]:
     return lines
 
 
-def _utility_section(cfg, extras, paths: _Paths, links: _Links) -> str:
+def _utility_section(cfg, extras, paths: _Paths, links: _Links, models=None) -> str:
     lines = ["## 3. Utility", "", "### Real vs synthetic distributions", ""]
-    lines += _distribution_summary(paths.plots / "generation", links) or [
+    lines += _distribution_summary(paths.plots / "generation", links, models) or [
         "_Not rendered yet: run `synthdata-plot` with the `generation` section._"
     ]
     lines += ["", "### Train on synthetic, test on real (holdout, imbalance-aware)", ""]
@@ -1317,6 +1334,24 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
         (paths.evaluation_plots / "syntheval_plots", "SynthEval's per-metric diagnostic plots."),
     ):
         add(directory, description)
+    # Not results of this run: what earlier runs of the experiment left, kept as evidence.
+    for folder, label, what in (
+        (paths.evaluation, "evaluation", "evaluations (reports, tables, model cards)"),
+        (
+            paths.generation,
+            "synthetic data",
+            "generation runs (synthetic data fitted again, shareable copies)",
+        ),
+        (paths.plots, "plots", "runs (figures)"),
+    ):
+        archive = folder / SUPERSEDED_DIRNAME
+        if archive.is_dir():
+            lines.append(
+                f"| {links.file(archive, f'{SUPERSEDED_DIRNAME}/ ({label})')} | **Not this "
+                f"run's results.** Outputs of earlier {what} of this experiment that a later "
+                "run replaced or no longer produces, one folder per run (UTC time), each with "
+                "a `README.txt` saying why. |"
+            )
     from synthdata.generation.record import latest_datasets
 
     # Only the sets evaluation read (see record.current_csvs); a folder
@@ -1411,7 +1446,7 @@ def build_evaluation_report(
         "",
         _ranking_section(cfg, combined, extras, paths, links),
         "",
-        _utility_section(cfg, extras, paths, links),
+        _utility_section(cfg, extras, paths, links, model_names),
         "",
         _privacy_section(cfg, combined, extras, paths, links),
         "",
@@ -1453,6 +1488,9 @@ def save_evaluation_report(
     report_text = build_evaluation_report(
         cfg, dataset, combined, extras, experiment, report_dir=report_path.parent
     )
-    report_path.write_text(report_text)
+    # The plot stage writes the report again once the figures exist. A report
+    # an earlier run left is not overwritten by one that reads differently.
+    with versioned_write(report_path, report_path.parent, _REWRITTEN) as draft:
+        draft.write_text(report_text)
     logger.info("[report] wrote evaluation report to %s", report_path)
     return report_path

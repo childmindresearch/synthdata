@@ -21,7 +21,14 @@ from synthdata.evaluation import (
     synthcity_eval,
     syntheval_eval,
 )
-from synthdata.utils import ensure_dir, get_logger, replicate_name
+from synthdata.utils import (
+    SUPERSEDED_DIRNAME,
+    archive_superseded,
+    ensure_dir,
+    get_logger,
+    replicate_name,
+    start_archive_run,
+)
 
 logger = get_logger(__name__)
 
@@ -40,19 +47,87 @@ def select_models(
     return {k: v for k, v in synthetic_datasets.items() if k in cfg.evaluation.models}
 
 
-def _write_or_remove(table: pd.DataFrame | None, path: Path, **to_csv) -> None:
-    """Write ``table`` to ``path``, or delete the file when there is nothing to write.
+#: Caches in the evaluation folder that a rerun reads again (SynthEval's
+#: per-model checkpoints, valid only for the same data, preset and seed): the
+#: archive gets a copy, the originals stay usable.
+_REUSED_FOLDERS = ("syntheval_benchmark",)
+#: Scratch of the evaluators, never read as a result.
+_SCRATCH_FOLDERS = ("synthcity_workspace",)
+#: SynthEval's own figures, drawn only when a model's checkpoint is computed.
+_REUSED_PLOT_FOLDERS = ("syntheval_plots",)
 
-    The report and the model cards read these tables back from the folder.
-    A table an earlier evaluation of the same experiment wrote, and this one
-    did not (its evaluator is now off, or failed for every model), would
-    otherwise be shown next to the new results as if it belonged to them.
+
+def archive_previous_evaluation(
+    output_dir: Path, plots_dir: Path | None = None, evaluated: set[str] | None = None
+) -> list[Path]:
+    """Move what an earlier evaluation left in ``output_dir`` to ``superseded/<UTC time>/``.
+
+    An evaluation writes its report, tables, model cards and plot artifacts
+    into one folder per experiment, so a second evaluation of the experiment
+    (after more models were generated, a setting changed, or a new synthdata
+    version) would overwrite the first one's files, and a table it no longer
+    writes would be read next to the new results as if it belonged to them.
+    The earlier outputs are evidence of what was reported then: they are
+    moved, whole, before this evaluation writes anything, so the folder holds
+    this evaluation's files only. The figures under ``plots_dir/evaluation``
+    go the same way. Checkpoints this run may still read are copied
+    (:data:`_REUSED_FOLDERS`), and so are SynthEval's own figures of the sets
+    in ``evaluated`` (all of them when not given); those of a set this
+    evaluation does not score are moved. Returns the archive folders (empty
+    on a first evaluation).
+    """
+    reason = "outputs of an earlier evaluation of this experiment; evaluation ran again"
+    kept_in_place = {SUPERSEDED_DIRNAME, *_REUSED_FOLDERS, *_SCRATCH_FOLDERS}
+    moved = [
+        path
+        for path in sorted(output_dir.glob("*"))
+        if path.name not in kept_in_place and not path.name.endswith((".lock", ".tmp"))
+    ]
+    folders = []
+    if moved:
+        folders.append(archive_superseded(moved, output_dir, reason))
+        archive_superseded(
+            [output_dir / name for name in _REUSED_FOLDERS],
+            output_dir,
+            reason + " (copy: this run reuses the checkpoints that are still valid)",
+            copy=True,
+        )
+    figures = plots_dir / "evaluation" if plots_dir is not None else None
+    if figures is not None and figures.is_dir():
+        redrawn = [p for p in sorted(figures.glob("*")) if p.name not in _REUSED_PLOT_FOLDERS]
+        if redrawn or moved:
+            folders.append(archive_superseded(redrawn, plots_dir, reason))
+            # One folder per synthetic dataset inside each of these.
+            native = [
+                p for name in _REUSED_PLOT_FOLDERS for p in sorted((figures / name).glob("*"))
+            ]
+            dropped = [p for p in native if evaluated is not None and p.name not in evaluated]
+            folders.append(
+                archive_superseded(
+                    dropped, plots_dir, reason + "; this evaluation does not score that set"
+                )
+            )
+            folders.append(
+                archive_superseded(
+                    [p for p in native if p not in dropped],
+                    plots_dir,
+                    reason + " (copy: drawn again only for a model whose checkpoint is not reused)",
+                    copy=True,
+                )
+            )
+    return list(dict.fromkeys(folder for folder in folders if folder is not None))
+
+
+def _write_table(table: pd.DataFrame | None, path: Path, **to_csv) -> None:
+    """Write ``table`` to ``path`` unless there is nothing to write.
+
+    The folder was cleared of an earlier evaluation's files before this one
+    started (:func:`archive_previous_evaluation`), so a table this evaluation
+    does not produce (its evaluator is off, or failed for every model) is
+    simply not there for the report and the model cards to read back.
     """
     if table is not None and not table.empty:
         table.to_csv(path, **to_csv)
-    elif path.exists():
-        logger.info("[evaluation] removing %s, left by an earlier evaluation", path.name)
-        path.unlink()
 
 
 def run_evaluation(
@@ -78,7 +153,6 @@ def run_evaluation(
     """
     eval_cfg = cfg.evaluation
     output_dir = ensure_dir(eval_cfg.output_dir)
-
     train_df = dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df")
     test_df = dataset.require_imputed(dataset.test_imputed_df, "test_imputed_df")
     selected_datasets = select_models(cfg, synthetic_datasets)
@@ -114,6 +188,12 @@ def run_evaluation(
     }
     model_names = sorted(selected_datasets)
     logger.info("Evaluating %d models: %s", len(model_names), model_names)
+    # Before anything is written, and after the checks above that can stop the
+    # run: an earlier evaluation's outputs are kept, not overwritten.
+    start_archive_run()
+    superseded = archive_previous_evaluation(
+        output_dir, Path(cfg.plots.output_dir), set(model_names)
+    )
 
     synthcity_results = synthcity_eval.run_synthcity_evaluation(
         selected_datasets,
@@ -170,7 +250,7 @@ def run_evaluation(
         benchmark_results, benchmark_ranks = syntheval_eval.merge_binary_target_results(
             benchmark_results, benchmark_ranks, ovr_results, ovr_ranks
         )
-    _write_or_remove(ovr_per_class, output_dir / "ovr_per_class.csv")
+    _write_table(ovr_per_class, output_dir / "ovr_per_class.csv")
 
     if eval_cfg.class_averaging == "binary" and eval_cfg.binary_target.enabled:
         binary_results, binary_ranks = syntheval_eval.run_binary_target_syntheval_evaluation(
@@ -202,7 +282,7 @@ def run_evaluation(
         xgb_params=eval_cfg.xgboost_params,
     )
     tstr_table = custom_eval.build_tstr_table(tstr_result)
-    _write_or_remove(tstr_table, output_dir / "tstr_holdout.csv")
+    _write_table(tstr_table, output_dir / "tstr_holdout.csv")
 
     privacy_result = custom_eval.run_privacy_evaluation(
         selected_datasets,
@@ -213,9 +293,9 @@ def run_evaluation(
         compute_cfg=cfg.compute,
     )
     privacy_attacks_table = (privacy_result or {}).get("attacks")
-    _write_or_remove(privacy_attacks_table, output_dir / "privacy_attacks.csv", index=False)
+    _write_table(privacy_attacks_table, output_dir / "privacy_attacks.csv", index=False)
     privacy_subgroups_table = (privacy_result or {}).get("subgroups")
-    _write_or_remove(privacy_subgroups_table, output_dir / "privacy_subgroups.csv", index=False)
+    _write_table(privacy_subgroups_table, output_dir / "privacy_subgroups.csv", index=False)
 
     fairness_gap_result = custom_eval.run_fairness_gap_evaluation(
         selected_datasets,
@@ -226,8 +306,8 @@ def run_evaluation(
         xgb_params=eval_cfg.xgboost_params,
     )
     fairness_gap_table = fairness_gaps.build_fairness_gap_table(fairness_gap_result)
-    _write_or_remove(fairness_gap_table, output_dir / "fairness_gaps.csv")
-    _write_or_remove(
+    _write_table(fairness_gap_table, output_dir / "fairness_gaps.csv")
+    _write_table(
         fairness_gaps.build_fairness_gap_detail(fairness_gap_result)
         if not fairness_gap_table.empty
         else None,
@@ -300,7 +380,7 @@ def run_evaluation(
                     "baselines' order alone",
                     untested,
                 )
-    _write_or_remove(
+    _write_table(
         primary.primary_table(combined) if "primary_spec" in combined.attrs else None,
         output_dir / primary.PRIMARY_FILENAME,
     )
@@ -333,7 +413,7 @@ def run_evaluation(
                 )
             except Exception as exc:  # noqa: BLE001 -- a check must never stop the evaluation
                 logger.warning("[checks] dependency rules could not be scored: %s", exc)
-    _write_or_remove(checks_table, output_dir / "checks.csv", index=False)
+    _write_table(checks_table, output_dir / "checks.csv", index=False)
 
     artifact_manifest = artifacts.persist_evaluation_artifacts(
         output_dir,
@@ -355,6 +435,7 @@ def run_evaluation(
         "ranking_summary": ranking_summary,
         "checks": checks_table,
         "artifact_manifest": str(artifact_manifest),
+        "superseded": [str(folder) for folder in superseded],
     }
 
     if eval_cfg.generate_report:

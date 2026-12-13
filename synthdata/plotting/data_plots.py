@@ -88,10 +88,12 @@ def save_data_plots(
         dataset.categorical_columns,
         category_orders=dataset.ordinal_category_orders,
     )
-    save_matplotlib_figure(fig1, output_dir / "data" / "column_distributions", dpi, formats)
+    save_matplotlib_figure(
+        fig1, output_dir / "data" / "column_distributions", dpi, formats, root=output_dir
+    )
 
     fig2 = plot_missingness(dataset.full_df, dataset.feature_columns)
-    save_matplotlib_figure(fig2, output_dir / "data" / "missingness", dpi, formats)
+    save_matplotlib_figure(fig2, output_dir / "data" / "missingness", dpi, formats, root=output_dir)
 
     import matplotlib.pyplot as plt
 

@@ -23,11 +23,12 @@ from synthdata.experiment import start_experiment
 from synthdata.generation import run_generation
 from synthdata.generation.pipeline import FAILURES_FILE, needs_imputed_data, read_failures
 from synthdata.generation.record import record_path
-from synthdata.utils import get_logger, set_global_seed
+from synthdata.utils import get_logger, one_archive_run, set_global_seed, superseded_folders
 
 logger = get_logger("run_generation")
 
 
+@one_archive_run
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Generate synthetic data via synthcity + TabPFN + TabPFGen, with optional Optuna HPO."
@@ -110,6 +111,13 @@ def main() -> None:
             "generation_record": str(record_path(experiment.generation_dir)),
             "models": sorted(synthetic_datasets),
             "failed_models": sorted(failures),
+            # Where this run moved what it replaced (sets fitted again, an
+            # earlier run's failures list, figures drawn again).
+            "superseded": [
+                str(folder)
+                for root in (experiment.generation_dir, experiment.plots_dir)
+                for folder in superseded_folders(root)
+            ],
         },
         n_models=len(synthetic_datasets),
         **(

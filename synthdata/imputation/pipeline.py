@@ -25,13 +25,26 @@ from synthdata.data import (
     migrate_legacy_imputation_layout,
 )
 from synthdata.experiment import imputation_output_dir
-from synthdata.utils import ensure_dir, get_logger, resolve_device
+from synthdata.utils import (
+    archive_superseded,
+    get_logger,
+    resolve_device,
+    start_archive_run,
+    versioned_write,
+)
 
 logger = get_logger(__name__)
 
 #: File name of the imputation reports under :func:`imputation_output_dir`.
 VALIDATION_REPORT_FILENAME = "imputation_validation_report.csv"
 DRIFT_REPORT_FILENAME = "imputation_drift.csv"
+
+
+#: Why imputed data went to ``superseded/``: experiments generated from it stay checkable.
+_REIMPUTED = (
+    "the data was imputed again (other source, split or imputation settings, or the cache "
+    "was not used) and came out different"
+)
 
 
 def _persist_decoded_imputed_splits(dataset: Dataset) -> None:
@@ -50,7 +63,8 @@ def _persist_decoded_imputed_splits(dataset: Dataset) -> None:
     paths = dataset.paths()
     for name, frame in decoded_frames.items():
         assert frame is not None  # checked above
-        frame.to_csv(paths[name], index=False)
+        with versioned_write(paths[name], dataset.data_dir, _REIMPUTED) as draft:
+            frame.to_csv(draft, index=False)
     logger.info(
         "Wrote ordinal-decoded imputed splits under %s (model-space caches remain in "
         "full_imputed.csv/train_imputed.csv/test_imputed.csv)",
@@ -398,6 +412,7 @@ def run_imputation(cfg: Config, dataset: Dataset) -> Dataset:
     rerunning correctly retrains instead of silently reusing stale imputed
     CSVs from before the change.
     """
+    start_archive_run()
     migrate_legacy_imputation_layout(dataset)
     legacy_drift = dataset.data_dir / DRIFT_REPORT_FILENAME
     if legacy_drift.is_file():
@@ -494,22 +509,35 @@ def run_imputation(cfg: Config, dataset: Dataset) -> Dataset:
         if search_imputed is not None:
             _report_drift(cfg, dataset, search_imputed, train_imputed)
 
-    ensure_dir(paths["full_imputed"].parent)
-    full_imputed.to_csv(paths["full_imputed"], index=False)
-    train_imputed.to_csv(paths["train_imputed"], index=False)
-    test_imputed.to_csv(paths["test_imputed"], index=False)
+    # Imputed data an earlier run left is what the experiments generated from
+    # it were trained and scored on: when this fit comes out different, the
+    # earlier files (with the cache key that says what they were made from)
+    # move to <data_dir>/superseded/<UTC time>/, they are not overwritten.
+    frames = {
+        "full_imputed": full_imputed,
+        "train_imputed": train_imputed,
+        "test_imputed": test_imputed,
+    }
     if search_imputed is not None:
-        ensure_dir(paths["search_imputed"].parent)
-        search_imputed.to_csv(paths["search_imputed"], index=False)
+        frames["search_imputed"] = search_imputed
     else:
-        paths["search_imputed"].unlink(missing_ok=True)
+        # A search-phase fill this run does not make (HPO is off now) must
+        # not be read as belonging to the new final fill.
+        archive_superseded(
+            [paths["search_imputed"]],
+            dataset.data_dir,
+            "search-phase imputed data of an earlier run; this run has no search phase",
+        )
+    for name, frame in frames.items():
+        with versioned_write(paths[name], dataset.data_dir, _REIMPUTED) as draft:
+            frame.to_csv(draft, index=False)
     cache_record["imputed_row_counts"] = {
         "full": len(full_imputed),
         "train": len(train_imputed),
         "test": len(test_imputed),
     }
-    with open(cache_key_path, "w") as f:
-        json.dump(cache_record, f, indent=2, sort_keys=True, default=str)
+    with versioned_write(cache_key_path, dataset.data_dir, _REIMPUTED) as draft:
+        draft.write_text(json.dumps(cache_record, indent=2, sort_keys=True, default=str))
     logger.info("Wrote imputation cache-key %s to %s", current_key[:16], cache_key_path)
 
     dataset.full_imputed_df = full_imputed
@@ -526,7 +554,8 @@ def _report_drift(
     """Write ``imputation_drift.csv`` and warn about columns above the threshold."""
     drift = imputation_drift(dataset, search_imputed, train_imputed)
     drift_path = imputation_output_dir(cfg) / DRIFT_REPORT_FILENAME
-    drift.to_csv(drift_path, index=False)
+    with versioned_write(drift_path, drift_path.parent, _REIMPUTED) as draft:
+        drift.to_csv(draft, index=False)
     high = drift[drift["drift"] > cfg.imputation.drift_warn_threshold]
     if not high.empty:
         logger.warning(
@@ -584,7 +613,8 @@ def save_validation_report(cfg: Config, dataset: Dataset) -> pd.DataFrame:
     """
     report = build_validation_report(cfg, dataset)
     path = imputation_output_dir(cfg) / VALIDATION_REPORT_FILENAME
-    report.to_csv(path, index=False)
+    with versioned_write(path, path.parent) as draft:
+        report.to_csv(draft, index=False)
     if report.empty:
         logger.info("Imputation validation: no feature had missing values. Report: %s", path)
         return report

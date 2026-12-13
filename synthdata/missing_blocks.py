@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from synthdata.utils import get_logger
+from synthdata.utils import get_logger, versioned_write
 
 logger = get_logger(__name__)
 
@@ -403,7 +403,8 @@ def save_blocks_report(cfg, dataset, output_dir: str | Path | None = None) -> pd
     )
     path = Path(output_dir or imputation_output_dir(cfg)) / BLOCKS_FILENAME
     path.parent.mkdir(parents=True, exist_ok=True)
-    table.to_csv(path, index=False)
+    with versioned_write(path, path.parent) as draft:
+        table.to_csv(draft, index=False)
     blocks = table[table["kind"] == "block"]
     logger.info(
         "Missingness patterns: %d block(s) covering %d column(s), %d other column(s); "

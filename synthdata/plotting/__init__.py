@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import gaussian_kde
 
-from synthdata.utils import ensure_dir, get_logger
+from synthdata.utils import ensure_dir, get_logger, versioned_write
 
 logger = get_logger(__name__)
 
@@ -142,27 +142,69 @@ def add_histogram_with_kde(
     )
 
 
-def save_matplotlib_figure(fig, path: str | Path, dpi: int = 150, formats=("png",)) -> None:
+#: Why a figure went to ``superseded/``: it was drawn again and came out different.
+_REDRAWN = "the figure was drawn again and came out different"
+
+
+#: Matplotlib writes the time of saving into these formats unless told not to.
+_UNDATED_METADATA = {"pdf": {"CreationDate": None}, "svg": {"Date": None}}
+
+
+def save_matplotlib_figure(
+    fig, path: str | Path, dpi: int = 150, formats=("png",), root: str | Path | None = None
+) -> None:
+    """Save ``fig`` as ``path`` with each suffix of ``formats``.
+
+    A figure an earlier run left under the same name is not overwritten: when
+    the new one differs it is moved to ``root/superseded/<UTC time>/`` first
+    (``root`` is the plots folder the figure belongs to; the figure's own
+    folder when not given), and when it is the same nothing changes.
+    """
+    import matplotlib
+
     path = Path(path)
     ensure_dir(path.parent)
     for fmt in formats:
         out = path.with_suffix(f".{fmt}")
-        fig.savefig(out, dpi=dpi, bbox_inches="tight")
+        # No creation time and fixed element ids in the file, so the same
+        # figure gives the same bytes and is not taken for a new one.
+        with (
+            versioned_write(out, root, _REDRAWN) as draft,
+            matplotlib.rc_context({"svg.hashsalt": "synthdata"}),
+        ):
+            fig.savefig(
+                draft,
+                dpi=dpi,
+                bbox_inches="tight",
+                format=fmt,
+                metadata=_UNDATED_METADATA.get(fmt),
+            )
         logger.info("Saved figure: %s", out)
 
 
-def save_plotly_figure(fig, path: str | Path, formats=("html",)) -> None:
+def _write_plotly_html(fig, out: Path, root) -> None:
+    # A fixed element id: Plotly's default is random, so the same figure
+    # would give other bytes on every run and always look redrawn.
+    with versioned_write(out, root, _REDRAWN) as draft:
+        fig.write_html(str(draft), div_id="synthdata-figure")
+
+
+def save_plotly_figure(
+    fig, path: str | Path, formats=("html",), root: str | Path | None = None
+) -> None:
     """Save a Plotly figure. Falls back to HTML if 'png'/'pdf' requested but
-    kaleido (the static-image exporter) isn't installed."""
+    kaleido (the static-image exporter) isn't installed. An earlier run's
+    figure is kept as :func:`save_matplotlib_figure` keeps it."""
     path = Path(path)
     ensure_dir(path.parent)
     for fmt in formats:
         out = path.with_suffix(f".{fmt}")
         try:
             if fmt == "html":
-                fig.write_html(str(out))
+                _write_plotly_html(fig, out, root)
             else:
-                fig.write_image(str(out))
+                with versioned_write(out, root, _REDRAWN) as draft:
+                    fig.write_image(str(draft), format=fmt)
             logger.info("Saved figure: %s", out)
         except (ValueError, ImportError) as exc:
             logger.warning(
@@ -172,5 +214,5 @@ def save_plotly_figure(fig, path: str | Path, formats=("html",)) -> None:
                 exc,
             )
             fallback = path.with_suffix(".html")
-            fig.write_html(str(fallback))
+            _write_plotly_html(fig, fallback, root)
             logger.info("Saved figure: %s", fallback)

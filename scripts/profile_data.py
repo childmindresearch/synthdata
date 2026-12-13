@@ -29,11 +29,12 @@ from synthdata.data import load_dataset
 from synthdata.dependencies import add_report_arguments, report_options
 from synthdata.generation.sidecar import resolve_env_dir
 from synthdata.missing_blocks import save_blocks_report
-from synthdata.utils import get_logger, set_global_seed
+from synthdata.utils import get_logger, one_archive_run, set_global_seed, versioned_write
 
 logger = get_logger("profile_data")
 
 
+@one_archive_run
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("--config", required=True, help="Path to the YAML config file.")
@@ -70,7 +71,8 @@ def main() -> None:
     )
     comparison = compare_skip_logic(blocks, dependencies)
     path = imputation_output_dir(cfg) / COMPARISON_FILENAME
-    comparison.to_csv(path, index=False)
+    with versioned_write(path, path.parent) as draft:
+        comparison.to_csv(draft, index=False)
     logger.info(
         "Skip logic found by: %s. See %s.", comparison["found_by"].value_counts().to_dict(), path
     )

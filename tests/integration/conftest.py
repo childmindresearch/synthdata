@@ -179,6 +179,16 @@ INDICATOR_ONLY = {
     "generation": {"synthcity": {"names": ["arf"]}},
 }
 
+#: One cheap model, twice, so a rerun can drop a replicate (see ``test_archived_outputs.py``).
+ARCHIVE = {
+    "experiment": {"id": "archive"},
+    "generation": {
+        "n_replicates": 2,
+        "synthcity": {"names": ["bayesian_network"]},
+        "hpo": {"enabled": False},
+    },
+}
+
 IMPUTATION = ("imputation",)
 IMPUTE_AND_GENERATE = ("imputation", "generation")
 FULL = ("imputation", "generation", "evaluation")
@@ -211,6 +221,9 @@ RUNS: dict[str, RunSpec] = {
     # Imputed splits only, for in-process evaluation of planted datasets.
     # MissForest here, so the imputer the baseline replaced stays covered.
     "imputed": RunSpec(IMPUTATION, {"imputation": {"method": "missforest"}}),
+    # A small experiment the archive test runs again with a changed config:
+    # one model without a search, two seed replicates, figures drawn.
+    "archive": RunSpec(overrides=ARCHIVE, plots=True),
 }
 
 
@@ -311,6 +324,11 @@ def indicator_only_run(pipeline_runs) -> PipelineRun:
 @pytest.fixture(scope="session")
 def cart_canary_run(pipeline_runs) -> PipelineRun:
     return pipeline_runs("cart_canary")
+
+
+@pytest.fixture(scope="session")
+def archive_run(pipeline_runs) -> PipelineRun:
+    return pipeline_runs("archive")
 
 
 @pytest.fixture(scope="session")

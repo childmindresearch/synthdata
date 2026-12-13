@@ -17,6 +17,7 @@ import pytest
 
 from scripts.run_evaluation import _load_synthetic_datasets
 from synthdata.config import HPOConfig
+from synthdata.data import file_fingerprint
 from synthdata.generation import record
 from synthdata.generation.hpo import (
     SCREENS,
@@ -30,6 +31,7 @@ from synthdata.generation.hpo import (
 )
 from synthdata.generation.pipeline import FAILURES_FILE, read_failures, run_generation
 from synthdata.generation.record import BUDGET_KEYS, RECORD_FILE, StaleOutputsError
+from synthdata.utils import SUPERSEDED_DIRNAME
 
 pytestmark = pytest.mark.unit
 
@@ -62,6 +64,11 @@ def one_model(make_config, make_dataset, mocker):
 
 def _output(cfg) -> Path:
     return Path(cfg.generation.output_dir)
+
+
+def _archived(cfg, relative: str) -> list[Path]:
+    """Copies of ``relative`` under the generation folder's ``superseded/<UTC time>/``."""
+    return sorted((_output(cfg) / SUPERSEDED_DIRNAME).glob(f"*/{relative}"))
 
 
 def _with_search(cfg, dataset, mocker, outcome):
@@ -432,9 +439,15 @@ def test_a_failed_forced_refit_leaves_the_old_set_out_of_evaluation(one_model, m
     assert run_generation(cfg, dataset) == {}
 
     assert "ctgan__rep1" in read_failures(_output(cfg))
-    # The earlier set is intact (it was made from the same data and settings),
-    # but it is not a result of this run, so evaluation does not score it.
-    assert csv.read_bytes() == before
+    # The earlier set is intact, but it is not a result of this run: it is
+    # kept in superseded/ next to the record that holds its SHA-256, out of
+    # the folder evaluation reads.
+    assert not csv.exists()
+    (kept,) = _archived(cfg, "ctgan__rep1.csv")
+    assert kept.read_bytes() == before
+    recorded = json.loads((kept.parent / RECORD_FILE).read_text())
+    assert recorded["datasets"]["ctgan__rep1"]["sha256"] == file_fingerprint(kept)
+    assert "force_retrain" in (kept.parent / "README.txt").read_text()
     assert not list(_output(cfg).glob("*.tmp"))
     assert _load_synthetic_datasets(_eval_cfg(_output(cfg)), dataset.full_df) == {}
 
@@ -490,9 +503,10 @@ def test_a_changed_set_whose_refit_failed_is_not_adopted_by_the_next_run(one_mod
         "synthdata.generation.pipeline.sc.fit_generate", side_effect=RuntimeError("out of memory")
     )
     assert run_generation(cfg, dataset) == {}
-    assert csv.read_bytes() == shortened and failing.call_count == 1
+    # The changed file is kept as evidence, out of the folder that is read.
+    assert not csv.exists() and failing.call_count == 1
+    assert [p.read_bytes() for p in _archived(cfg, "ctgan__rep1.csv")] == [shortened]
 
-    # The shortened file has no recorded hash now; it is still not cached data.
     assert run_generation(cfg, dataset) == {}
     assert failing.call_count == 2
     assert record.latest_datasets(_output(cfg)) == {}
@@ -574,8 +588,12 @@ def test_a_failed_refit_does_not_leave_the_earlier_shareable_copy(one_model, moc
     mocker.patch(
         "synthdata.generation.pipeline.sc.fit_generate", side_effect=RuntimeError("out of memory")
     )
+    before = released.read_bytes()
     assert run_generation(cfg, dataset) == {}
     assert not released.exists()
+    # Not deleted: the shareable copy of the earlier fit is kept with the set.
+    assert [p.read_bytes() for p in _archived(cfg, "released/ctgan__rep1.csv")] == [before]
+    assert len(_archived(cfg, "ctgan__rep1.csv")) == 1
 
 
 def test_folders_without_a_record_are_read_whole_with_a_warning(tmp_path, caplog):
@@ -803,3 +821,115 @@ def test_a_tabpfgen_search_without_a_completed_trial_only_drops_its_tuned_model(
     # Both untuned variants were made; the stage did not stop at the first search.
     assert sorted(result) == ["tabpfgen_custom__rep1", "tabpfgen_standard__rep1"]
     assert sorted(read_failures(_output(cfg))) == ["tabpfgen_custom_hpo", "tabpfgen_standard_hpo"]
+
+
+# ------------------------------------------------- earlier outputs are kept
+
+
+def test_shareable_copies_of_sets_a_run_no_longer_asks_for_leave_released(one_model):
+    """``released/`` holds the current sets only; nothing is deleted."""
+    cfg, dataset, fit = one_model
+    cfg.imputation.missing_indicators.remask_synthetic = True
+    dataset.missing_indicator_columns = {"score": "score_missing"}
+    cfg.generation.n_replicates = 2
+    run_generation(cfg, dataset)
+    released = _output(cfg) / "released"
+    second = (released / "ctgan__rep2.csv").read_bytes()
+
+    cfg.generation.n_replicates = 1
+    run_generation(cfg, dataset)
+
+    assert sorted(p.name for p in released.glob("*.csv")) == ["ctgan__rep1.csv"]
+    assert [p.read_bytes() for p in _archived(cfg, "released/ctgan__rep2.csv")] == [second]
+    # The scored set stays: it is recorded, and a run that asks for it again
+    # reads it from cache and writes its shareable copy again.
+    assert (_output(cfg) / "ctgan__rep2.csv").exists()
+    cfg.generation.n_replicates = 2
+    run_generation(cfg, dataset)
+    assert fit.call_count == 2
+    assert (released / "ctgan__rep2.csv").read_bytes() == second
+
+
+def test_a_rerun_that_changes_nothing_archives_nothing(one_model):
+    cfg, dataset, _ = one_model
+    cfg.imputation.missing_indicators.remask_synthetic = True
+    dataset.missing_indicator_columns = {"score": "score_missing"}
+    run_generation(cfg, dataset)
+    run_generation(cfg, dataset)
+    assert not (_output(cfg) / SUPERSEDED_DIRNAME).exists()
+
+
+def test_the_failures_of_an_earlier_run_are_kept_when_a_run_lists_its_own(one_model, mocker):
+    cfg, dataset, fit = one_model
+    fit.side_effect = RuntimeError("out of memory")
+    assert run_generation(cfg, dataset) == {}
+    first = (_output(cfg) / FAILURES_FILE).read_bytes()
+
+    fit.side_effect = lambda name, *args, **kwargs: dataset.train_df.assign(age=1.0)
+    assert list(run_generation(cfg, dataset)) == ["ctgan__rep1"]
+
+    assert not (_output(cfg) / FAILURES_FILE).exists()
+    assert [p.read_bytes() for p in _archived(cfg, FAILURES_FILE)] == [first]
+
+
+def test_best_params_that_are_replaced_or_dropped_are_kept(tmp_path):
+    from synthdata.generation.hpo import BestParamsCache
+
+    path = tmp_path / "hpo_best_params.json"
+    cache = BestParamsCache(path)
+    cache.set("synthcity", "ctgan", {"lr": 0.1})
+    cache.set("synthcity", "tvae", {"lr": 0.2})  # a first entry only adds to the file
+    cache.set("synthcity", "ctgan", {"lr": 0.1})  # the same value changes nothing
+    assert not (tmp_path / SUPERSEDED_DIRNAME).exists()
+
+    cache.set("synthcity", "ctgan", {"lr": 0.3})
+    (kept,) = (tmp_path / SUPERSEDED_DIRNAME).glob("*/hpo_best_params.json")
+    assert json.loads(kept.read_text())["synthcity"] == {"ctgan": {"lr": 0.1}, "tvae": {"lr": 0.2}}
+    # One copy per run: the state from before the run's first change.
+    cache.remove("synthcity", "tvae")
+    assert json.loads(kept.read_text())["synthcity"]["ctgan"] == {"lr": 0.1}
+    assert json.loads(path.read_text())["synthcity"] == {"ctgan": {"lr": 0.3}}
+
+
+def test_the_record_is_kept_as_it_was_before_a_run_changes_it(one_model):
+    cfg, dataset, _ = one_model
+    cfg.generation.n_replicates = 2
+    run_generation(cfg, dataset)
+    first = (_output(cfg) / RECORD_FILE).read_bytes()
+
+    cfg.generation.n_replicates = 1
+    run_generation(cfg, dataset)
+
+    assert json.loads((_output(cfg) / RECORD_FILE).read_text())["latest"]["n_replicates"] == 1
+    assert [p.read_bytes() for p in _archived(cfg, RECORD_FILE)] == [first]
+
+
+def test_figures_of_sets_a_run_no_longer_asks_for_leave_the_figure_folder(one_model):
+    cfg, dataset, _ = one_model
+    cfg.generation.n_replicates = 2
+    figures = Path(cfg.plots.output_dir) / "generation"
+
+    def draw(name, df, extra):
+        figures.mkdir(parents=True, exist_ok=True)
+        for suffix in ("", "_top_columns", "_filled"):
+            (figures / f"{name}{suffix}.png").write_text(name)
+        (figures / "column_differences.csv").write_text("column,ctgan__rep1,ctgan__rep2\n")
+        (figures / "notes.png").write_text("put there by hand")
+
+    run_generation(cfg, dataset, plot_callback=draw)
+    cfg.generation.n_replicates = 1
+    run_generation(cfg, dataset, plot_callback=draw)
+
+    assert sorted(p.name for p in figures.iterdir()) == [
+        "column_differences.csv",
+        "ctgan__rep1.png",
+        "ctgan__rep1_filled.png",
+        "ctgan__rep1_top_columns.png",
+        "notes.png",
+    ]
+    kept = (Path(cfg.plots.output_dir) / SUPERSEDED_DIRNAME).glob("*/generation/*.png")
+    assert sorted(p.name for p in kept) == [
+        "ctgan__rep2.png",
+        "ctgan__rep2_filled.png",
+        "ctgan__rep2_top_columns.png",
+    ]

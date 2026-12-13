@@ -38,7 +38,7 @@ from synthdata.data import load_dataset, load_imputed_splits
 from synthdata.generation import hpo as hpo_mod
 from synthdata.generation import synthcity_backend as sc
 from synthdata.imputation import run_imputation
-from synthdata.utils import ensure_dir, get_logger, resolve_device, set_global_seed
+from synthdata.utils import ensure_dir, get_logger, one_archive_run, resolve_device, set_global_seed
 
 logger = get_logger("profile_hpo")
 
@@ -168,6 +168,7 @@ def start_gpu_sampler(path: Path) -> subprocess.Popen | None:
     )
 
 
+@one_archive_run
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--config", required=True, help="Path to the YAML config file.")

@@ -818,8 +818,9 @@ class GenerationConfig:
     #: Base artifact root. Runtime stage paths are versioned under
     #: ``<output_dir>/<data.version or 'unversioned'>/<experiment-id>/``.
     output_dir: str = "output/dataset/synthetic_data"
-    #: Retrain and overwrite models whose synthetic CSV already exists in this
-    #: experiment (False reuses them, so a rerun only fills in what is missing).
+    #: Retrain models whose synthetic CSV already exists in this experiment
+    #: (False reuses them, so a rerun only fills in what is missing). The
+    #: earlier CSV is moved to ``superseded/<UTC time>/`` first, never deleted.
     #: Either way a rerun stops when the experiment's outputs were made from
     #: other data or settings (``generation_record.json``, see
     #: ``synthdata.generation.record``); this option does not override that.

@@ -10,6 +10,7 @@ two in step).
 """
 
 import json
+import re
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -19,7 +20,12 @@ import pandas as pd
 
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.primary import BEST_ANCHOR, COPY, MARGINALS
-from synthdata.utils import get_logger, split_replicate_name
+from synthdata.utils import (
+    archive_superseded,
+    get_logger,
+    split_replicate_name,
+    versioned_write,
+)
 
 logger = get_logger(__name__)
 
@@ -393,6 +399,15 @@ def build_model_card(
     return "\n".join(lines) + "\n"
 
 
+#: Why a report or card went to ``superseded/``: it was written again and came out different.
+_REWRITTEN = "written again from the same evaluation tables with other content"
+
+
+def _undated(card: str) -> str:
+    """``card`` without the day in its "Written by synthdata <version> on <day>" line."""
+    return re.sub(r"(Written by synthdata \S+ on )\d{4}-\d{2}-\d{2}", r"\1", card, count=1)
+
+
 def write_model_cards(
     cfg,
     dataset,
@@ -425,7 +440,23 @@ def write_model_cards(
     paths = []
     for model in models:
         path = folder / f"{model}.md"
-        path.write_text(build_model_card(model, cfg, dataset, combined, tables, experiment))
+        # Redrawing the report (synthdata-plot) writes the cards again: one that
+        # comes out different from the one on disk does not overwrite it.
+        card = build_model_card(model, cfg, dataset, combined, tables, experiment)
         paths.append(path)
+        # The same card but for the day it was written is the same card: it
+        # keeps the date of the run that first wrote it.
+        if path.exists() and _undated(path.read_text()) == _undated(card):
+            continue
+        with versioned_write(path, evaluation_dir, _REWRITTEN) as draft:
+            draft.write_text(card)
+    # A card describes this evaluation: one left for a model that is no longer
+    # ranked would show scores this run does not stand behind. It is evidence
+    # of that earlier evaluation, so it is archived, not deleted.
+    archive_superseded(
+        sorted(set(folder.glob("*.md")) - set(paths)),
+        evaluation_dir,
+        "the model is not ranked in this evaluation",
+    )
     logger.info("[model cards] wrote %d model cards to %s", len(paths), folder)
     return paths

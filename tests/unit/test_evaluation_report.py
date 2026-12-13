@@ -271,7 +271,8 @@ class TestBuildEvaluationReport:
         generation = Path(cfg.plots.output_dir) / "generation"
         generation.mkdir(parents=True)
         pd.DataFrame(
-            {"model_a": [0.02, 0.4, 0.05], "model_b": [0.01, 0.03, 0.02]},
+            # "dropped": a set of an earlier generation run, not evaluated now.
+            {"model_a": [0.02, 0.4, 0.05], "model_b": [0.01, 0.03, 0.02], "dropped": [0.9] * 3},
             index=pd.Index(["age", "income", "sex"], name="column"),
         ).to_csv(generation / "column_differences.csv")
         tall_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8 + (1000).to_bytes(4, "big")
@@ -283,6 +284,7 @@ class TestBuildEvaluationReport:
             build_evaluation_report(cfg, make_dataset(), _combined_table(), {}), "3. Utility"
         )
         assert "income (0.40)" in utility  # model_a's worst column
+        assert "dropped" not in utility
         assert utility.index("**model_b**") < utility.index("**model_a**")  # closest first
         assert (
             "![model_a: columns that differ most](../plots/generation/model_a_top_columns.png)"
@@ -394,6 +396,12 @@ def test_replicate_rows_fold_into_a_mean_and_interval():
     assert folded.loc["ctgan", "score"].startswith("0.600 [")
     assert folded.loc["ctgan", "link"] == "a"
     assert folded.loc["tvae", "score"] == "0.9" or folded.loc["tvae", "score"].startswith("0.9")
+    # Numbers held as objects (SynthEval's results in memory) fold the same way
+    # as after they are written and read back; text that happens to parse does not.
+    as_objects = table.astype({"score": object}).assign(label=["1", "2", "3", "4"])
+    refolded = _collapse_replicates(as_objects)
+    assert refolded.loc["ctgan", "score"] == folded.loc["ctgan", "score"]
+    assert refolded.loc["ctgan", "label"] == "1"
 
 
 def test_negative_primary_scores_are_named_against_their_floor():

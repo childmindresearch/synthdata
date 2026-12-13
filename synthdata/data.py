@@ -26,7 +26,7 @@ import pandas as pd
 from sklearn.model_selection import StratifiedGroupKFold
 
 from synthdata.config import Config, split_fold_count
-from synthdata.utils import ensure_dir, get_logger, git_commit
+from synthdata.utils import ensure_dir, get_logger, git_commit, versioned_write
 
 logger = get_logger(__name__)
 
@@ -1154,8 +1154,30 @@ def write_dataset_manifest(cfg: Config, dataset: Dataset) -> None:
         "last_loaded_at": datetime.now(UTC).isoformat(),
         "git_commit": git_commit(),
     }
-    with open(manifest_path, "w") as f:
-        json.dump(manifest, f, indent=2, default=str)
+    # The load time and commit are refreshed in place on every load. Anything
+    # else that differs says the folder now holds another dataset: the
+    # manifest that described the earlier one is kept (superseded/).
+    refreshed = ("last_loaded_at", "git_commit")
+    previous = None
+    if manifest_path.exists():
+        try:
+            previous = json.loads(manifest_path.read_text())
+        except (OSError, json.JSONDecodeError):
+            previous = None
+    current = json.loads(json.dumps(manifest, default=str))
+    same = previous is not None and all(
+        previous.get(key) == current.get(key)
+        for key in (set(previous) | set(current)) - set(refreshed)
+    )
+    if same:
+        manifest_path.write_text(json.dumps(manifest, indent=2, default=str))
+    else:
+        with versioned_write(
+            manifest_path,
+            dataset.data_dir,
+            "the dataset was loaded again with another source, schema, roles or split",
+        ) as draft:
+            draft.write_text(json.dumps(manifest, indent=2, default=str))
 
 
 def load_dataset(cfg: Config) -> Dataset:
@@ -1428,10 +1450,20 @@ def load_dataset(cfg: Config) -> Dataset:
     )
 
     paths = dataset.paths()
-    df.to_csv(paths["full"], index=False)
-    train_df.to_csv(paths["train"], index=False)
-    test_df.to_csv(paths["test"], index=False)
-    split_report.to_csv(data_dir / "split_report.csv", index=False)
+    # Every load writes the splits. The same data gives the same bytes and
+    # the files stay as they are; when the source, the cleaning or the split
+    # changed under the same data.version, the earlier files are what
+    # existing experiments were made from, so they move to
+    # <data_dir>/superseded/<UTC time>/ and are not overwritten.
+    changed = "the dataset was loaded again and its cleaned data or split came out different"
+    for path, frame in (
+        (paths["full"], df),
+        (paths["train"], train_df),
+        (paths["test"], test_df),
+        (data_dir / "split_report.csv", split_report),
+    ):
+        with versioned_write(path, data_dir, changed) as draft:
+            frame.to_csv(draft, index=False)
 
     write_dataset_manifest(cfg, dataset)
 

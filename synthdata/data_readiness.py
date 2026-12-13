@@ -22,7 +22,7 @@ import pandas as pd
 
 from synthdata.config import Config, DataReadinessConfig
 from synthdata.data import Dataset, identifier_like_columns
-from synthdata.utils import get_logger
+from synthdata.utils import get_logger, versioned_write
 
 logger = get_logger(__name__)
 
@@ -369,6 +369,7 @@ def save_readiness_report(cfg: Config, dataset: Dataset) -> pd.DataFrame | None:
         return None
     findings = assess(dataset, cfg.data.readiness)
     path = imputation_output_dir(cfg) / READINESS_FILENAME
-    findings.to_csv(path, index=False)
+    with versioned_write(path, path.parent) as draft:
+        findings.to_csv(draft, index=False)
     log_findings(findings, path)
     return findings
