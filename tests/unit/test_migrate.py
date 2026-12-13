@@ -1,0 +1,310 @@
+"""Unit tests for synthdata.layout and synthdata.migrate (the move into one folder per experiment)."""
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from synthdata import layout
+from synthdata.config import Config, _from_dict
+from synthdata.experiment import (
+    legacy_dataset_dirs,
+    legacy_experiment_paths,
+    load_experiment,
+    new_experiment_paths,
+    output_root,
+    version_root,
+)
+from synthdata.migrate import (
+    MIGRATION_MARKER,
+    MIGRATION_RECORD,
+    MigrationError,
+    Relocator,
+    legacy_experiment_ids,
+    migrate_dataset_outputs,
+    migrate_experiment,
+    move_latest_pointer,
+    plan_moves,
+)
+
+pytestmark = pytest.mark.unit
+
+STAMP = "20261201T000000Z"
+
+
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def _digests(root: Path) -> dict[str, list[str]]:
+    """SHA-256 -> relative paths, for every file under ``root`` (empty lock files left out)."""
+    found: dict[str, list[str]] = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path.name != ".lock":
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            found.setdefault(digest, []).append(path.relative_to(root).as_posix())
+    return found
+
+
+def _legacy_experiment(cfg, experiment_id: str) -> None:
+    """An experiment as synthdata before 0.46.0 left it, with an archive in two stage trees."""
+    old = legacy_experiment_paths(cfg, experiment_id)
+    tag = experiment_id
+    _write(old.generation_dir / "ctgan__rep1.csv", f"a\n{tag}\n")
+    _write(old.generation_dir / "released" / "ctgan__rep1.csv", f"a\nreleased {tag}\n")
+    _write(old.generation_dir / "synthcity_workspace" / "x.bkp", f"scratch {tag}")
+    _write(old.evaluation_dir / "combined_evaluation.csv", f"model\n{tag}\n")
+    _write(old.evaluation_dir / "syntheval_benchmark" / "b.csv", f"bench {tag}")
+    figure = "../../../plots/data_v_v1/exp_v_" + experiment_id + "/evaluation/radar.png"
+    _write(
+        old.evaluation_dir / "report.md",
+        f"# {tag}\n[card](model_cards/ctgan.md) ![radar]({figure}) "
+        "[set](../../../synthetic_data/data_v_v1/exp_v_"
+        + experiment_id
+        + "/released/ctgan__rep1.csv) [web](https://example.org/a) [top](#top)\n"
+        "[drift](../../../imputation/data_v_v1/drift_report.md)\n",
+    )
+    _write(old.evaluation_dir / "model_cards" / "ctgan.md", f"{tag} [report](../report.md)\n")
+    _write(old.plots_dir / "evaluation" / "radar.png", f"png {tag}")
+    # What an earlier rerun replaced, archived per stage tree under the same run time.
+    _write(old.evaluation_dir / "superseded" / STAMP / "report.md", f"old report {tag}")
+    _write(old.evaluation_dir / "superseded" / STAMP / "README.txt", "evaluation reasons\n")
+    _write(old.evaluation_dir / "superseded" / ".lock", "")
+    _write(old.plots_dir / "superseded" / STAMP / "evaluation" / "radar.png", f"old png {tag}")
+    _write(old.plots_dir / "superseded" / STAMP / "README.txt", "plots reasons\n")
+    _write(
+        old.manifest_path,
+        json.dumps({"dataset_name": cfg.name, "dataset_version": "v1", "runs": []}),
+    )
+    _write(old.config_dir / "config_snapshot.json", "{}")
+    _write(old.manifest_path.parent.parent / "latest.json", json.dumps({"experiment_id": tag}))
+
+
+def _dataset_outputs(cfg) -> None:
+    reports, plots = legacy_dataset_dirs(cfg)
+    _write(reports / "drift_report.md", "drift")
+    _write(plots / "data" / "missingness.png", "png")
+
+
+def _links(page: Path) -> list[Path]:
+    import re
+
+    return [
+        page.parent / target
+        for target in re.findall(r"\]\(([^)#\s]+)\)", page.read_text())
+        if "://" not in target
+    ]
+
+
+class TestLayoutHelpers:
+    def test_a_stage_folder_of_an_experiment_shares_the_experiment_folder(self, tmp_path):
+        root = tmp_path / "data_v_v1" / "exp_v_a"
+        for stage in layout.STAGE_FOLDERS:
+            assert layout.experiment_root(root / stage) == root
+            assert layout.archive_root(root / stage) == root
+            assert layout.cache_dir(root / stage) == root / "cache" / stage
+        assert layout.released_dir(root / "generation") == root / "released"
+        assert layout.report_path(root / "evaluation") == root / "report.md"
+
+    def test_any_other_folder_keeps_everything_inside_it(self, tmp_path):
+        # An experiment of the earlier layout, and a bare folder named like a stage.
+        for folder in (tmp_path / "evaluation" / "data_v_v1" / "exp_v_a", tmp_path / "evaluation"):
+            assert layout.experiment_root(folder) is None
+            assert layout.archive_root(folder) == folder
+            assert layout.cache_dir(folder) == folder
+            assert layout.released_dir(folder) == folder / "released"
+            assert layout.report_path(folder) == folder / "report.md"
+
+    def test_the_data_level_folders_share_one_archive(self, tmp_path):
+        dataset = tmp_path / "data_v_v1" / "dataset"
+        assert layout.archive_root(dataset / "reports") == dataset
+        assert layout.archive_root(dataset / "plots") == dataset
+        # A plots folder of an experiment is not a data-level folder.
+        assert layout.dataset_root(tmp_path / "exp_v_a" / "plots") is None
+
+
+class TestConfig:
+    def test_a_section_header_with_nothing_under_it_means_defaults(self):
+        cfg = _from_dict(Config, {"name": "x", "output_dir": "out", "plots": None})
+        assert cfg.plots.output_dir == str(Path("out") / "plots")
+
+    def test_explicit_stage_keys_are_kept_next_to_output_dir(self):
+        cfg = _from_dict(
+            Config, {"name": "x", "output_dir": "out", "evaluation": {"output_dir": "elsewhere"}}
+        )
+        assert cfg.evaluation.output_dir == "elsewhere"
+        assert cfg.generation.output_dir == str(Path("out") / "synthetic_data")
+
+
+class TestMigration:
+    def _migrate(self, cfg, experiment_ids):
+        relocator = Relocator(cfg, legacy_experiment_ids(cfg))
+        migrate_dataset_outputs(cfg, relocator)
+        for experiment_id in experiment_ids:
+            migrate_experiment(cfg, experiment_id, relocator)
+        move_latest_pointer(cfg)
+
+    def test_two_experiments_move_without_losing_or_changing_a_file(self, make_config):
+        cfg = make_config(data_version="v1")
+        _legacy_experiment(cfg, "a")
+        _legacy_experiment(cfg, "b")
+        _dataset_outputs(cfg)
+        root = output_root(cfg)
+        before = _digests(root)
+
+        self._migrate(cfg, ["a", "b"])
+
+        after = _digests(root)
+        # Every earlier file is still there with its bytes; the only files whose
+        # bytes are new are the rewritten report and the merged README files.
+        missing = {paths[0] for digest, paths in before.items() if digest not in after}
+        assert missing == set()
+        for experiment_id in ("a", "b"):
+            new = new_experiment_paths(cfg, experiment_id)
+            assert new.root is not None
+            assert (new.root / "report.md").is_file()
+            assert (
+                (new.root / "released" / "ctgan__rep1.csv")
+                .read_text()
+                .endswith(f"released {experiment_id}\n")
+            )
+            assert (new.root / "cache" / "generation" / "synthcity_workspace" / "x.bkp").is_file()
+            assert (new.root / "cache" / "evaluation" / "syntheval_benchmark" / "b.csv").is_file()
+            assert (new.root / "plots" / "evaluation" / "radar.png").is_file()
+            assert new.manifest_path.is_file()
+            assert (new.config_dir / "config_snapshot.json").is_file()
+            assert not (new.config_dir / MIGRATION_MARKER).exists()
+            # The two stage archives of one run are one archive, with the paths
+            # the files would have had in the experiment folder.
+            archive = new.root / "superseded" / STAMP
+            assert (archive / "report.md").read_text() == f"old report {experiment_id}"
+            assert (archive / "plots" / "evaluation" / "radar.png").is_file()
+            readme = (archive / "README.txt").read_text()
+            assert "evaluation reasons" in readme and "plots reasons" in readme
+            assert (archive / "README.evaluation.txt").read_text() == "evaluation reasons\n"
+            assert (archive / "README.plots.txt").read_text() == "plots reasons\n"
+        # Nothing is left where the earlier layout had it.
+        for name in ("synthetic_data", "evaluation", "plots", "experiments", "imputation"):
+            assert not (root / name).exists(), name
+        assert json.loads((version_root(cfg) / "latest.json").read_text())["experiment_id"] == "b"
+        assert load_experiment(cfg).root == new_experiment_paths(cfg, "b").root
+
+    def test_links_point_at_the_new_places_and_the_page_as_written_is_kept(self, make_config):
+        cfg = make_config(data_version="v1")
+        _legacy_experiment(cfg, "a")
+        _dataset_outputs(cfg)
+        as_written = legacy_experiment_paths(cfg, "a").evaluation_dir / "report.md"
+        text_as_written = as_written.read_text()
+
+        self._migrate(cfg, ["a"])
+
+        new = new_experiment_paths(cfg, "a")
+        assert new.root is not None
+        report = new.root / "report.md"
+        text = report.read_text()
+        assert "(evaluation/model_cards/ctgan.md)" in text
+        assert "(plots/evaluation/radar.png)" in text
+        assert "(released/ctgan__rep1.csv)" in text
+        assert "(../dataset/reports/drift_report.md)" in text
+        assert "(https://example.org/a)" in text and "(#top)" in text
+        assert all(target.exists() for target in _links(report))
+        card = new.evaluation_dir / "model_cards" / "ctgan.md"
+        assert "(../../report.md)" in card.read_text()
+        assert all(target.exists() for target in _links(card))
+        kept = [
+            path
+            for path in (new.root / "superseded").glob("*/report.md")
+            if path.read_text() == text_as_written
+        ]
+        assert len(kept) == 1
+        record = json.loads((new.config_dir / MIGRATION_RECORD).read_text())[-1]
+        assert any(name.endswith("report.md") for name in record["links_rewritten_in"])
+        assert {"from", "to"} == set(record["moved"][0])
+
+    def test_one_experiment_can_move_while_another_stays(self, make_config):
+        cfg = make_config(data_version="v1")
+        _legacy_experiment(cfg, "a")
+        _legacy_experiment(cfg, "b")  # the latest pointer names b
+
+        self._migrate(cfg, ["a"])
+
+        assert legacy_experiment_ids(cfg) == ["b"]
+        stays = legacy_experiment_paths(cfg, "b")
+        assert (stays.evaluation_dir / "report.md").is_file() and stays.manifest_path.is_file()
+        # The pointer still names an experiment of the earlier layout, so it stays.
+        assert not (version_root(cfg) / "latest.json").exists()
+        assert load_experiment(cfg).id == "b" and load_experiment(cfg).root is None
+
+    def test_a_dry_run_changes_nothing(self, make_config):
+        cfg = make_config(data_version="v1")
+        _legacy_experiment(cfg, "a")
+        _dataset_outputs(cfg)
+        before = _digests(output_root(cfg))
+        relocator = Relocator(cfg, ["a"])
+
+        planned = migrate_dataset_outputs(cfg, relocator, dry_run=True)
+        planned += migrate_experiment(cfg, "a", relocator, dry_run=True)
+
+        assert planned and _digests(output_root(cfg)) == before
+
+    def test_nothing_is_moved_over_an_existing_folder_or_file(self, make_config):
+        cfg = make_config(data_version="v1")
+        _legacy_experiment(cfg, "a")
+        new = new_experiment_paths(cfg, "a")
+        assert new.root is not None
+        relocator = Relocator(cfg, ["a"])
+        old = legacy_experiment_paths(cfg, "a")
+        _write(new.root / "report.md", "someone else's")
+        before = _digests(output_root(cfg))
+
+        with pytest.raises(MigrationError, match="already exists"):
+            migrate_experiment(cfg, "a", relocator)
+        with pytest.raises(MigrationError, match="already exists"):
+            plan_moves(relocator, [old.evaluation_dir], [])
+
+        assert _digests(output_root(cfg)) == before
+
+    def test_an_interrupted_migration_is_finished_by_running_it_again(
+        self, make_config, monkeypatch
+    ):
+        import synthdata.migrate as migrate
+
+        cfg = make_config(data_version="v1")
+        _legacy_experiment(cfg, "a")
+        _dataset_outputs(cfg)
+        root = output_root(cfg)
+        before = _digests(root)
+        relocator = Relocator(cfg, ["a"])
+        with pytest.raises(MigrationError, match="data-level outputs"):
+            migrate_experiment(cfg, "a", relocator)
+        migrate_dataset_outputs(cfg, relocator)
+        real_rewrite = migrate.rewrite_links
+        calls = []
+
+        def fail_on_second_page(*args, **kwargs):
+            calls.append(args[0])
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return real_rewrite(*args, **kwargs)
+
+        monkeypatch.setattr(migrate, "rewrite_links", fail_on_second_page)
+        with pytest.raises(KeyboardInterrupt):
+            migrate_experiment(cfg, "a", relocator)
+        new = new_experiment_paths(cfg, "a")
+        assert new.root is not None and (new.config_dir / MIGRATION_MARKER).is_file()
+        monkeypatch.setattr(migrate, "rewrite_links", real_rewrite)
+
+        migrate_experiment(cfg, "a", relocator)
+
+        assert not (new.config_dir / MIGRATION_MARKER).exists()
+        after = _digests(root)
+        assert {p[0] for d, p in before.items() if d not in after} == set()
+        # The report, rewritten before the interruption, was not rewritten a second time.
+        report, card = new.root / "report.md", new.evaluation_dir / "model_cards" / "ctgan.md"
+        assert "(evaluation/model_cards/ctgan.md)" in report.read_text()
+        assert all(target.exists() for target in (*_links(report), *_links(card)))
+        record = json.loads((new.config_dir / MIGRATION_RECORD).read_text())
+        assert len(record) == 1 and len(record[0]["links_rewritten_in"]) == 2

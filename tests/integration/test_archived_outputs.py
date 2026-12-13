@@ -143,13 +143,16 @@ def test_links_of_the_current_and_the_archived_report_resolve(rerun):
         assert not broken, (page, broken)
     # The archived report was written in the experiment folder, and its archive
     # keeps the paths files had there. So each of its links is a file the first
-    # run wrote, found in the same archive, or (when no later run replaced it)
-    # still at that path in the experiment folder.
+    # run wrote, found in the same archive, or (when its run did not replace
+    # it) still at that path in the experiment folder, or at that path in the
+    # archive of the later run that did replace it.
     (archived,) = (run.experiment_root / SUPERSEDED_DIRNAME).glob("*/report.md")
+    archives = sorted((run.experiment_root / SUPERSEDED_DIRNAME).glob("*/"))
     for target in _links(archived):
         in_archive = (archived.parent / target).exists()
         in_place = (run.experiment_root / target).exists()
-        assert in_archive or in_place, target
+        archived_later = any((folder / target).exists() for folder in archives)
+        assert in_archive or in_place or archived_later, target
         inside = (run.experiment_root / target).resolve().is_relative_to(run.experiment_root)
         if inside and not target.endswith("/") and (run.experiment_root / target).is_file():
             relative = (run.experiment_root / target).resolve().relative_to(run.experiment_root)

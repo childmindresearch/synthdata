@@ -4,6 +4,51 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.46.0 (2026-12-13)
+
+Everything one experiment produces is now in one folder, `<output_dir>/data_v_<version>/exp_v_<id>/`, with a subfolder per stage. Until now the same experiment was spread over four parallel trees (`synthetic_data/`, `evaluation/`, `plots/`, `experiments/`). No metric or generator changes, no golden re-record. **Existing experiments keep working where they are**; nothing is moved unless you run the new `synthdata-migrate-layout`. Configs written for earlier versions still load.
+
+### Changed
+
+- **Output layout.** New experiments are written as
+
+  ```
+  <output_dir>/data_v_<version>/
+    latest.json
+    dataset/reports/, dataset/plots/, dataset/superseded/     about the data, shared by every experiment
+    exp_v_<id>/
+      report.md, released/, manifest.json, config/
+      generation/, evaluation/, plots/
+      cache/generation/, cache/evaluation/
+      superseded/<UTC time>/
+  ```
+
+  Where files went: `synthetic_data/.../exp_v_<id>/` is `generation/`, with `released/` on top of the experiment folder and `synthcity_workspace/` and `gpu_slots/` in `cache/generation/`. `evaluation/.../exp_v_<id>/` is `evaluation/`, with `report.md` on top and `syntheval_benchmark/` and `synthcity_workspace/` in `cache/evaluation/`. `plots/.../exp_v_<id>/` is `plots/`. `experiments/.../manifest.json` is `manifest.json`, the config snapshots are in `config/`, and `latest.json` is in the data-version folder. `imputation/data_v_<version>/` is `dataset/reports/` and `plots/data_v_<version>/dataset/` is `dataset/plots/`. File names inside the stage folders are unchanged. `data/` and `<output_dir>/logs/` are unchanged.
+- **One config key for the output root: `output_dir`** (for example `output/sim`). The three configs in `configs/` use it. `generation.output_dir`, `evaluation.output_dir` and `plots.output_dir` are still read: a config without `output_dir` gets the folder above `generation.output_dir` as its root, which is where such configs put everything. Those three keys now only say where an experiment from before 0.46.0 has its stage trees.
+- **One archive per experiment.** `superseded/<UTC time>/` (0.45.0) is now one folder per experiment, one for `dataset/` and one in the data folder, instead of one in every stage tree. What a rerun replaced is together under the paths it had in the experiment folder, so an archived `report.md` sits next to the tables, model cards and evaluation figures it links, and those links open from the archive. The report's file index has one row for it. `manifest.json` lists each folder once.
+- **Results and cache are apart.** A stage folder holds results only; scratch and checkpoints are in `cache/`, which can be deleted at the cost of computing again.
+- **Model cards link the report by its real relative path** (`../../report.md` in the new layout).
+- The run dashboard, `synthdata-plot`, the report and the model cards find an experiment's folders through one function (`experiment.experiment_paths`), for both layouts.
+
+### Added
+
+- **`synthdata-migrate-layout`** moves experiments from before 0.46.0, and the data-level reports and figures of their data version, into the new layout (`--experiment-id`, `--all`, `--dry-run`). It deletes and overwrites nothing and refuses to run while a `synthdata-run` holds the output root. More than a move, and recorded: links in `report.md` and the model cards are rewritten for the new places, with the pages as the run wrote them kept in `superseded/<UTC time>/`; the archives of the stage trees are merged into the experiment's one archive, each `README.txt` kept and appended to the merged one; every move is listed in `config/layout_migration.json` and the manifest gets a `layout_migration` entry. An interrupted migration leaves `layout_migration.in_progress.json` behind, and the same command finishes it.
+- `synthdata/layout.py` describes the tree and answers, from a stage folder alone, where its shareable copies, report, cache and archive are, for either layout.
+
+### Fixed
+
+- A config section with nothing under it (`plots:` after its only key was removed) stopped the config from loading with an unrelated error. It now means the section's defaults.
+- `verify_native_syntheval_artifacts` (run by `synthdata-plot`) looked for SynthEval's figures only at the absolute path recorded at evaluation time, so an experiment folder that was moved or copied failed the check. It now falls back to the experiment's current figures folder; the files are still compared by SHA-256.
+
+### Assumptions and limits
+
+- An experiment counts as "from before 0.46.0" when its one folder does not exist and its manifest or a non-empty generation or evaluation tree of the earlier layout does. A data version whose reports or figures are in the earlier folders (`imputation/data_v_<version>/`, `plots/data_v_<version>/dataset/`) keeps using them, also for new experiments, until `synthdata-migrate-layout` is run; the report links them where they are.
+- `<output_dir>/logs/` stays outside the experiments: a log is one `synthdata-run`, starts before the experiment exists and can cover a run that fails before generation.
+- Not rewritten by the migration: paths inside earlier `manifest.json` entries, logs, saved dashboard pages and archived reports and model cards. They describe the run that wrote them; `layout_migration.json` maps the earlier places to the new ones.
+- The earlier layout's `latest.json` is moved once the experiment it names has moved. If a newer experiment already wrote the new pointer, the earlier file is left where it is.
+- The migration needs the config the experiments were run with (same `data.version`, same output folders). It was tested on the integration fixture (an experiment with a second evaluation and its archives), not on a real multi-day experiment; run it with `--dry-run` first.
+- A link in an archived report to a file that its run did not replace (a generation figure, the data reports, the data folder) is not inside the archive: it is the same path seen from the experiment folder.
+
 ## 0.45.0 (2026-12-13)
 
 Outputs are evidence, so a rerun no longer deletes or overwrites what an earlier run of the same experiment or dataset version wrote. What a run replaces, or no longer produces, is moved to a `superseded/<UTC time>/` folder next to where it was, with a `README.txt` that lists each file and why it was moved. The folders the pipeline and the report read hold the current run's outputs only. No config key changes, no metric changes, no golden re-record. Results of a first run are unchanged; a rerun needs more disk space than before (see "Disk space").

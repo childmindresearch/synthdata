@@ -596,7 +596,7 @@ def test_model_cards_cover_every_candidate_and_are_linked(pipeline_run):
     # Filled from the run: the tuned settings, the baselines next to the model.
     assert '"n_iter"' in card and "`baseline_train_copy`" in card and "n/a | n/a" not in card
     report = (pipeline_run.report_path).read_text()
-    assert "(model_cards/ctgan_hpo.md)" in report
+    assert "(evaluation/model_cards/ctgan_hpo.md)" in report
 
 
 def test_dependency_rules_are_scored_per_model_and_on_the_holdout(pipeline_run):

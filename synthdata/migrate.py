@@ -47,6 +47,9 @@ logger = get_logger(__name__)
 
 #: File that lists what a migration moved.
 MIGRATION_RECORD = "layout_migration.json"
+#: Written before the first move and removed after the record is: while it is
+#: there the migration was interrupted, and the same command finishes it.
+MIGRATION_MARKER = "layout_migration.in_progress.json"
 _README = "README.txt"
 #: Recomputable folders of the earlier layout's stage trees (now under ``cache/<stage>/``).
 _CACHE_FOLDERS = {
@@ -234,13 +237,14 @@ def _prune_empty(folder: Path, stop: Path) -> None:
     The lock file of the folder's emptied archive goes with it: it is an empty
     file that only serializes writers and is made again on demand.
     """
-    archive = folder / SUPERSEDED_DIRNAME
-    if archive.is_dir() and all(inner.name == ".lock" for inner in archive.iterdir()):
-        (archive / ".lock").unlink(missing_ok=True)
     if folder.is_dir():
         for inner in sorted(folder.rglob("*"), reverse=True):
             if inner.is_dir() and not any(inner.iterdir()):
                 inner.rmdir()
+    archive = folder / SUPERSEDED_DIRNAME
+    if archive.is_dir() and all(inner.name == ".lock" for inner in archive.iterdir()):
+        (archive / ".lock").unlink(missing_ok=True)
+        archive.rmdir()
     while folder != stop and stop in folder.parents:
         if not folder.is_dir() or any(folder.iterdir()):
             break
@@ -300,24 +304,47 @@ def legacy_experiment_ids(cfg: Config) -> list[str]:
     )
 
 
-def _record(path: Path, cfg: Config, moves: list[Move], rewritten: list[Path]) -> None:
+def _shown(path: Path, root: Path) -> str:
+    path = path.resolve()
+    return path.relative_to(root).as_posix() if root in path.parents else str(path)
+
+
+def _begin(marker: Path, cfg: Config, planned: list[Move]) -> dict:
+    """The state of the migration ``marker`` belongs to, written before anything moves.
+
+    An interrupted migration leaves the marker behind with what it planned and
+    which pages it already rewrote; the next run reads it and goes on from there.
+    """
+    if marker.is_file():
+        return json.loads(marker.read_text())
     root = output_root(cfg).resolve()
+    state = {
+        "started_at": datetime.now(UTC).isoformat(),
+        "paths_relative_to": str(root),
+        "moved": [{"from": _shown(m.source, root), "to": _shown(m.target, root)} for m in planned],
+        "links_rewritten_in": [],
+    }
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps(state, indent=2))
+    return state
 
-    def shown(p: Path) -> str:
-        p = p.resolve()
-        return p.relative_to(root).as_posix() if root in p.parents else str(p)
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    earlier = json.loads(path.read_text()) if path.exists() else []
-    earlier.append(
-        {
-            "migrated_at": datetime.now(UTC).isoformat(),
-            "paths_relative_to": str(root),
-            "moved": [{"from": shown(m.source), "to": shown(m.target)} for m in moves],
-            "links_rewritten_in": [shown(p) for p in rewritten],
-        }
-    )
-    path.write_text(json.dumps(earlier, indent=2))
+def _note_moves(marker: Path, cfg: Config, state: dict, moves: list[Move]) -> None:
+    """Add moves that were not planned one by one (the archives' README files) to ``state``."""
+    root = output_root(cfg).resolve()
+    for move in moves:
+        entry = {"from": _shown(move.source, root), "to": _shown(move.target, root)}
+        if entry not in state["moved"]:
+            state["moved"].append(entry)
+    marker.write_text(json.dumps(state, indent=2))
+
+
+def _finish(marker: Path, record: Path, state: dict) -> None:
+    """Add the finished migration to ``record`` and drop the marker (bookkeeping of this module)."""
+    earlier = json.loads(record.read_text()) if record.exists() else []
+    earlier.append({"migrated_at": datetime.now(UTC).isoformat(), **state})
+    record.write_text(json.dumps(earlier, indent=2))
+    marker.unlink()
 
 
 def migrate_dataset_outputs(cfg: Config, relocator: Relocator, dry_run: bool = False) -> list[Move]:
@@ -325,9 +352,10 @@ def migrate_dataset_outputs(cfg: Config, relocator: Relocator, dry_run: bool = F
     reports, plots = legacy_dataset_dirs(cfg)
     new_dataset = version_root(cfg) / layout.DATASET_DIRNAME
     trees = [tree for tree in (reports, plots) if tree.is_dir()]
-    if not trees:
+    marker = new_dataset / MIGRATION_MARKER
+    if not trees and not marker.is_file():
         return []
-    if new_dataset.exists():
+    if new_dataset.exists() and not marker.is_file():
         raise MigrationError(
             f"{new_dataset} already exists next to data-level outputs of the earlier layout "
             f"({', '.join(str(t) for t in trees)}); move those by hand or remove the empty folder"
@@ -335,13 +363,16 @@ def migrate_dataset_outputs(cfg: Config, relocator: Relocator, dry_run: bool = F
     planned = plan_moves(relocator, trees, [])
     if dry_run:
         return planned
+    state = _begin(marker, cfg, planned)
     done = []
     for move in planned:
         done += _move(move.source, move.target)
-    done += _merge_readmes([("reports", reports), ("plots", plots)], new_dataset)
+    readmes = _merge_readmes([("reports", reports), ("plots", plots)], new_dataset)
+    _note_moves(marker, cfg, state, readmes)
+    done += readmes
     for tree in trees:
         _prune_empty(tree, output_root(cfg))
-    _record(new_dataset / MIGRATION_RECORD, cfg, done, [])
+    _finish(marker, new_dataset / MIGRATION_RECORD, state)
     logger.info("[migrate] data-level outputs: %d entries moved to %s", len(done), new_dataset)
     return done
 
@@ -349,16 +380,27 @@ def migrate_dataset_outputs(cfg: Config, relocator: Relocator, dry_run: bool = F
 def migrate_experiment(
     cfg: Config, experiment_id: str, relocator: Relocator, dry_run: bool = False
 ) -> list[Move]:
-    """Move one experiment of the earlier layout into its own folder; returns the moves."""
+    """Move one experiment of the earlier layout into its own folder; returns the moves.
+
+    The data-level outputs move first (:func:`migrate_dataset_outputs`): the
+    report links them, and its links are rewritten for their new place.
+    """
+    waiting = [tree for tree in legacy_dataset_dirs(cfg) if tree.is_dir()]
+    if waiting and not dry_run:
+        raise MigrationError(
+            f"The data-level outputs ({', '.join(str(t) for t in waiting)}) are still in the "
+            "earlier layout; they are moved before an experiment that links them"
+        )
     old = legacy_experiment_paths(cfg, experiment_id)
     new = new_experiment_paths(cfg, experiment_id)
     assert new.root is not None
-    if new.root.exists():
+    marker = new.config_dir / MIGRATION_MARKER
+    if new.root.exists() and not marker.is_file():
         raise MigrationError(f"{new.root} already exists; experiment '{experiment_id}' not moved")
     trees = [old.generation_dir, old.evaluation_dir, old.plots_dir]
     files = [old.manifest_path, *sorted(old.config_dir.glob("config_snapshot*.json"))]
     planned = plan_moves(relocator, trees, files)
-    if not planned:
+    if not planned and not marker.is_file():
         raise MigrationError(
             f"No outputs of experiment '{experiment_id}' in the layout before 0.46.0 "
             f"(looked in {old.generation_dir}, {old.evaluation_dir}, {old.plots_dir})"
@@ -367,11 +409,19 @@ def migrate_experiment(
         return planned
     # The pages whose links change, by the place they are written in today.
     old_report = layout.report_path(old.evaluation_dir)
-    old_cards = sorted((old.evaluation_dir / "model_cards").glob("*.md"))
+    old_cards = sorted(
+        {
+            old.evaluation_dir / "model_cards" / card.name
+            for folder in (old.evaluation_dir, new.evaluation_dir)
+            for card in (folder / "model_cards").glob("*.md")
+        }
+    )
+    state = _begin(marker, cfg, planned)
+    root = output_root(cfg).resolve()
     done = []
     for move in planned:
         done += _move(move.source, move.target)
-    done += _merge_readmes(
+    readmes = _merge_readmes(
         [
             (layout.GENERATION, old.generation_dir),
             (layout.EVALUATION, old.evaluation_dir),
@@ -379,18 +429,20 @@ def migrate_experiment(
         ],
         new.root,
     )
+    _note_moves(marker, cfg, state, readmes)
+    done += readmes
     for folder in (*trees, old.config_dir):
         _prune_empty(folder, output_root(cfg))
-    rewritten = []
     for old_page in (old_report, *old_cards):
         page = relocator.new_place(old_page)
-        if (
-            page is not None
-            and page.is_file()
-            and rewrite_links(page, old_page, relocator, new.evaluation_dir)
-        ):
-            rewritten.append(page)
-    _record(new.config_dir / MIGRATION_RECORD, cfg, done, rewritten)
+        # A page an interrupted migration already rewrote is not read as if it were in its old place.
+        if page is None or not page.is_file() or _shown(page, root) in state["links_rewritten_in"]:
+            continue
+        if rewrite_links(page, old_page, relocator, new.evaluation_dir):
+            state["links_rewritten_in"].append(_shown(page, root))
+            marker.write_text(json.dumps(state, indent=2))
+    rewritten = state["links_rewritten_in"]
+    _finish(marker, new.config_dir / MIGRATION_RECORD, state)
     logger.info(
         "[migrate] experiment %s: %d entries moved to %s, links rewritten in %d page(s)",
         experiment_id,
