@@ -149,6 +149,7 @@ def test_no_file_is_lost_and_the_earlier_trees_are_gone(migration):
         "plots",
         "released",
         "report.md",
+        "sensitivity_index.csv",
         SUPERSEDED_DIRNAME,
     ]
     assert {"reports", "plots", "layout_migration.json"} <= {
