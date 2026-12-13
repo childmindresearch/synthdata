@@ -30,6 +30,8 @@ pytestmark = pytest.mark.unit
         ("data", "split_report.csv", REAL_DETAIL),
         ("data", "dataset_manifest.json", AGGREGATE),
         ("imputation", "data_readiness.csv", AGGREGATE),
+        ("generation", "generation_record.json", AGGREGATE),
+        ("generation", "generation_record.json.lock", NO_DATA),
         ("imputation", "data_readiness_levels.csv", REAL_DETAIL),
         ("imputation", "missing_blocks.csv", REAL_DETAIL),
         ("imputation", "missing_blocks_summary.csv", AGGREGATE),

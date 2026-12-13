@@ -43,3 +43,20 @@ def test_tuned_sets_of_a_search_with_no_passing_trial_are_skipped(tmp_path):
     datasets = _load_synthetic_datasets(cfg, reference)
 
     assert sorted(datasets) == ["ctgan__rep1", "tvae__rep1", "tvae_hpo__rep1"]
+
+
+def test_a_table_this_evaluation_did_not_produce_is_removed(tmp_path):
+    # The report and model cards read these files back: one left by an earlier
+    # evaluation of the same experiment would be shown as this run's.
+    import pandas as pd
+
+    from synthdata.evaluation import _write_or_remove
+
+    path = tmp_path / "privacy_attacks.csv"
+    _write_or_remove(pd.DataFrame({"model": ["a"], "risk": [0.1]}), path, index=False)
+    assert pd.read_csv(path)["risk"].tolist() == [0.1]
+    for nothing in (None, pd.DataFrame()):
+        path.write_text("model,risk\nold,0.9\n")
+        _write_or_remove(nothing, path, index=False)
+        assert not path.exists()
+    _write_or_remove(None, path)  # nothing to remove: no error

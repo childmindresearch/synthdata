@@ -4,11 +4,14 @@ For each enabled model family, generates a default synthetic dataset and,
 if ``generation.hpo.enabled``, an Optuna-tuned ``*_hpo`` variant. Everything is
 cached to CSV under ``generation.output_dir`` (skip regeneration unless
 ``generation.force_retrain``), and best hyperparameters are cached to a shared
-JSON file (see :class:`synthdata.generation.hpo.BestParamsCache`).
+JSON file (see :class:`synthdata.generation.hpo.BestParamsCache`). The stage
+first checks that what is cached was made from the current data and settings
+(see :mod:`synthdata.generation.record`) and stops if it was not.
 """
 
 import contextlib
 import copy
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -19,8 +22,13 @@ from filelock import FileLock
 from synthdata import gpu_slots
 from synthdata.compute import logged_usage, resolve_workers, run_per_model
 from synthdata.config import Config
-from synthdata.data import Dataset, in_reference_order, read_like, remask_synthetic
-from synthdata.generation import cart_fill, class_quota, numeric_format
+from synthdata.data import (
+    Dataset,
+    in_reference_order,
+    read_like,
+    remask_synthetic,
+)
+from synthdata.generation import cart_fill, class_quota, numeric_format, record
 from synthdata.generation import hpo as hpo_mod
 from synthdata.generation import synthcity_backend as sc
 from synthdata.generation import tabpfn_backend as tpfn
@@ -246,6 +254,10 @@ def _run_unit_workers(cfg: Config, dataset: Dataset, device: str) -> dict:
         )
         if not gen_cfg.continue_on_model_failure:
             raise RuntimeError(message)
+        stale = [e for e in run.failures.values() if str(e).startswith("StaleOutputsError")]
+        if stale:
+            # Not one model's failure: stored outputs cannot be trusted.
+            raise record.StaleOutputsError(stale[0].split(": ", 1)[-1])
         logger.error("[generation] %s; continuing with the other models", message)
         for name, error in run.failures.items():
             _record_failure(gen_cfg.output_dir, name, str(error)[:300])
@@ -305,6 +317,10 @@ def run_generation(
     :data:`FAILURES_FILE` and skipped, and the other models carry on; the
     error is raised only when the option is off. ``_worker`` marks a call
     from one model's process (the parent clears the failures file).
+
+    Raises :class:`synthdata.generation.record.StaleOutputsError` before any
+    work when the output folder holds datasets, studies or best params made
+    from other data or settings (a reused experiment id after a change).
     """
     if dataset.train_imputed_df is None and needs_imputed_data(cfg.generation):
         raise RuntimeError(
@@ -319,7 +335,10 @@ def run_generation(
     gen_cfg = cfg.generation
     hpo_mod.mark_stage_start()
     output_dir = ensure_dir(gen_cfg.output_dir)
+    units = generation_units(gen_cfg)
     if not _worker:
+        # Before anything is read from the folder or written to it.
+        record.check_and_record(cfg, dataset, output_dir, units)
         (output_dir / FAILURES_FILE).unlink(missing_ok=True)
 
     @contextlib.contextmanager
@@ -327,6 +346,9 @@ def run_generation(
         """Log and record a failure of ``name`` and carry on (unless the option is off)."""
         try:
             yield
+        except record.StaleOutputsError:
+            # Not one model's failure: the stored outputs cannot be trusted.
+            raise
         except Exception as exc:
             if not gen_cfg.continue_on_model_failure:
                 raise
@@ -344,7 +366,6 @@ def run_generation(
     # With more than one compute worker, every unit (a model with its HPO
     # search and tuned fits, or one TabPFN variant) runs in its own process;
     # this process then only collects and plots their results.
-    units = generation_units(gen_cfg)
     n_columns = len(dataset.train_df.columns)
     if (
         not _worker
@@ -504,10 +525,42 @@ def run_generation(
             name,
         )
 
-    def _run_search(tuned_name, *args, **kwargs):
+    def _run_search(tuned_name, study_name, *args, **kwargs):
         """``hpo.run_study``, its use logged as the tuned model's "HPO search"."""
         with logged_usage(tuned_name, "HPO search"):
-            return hpo_mod.run_study(*args, **kwargs)
+            return hpo_mod.run_study(
+                study_name,
+                *args,
+                fingerprint=record.search_fingerprint(output_dir, study_name.removeprefix("hpo_")),
+                **kwargs,
+            )
+
+    def _search_is_cached(family, name):
+        """Whether ``name``'s best params are cached and stand for a finished search.
+
+        An empty entry counts only when the stored study shows why the search
+        has no best trial (``hpo.fallback_is_final``); one left by a search
+        that crashed or ran out of time (written by an older version) is searched again.
+        """
+        if not best_params.has(family, name):
+            return False
+        study_name = f"hpo_{name}"
+        hpo_mod.check_stored_study(
+            gen_cfg.hpo, output_dir, study_name, record.search_fingerprint(output_dir, name)
+        )
+        if best_params.get(family, name) or hpo_mod.fallback_is_final(
+            gen_cfg.hpo, output_dir, study_name
+        ):
+            return True
+        logger.warning(
+            "[%s_hpo] the cached best params are empty and the stored study has no completed "
+            "trial and no headroom skip: the earlier search crashed or ran out of time, so "
+            "the entry is dropped and the search is resumed",
+            name,
+        )
+        # Otherwise evaluation would still read it as "no trial passed".
+        best_params.remove(family, name)
+        return False
 
     def _read_cached(name, path):
         """The cached set at ``path``, or None (with a warning) when it must be refitted.
@@ -550,11 +603,19 @@ def run_generation(
     def _build_one(name, replicate_seed, build_fn, top_up=True):
         path = output_dir / f"{name}.csv"
         if path.exists() and not gen_cfg.force_retrain:
-            df = _read_cached(name, path)
+            trusted, reason = record.cache_is_trusted(output_dir, name, path)
+            if trusted:
+                df = _read_cached(name, path)
+            else:
+                logger.warning(
+                    "[%s] not using %s as cached data: %s; refitting", name, path, reason
+                )
+                df = None
             if df is not None:
                 logger.info("[%s] using cached synthetic data at %s", name, path)
                 synthetic_datasets[name] = df
                 _write_released(name, df, overwrite=False, replicate_seed=replicate_seed)
+                record.record_dataset(output_dir, name, path)
                 return df
 
         logger.info(
@@ -563,6 +624,11 @@ def run_generation(
             n_samples,
             replicate_seed,
         )
+        # A set left by an earlier fit is not this run's result if the fit fails.
+        record.forget_dataset(output_dir, name)
+        # Nor is its shareable copy: the fit below writes a new one.
+        for stale in (f"{name}.csv", f"{name}_recorded_values.csv"):
+            (output_dir / "released" / stale).unlink(missing_ok=True)
         # Backends without a seed argument draw from the global RNGs.
         set_global_seed(replicate_seed)
         # One row per fit on the run dashboard's resource table.
@@ -592,7 +658,14 @@ def run_generation(
                 _record_class_sampling(name, report)
         df = numeric_format.apply_format(df, _numeric_format())
         df = in_reference_order(df, dataset.train_df)
-        df.to_csv(path, index=False)
+        # Written whole or not at all: an interrupted write never leaves a
+        # shortened CSV that reads as a valid, smaller dataset.
+        partial = path.with_name(f"{path.name}.tmp")
+        df.to_csv(partial, index=False)
+        os.replace(partial, path)
+        # Recorded at once: if the shareable copy below fails, the fit is not lost
+        # (a rerun reads this CSV from cache and only writes the copy again).
+        record.record_dataset(output_dir, name, path)
         _write_released(name, df, overwrite=True, replicate_seed=replicate_seed)
         synthetic_datasets[name] = df
         base, replicate = split_replicate_name(name)
@@ -664,7 +737,7 @@ def run_generation(
             # A failed search skips the tuned model only; the untuned one is kept.
             with _skip_on_failure(f"{name}_hpo"):
                 if gen_cfg.hpo.enabled and hpo_mod.model_budget(gen_cfg.hpo, name)[0] > 0:
-                    if not best_params.has("synthcity", name):
+                    if not _search_is_cached("synthcity", name):
                         assert hpo_eval_fn is not None  # synthcity models read imputed data
                         objective = sc.build_synthcity_objective(
                             name,
@@ -801,44 +874,45 @@ def run_generation(
                 gen_cfg.hpo.enabled
                 and hpo_mod.model_budget(gen_cfg.hpo, "tabpfgen_standard")[0] > 0
             ):
-                if not best_params.has("tabpfgen", "tabpfgen_standard"):
-                    objective = tpfgen.build_tabpfgen_standard_objective(
-                        dataset.require_imputed(
-                            dataset.search_train_imputed_df, "search_train_imputed_df"
-                        ),
-                        dataset.feature_columns,
-                        dataset.categorical_columns,
-                        dataset.target_column,
-                        hpo_n_samples,
-                        hpo_mod.epoch_range(
-                            gen_cfg.hpo, "tabpfgen_standard", tpfgen.SGLD_STEP_RANGE
-                        ),
-                        eval_fn,
-                    )
-                    params = _run_search(
-                        "tabpfgen_standard_hpo",
-                        "hpo_tabpfgen_standard",
-                        objective,
-                        gen_cfg.hpo,
-                        output_dir,
-                        seed,
-                        headroom=getattr(eval_fn, "headroom", None),
-                    )
-                    best_params.set("tabpfgen", "tabpfgen_standard", params)
-                params = best_params.get("tabpfgen", "tabpfgen_standard")
+                with _skip_on_failure("tabpfgen_standard_hpo"):
+                    if not _search_is_cached("tabpfgen", "tabpfgen_standard"):
+                        objective = tpfgen.build_tabpfgen_standard_objective(
+                            dataset.require_imputed(
+                                dataset.search_train_imputed_df, "search_train_imputed_df"
+                            ),
+                            dataset.feature_columns,
+                            dataset.categorical_columns,
+                            dataset.target_column,
+                            hpo_n_samples,
+                            hpo_mod.epoch_range(
+                                gen_cfg.hpo, "tabpfgen_standard", tpfgen.SGLD_STEP_RANGE
+                            ),
+                            eval_fn,
+                        )
+                        params = _run_search(
+                            "tabpfgen_standard_hpo",
+                            "hpo_tabpfgen_standard",
+                            objective,
+                            gen_cfg.hpo,
+                            output_dir,
+                            seed,
+                            headroom=getattr(eval_fn, "headroom", None),
+                        )
+                        best_params.set("tabpfgen", "tabpfgen_standard", params)
+                    params = best_params.get("tabpfgen", "tabpfgen_standard")
 
-                _cached_or_build(
-                    "tabpfgen_standard_hpo",
-                    lambda seed, count, params=params: tpfgen.generate_tabpfgen_standard(
-                        dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df"),
-                        dataset.feature_columns,
-                        dataset.categorical_columns,
-                        dataset.target_column,
-                        count,
-                        tabpfgen_params=params,
-                        relabel_with_classifier=True,
-                    ),
-                )
+                    _cached_or_build(
+                        "tabpfgen_standard_hpo",
+                        lambda seed, count, params=params: tpfgen.generate_tabpfgen_standard(
+                            dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df"),
+                            dataset.feature_columns,
+                            dataset.categorical_columns,
+                            dataset.target_column,
+                            count,
+                            tabpfgen_params=params,
+                            relabel_with_classifier=True,
+                        ),
+                    )
 
         if "custom" in gen_cfg.tabpfgen.variants:
             _cached_or_build(
@@ -855,43 +929,46 @@ def run_generation(
             )
 
             if gen_cfg.hpo.enabled and hpo_mod.model_budget(gen_cfg.hpo, "tabpfgen_custom")[0] > 0:
-                if not best_params.has("tabpfgen", "tabpfgen_custom"):
-                    objective = tpfgen.build_tabpfgen_custom_objective(
-                        dataset.require_imputed(
-                            dataset.search_train_imputed_df, "search_train_imputed_df"
-                        ),
-                        dataset.feature_columns,
-                        dataset.categorical_columns,
-                        dataset.target_column,
-                        hpo_n_samples,
-                        hpo_mod.epoch_range(gen_cfg.hpo, "tabpfgen_custom", tpfgen.SGLD_STEP_RANGE),
-                        eval_fn,
-                        seed=seed,
-                    )
-                    params = _run_search(
-                        "tabpfgen_custom_hpo",
-                        "hpo_tabpfgen_custom",
-                        objective,
-                        gen_cfg.hpo,
-                        output_dir,
-                        seed,
-                        headroom=getattr(eval_fn, "headroom", None),
-                    )
-                    best_params.set("tabpfgen", "tabpfgen_custom", params)
-                params = best_params.get("tabpfgen", "tabpfgen_custom")
+                with _skip_on_failure("tabpfgen_custom_hpo"):
+                    if not _search_is_cached("tabpfgen", "tabpfgen_custom"):
+                        objective = tpfgen.build_tabpfgen_custom_objective(
+                            dataset.require_imputed(
+                                dataset.search_train_imputed_df, "search_train_imputed_df"
+                            ),
+                            dataset.feature_columns,
+                            dataset.categorical_columns,
+                            dataset.target_column,
+                            hpo_n_samples,
+                            hpo_mod.epoch_range(
+                                gen_cfg.hpo, "tabpfgen_custom", tpfgen.SGLD_STEP_RANGE
+                            ),
+                            eval_fn,
+                            seed=seed,
+                        )
+                        params = _run_search(
+                            "tabpfgen_custom_hpo",
+                            "hpo_tabpfgen_custom",
+                            objective,
+                            gen_cfg.hpo,
+                            output_dir,
+                            seed,
+                            headroom=getattr(eval_fn, "headroom", None),
+                        )
+                        best_params.set("tabpfgen", "tabpfgen_custom", params)
+                    params = best_params.get("tabpfgen", "tabpfgen_custom")
 
-                _cached_or_build(
-                    "tabpfgen_custom_hpo",
-                    lambda seed, count, params=params: tpfgen.generate_tabpfgen_custom(
-                        dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df"),
-                        dataset.feature_columns,
-                        dataset.categorical_columns,
-                        dataset.target_column,
-                        count,
-                        seed=seed,
-                        sgld_params=params,
-                    ),
-                )
+                    _cached_or_build(
+                        "tabpfgen_custom_hpo",
+                        lambda seed, count, params=params: tpfgen.generate_tabpfgen_custom(
+                            dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df"),
+                            dataset.feature_columns,
+                            dataset.categorical_columns,
+                            dataset.target_column,
+                            count,
+                            seed=seed,
+                            sgld_params=params,
+                        ),
+                    )
 
     # ------------------------------------------------------------------
     # TabularARGN (imputed train split; its own environment, no HPO)

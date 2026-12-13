@@ -4,7 +4,7 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
-## 0.38.0 (2026-12-10)
+## 0.43.0 (2026-12-13)
 
 Every output file now has a sensitivity tier, and the files meant to leave the data environment no longer show small counts or rare level names. No metric, rank or synthetic dataset changes; results stay comparable and no golden re-record is needed. A resumed experiment gets a second `config_snapshot_<hash>.json`, because the config has a new section.
 
@@ -30,6 +30,131 @@ Every output file now has a sensitivity tier, and the files meant to leave the d
 
 - Plots of real columns and the log-disparity pages still draw every level, value and count; they are labelled `real-detail` instead of being pooled or masked, since that would hide the rare-level and small-subgroup failures they exist to show.
 - Small-count suppression hides the count itself only. A count can sometimes still be worked out from a total, so check an export against your data environment's rules (see the manual, "What is safe to share", and `docs/verification.md`, "Output disclosure").
+
+## 0.42.0 (2026-12-10)
+
+Four imputation fixes from the 2026-12-09 pipeline review. Imputed data changes, so the imputation cache is rebuilt on the next run, results need a new experiment id and the golden run needs re-recording. Reasons and evidence are in `docs/verification.md` (Imputation table).
+
+### Fixed
+
+- **miceforest (default imputer): holdout gaps no longer move training fills.** The kernel got a model for a column that is complete in train only when the tuning or holdout rows had a gap or an unseen category there, and those extra models shifted its random draws, so every imputed training value changed, as with another seed. Every feature column now always gets a model. On the simulated clinical dataset imputation takes about 1.25 times as long and 1.4 times the memory. All miceforest fills change as with a new seed.
+- **missforest: gaps in a column that is complete in the fit rows are predicted.** Such gaps in tuning or holdout rows were filled with the column median alone, which for a nominal column with more than two levels meant the alphabetically first level in every gap. Every column now has a forest (scikit-learn's default), which takes longer on tables with many complete columns.
+- **Rounding touches imputed cells only.** `imputation.round_rules` and `round_to_int_default` used to round recorded values as well; with the default `round_to_int_default: true`, a continuous column without a rule became whole numbers in every row. Recorded values are now kept as recorded. A warning names columns that get whole-number fills next to recorded decimals. The training rows decide which columns become integer columns. A warning names feature columns that are still missing after imputation. With `tabimpute`, recorded cells are put back after the model returns, as the other imputers do.
+- **Outlier masking (`data.outlier_zscore_threshold`, opt-in) uses search-train statistics.** The mean and standard deviation came from all rows before the split, holdout included. They now come from the search-train rows after the split, and the rule is applied to every row. The log reports counts and no longer prints masked values. An outlier column that is also a stratification column is now an error at load, and a column with a single value in the search-train rows is skipped with a warning.
+
+### Changed
+
+- The imputation cache key has a revision field, so imputed files written by earlier versions are rebuilt.
+- `docs/user-manual.md`, `docs/verification.md`, the config docstrings and AGENTS.md describe the behaviour above. No config key or output file was added, renamed or removed.
+
+### Needs running
+
+- Golden re-record on the Linux GPU box (the default imputer's fills changed).
+## 0.41.0 (2026-12-10)
+
+Four fixes to the hyperparameter search, from the 2026-12 pipeline review and the code review of its fixes. **Tuned models (`<model>_hpo`) change for every search run with `objective: auto`, the default**: after the random start-up trials, the sampler now uses their scores (first item below). Untuned models and all metrics are unchanged. Use a new experiment id to compare tuned models with earlier runs; a study started by an earlier version keeps the old behaviour for its start-up trials if resumed. The golden references are not expected to move (the fixture's searches consist of start-up trials only, hold no unsearched values that differ from the plugin defaults and are not resumed); the golden check on the Linux GPU box should confirm it.
+
+### Fixed
+
+- **With `objective: auto`, the search now learns from its start-up trials.** The start-up trials run in a separate study and are copied into the main one. The copies lacked the constraint values Optuna's constrained TPE sampler reads, so it ranked every start-up trial, whatever its score, below any later trial that passed the screens (Optuna warned "Trial N does not have constraint values"). The first guided trials were therefore not drawn towards the best start-up settings. The copies now carry their screen results in the form Optuna stores them. A search with a fixed objective (`tstr_macro_auprc` and the like) was not affected.
+- **A tuned model narrowed with `hpo.search_params` is refitted with the settings its best trial was scored with.** Hyperparameters left out of the list are held at the library default during the search, with the training length capped at the top of `hpo.epoch_ranges`. Those held values were not saved with the best settings, so the final fit of `<model>_hpo` fell back to the plugin's own training length (for example 2000 epochs for CTGAN where the trials ran at most 150). The search now stores every held value on the trial (`held_params`) and returns it with the best settings. `hpo_best_params.json` and the model cards therefore also list the values the search always holds (ARF `delta` and `early_stop`, PATE-GAN `generator_n_iter`); these equal the plugin defaults, so those models are unchanged. An entry saved in `hpo_best_params.json` by an earlier version for a model in `search_params` still lacks the held values: use a new experiment id.
+- **A resumed search no longer repeats its earlier random trials.** Optuna stores the trials but not the position of the sampler's random stream, and the sampler was created with the config seed on every start. A search that was stopped and resumed (or extended with a larger `n_trials`) drew the first run's random settings again, value for value, so a short search could spend its remaining budget on repeats. On resume the sampler is now seeded from the seed and the number of trials the study already holds. A resumed search is reproducible for the same stopping point but is not the same as an uninterrupted one; the log says so when a search continues a stored study.
+- **With `objective: auto`, a failed start-up trial is no longer replaced by a repeat.** The start-up trials run in a separate study whose sampler has the same seed as the main one. When one of them failed, the main search was still short of its start-up count and drew the first start-up settings again. The main search gets a new random stream in that case.
+
+### Tests
+
+- Unit tests for the fixes: copied start-up trials carry constraint values and Optuna no longer warns; the best settings equal what the best trial was fitted with for every tuned synthcity model with and without `search_params`, through the top-k refit too; resumed, twice-resumed and start-up-interrupted searches have no repeated trial, also when the start-up study and the main study hold the same number of trials; an uninterrupted search is checked against plain Optuna with the config seed.
+
+## 0.40.0 (2026-12-10)
+
+Fixes to the ranking and the evaluation stage from the pipeline review of 2026-12-09. No config key changes. Rankings can change (see each item), so use a new experiment id to compare with earlier runs; the golden reference needs re-recording on the Linux GPU machine. Every method change is in `docs/verification.md` (rows "Baseline-anchored scores", "Ranking noise", "Missing metrics in the ranking", "holdout TSTR", "TSTS", "Anonymeter", "Baseline output checks", "Tables left by an earlier evaluation").
+
+### Fixed
+
+- **A failed primary metric could outrank a completed one.** A model that lacked a primary metric scored 0 on it, the worse baseline. Anchored scores can be negative, so a model whose fit failed came out ahead of a model that completed the metric below that baseline. A missing metric now scores the lowest value any dataset of the run obtained on it, and at most 0, in the scores and in every bootstrap draw.
+- **The baseline separation test had no noise for the Anonymeter risks.** A primary metric is anchored only when its two baselines differ beyond noise. The Anonymeter risks were not recomputed per bootstrap draw, so with one seed replicate their baseline gap was one fixed number and any gap in the right order passed, however small; the anchored score then divided by it. Each draw now takes new attack and control success counts from binomials at the observed rates and recomputes the risk with Anonymeter's formulas, centred on the reported risk. An Anonymeter metric whose baselines are within that noise is left out of the primary scores, as the other metrics already were, and intervals and ties now include this noise.
+- **`synthdata-plot` replaced the bootstrap ranking in `report.md`.** The plot stage rebuilt the report without the saved ranking and recomputed Student-t intervals and Welch ties, so the report disagreed with `ranking_summary.csv`, the model cards and the dashboard. The report now reads `ranking_summary.csv` back (when it matches the evaluation table's models and scores). "Models evaluated" in a rewritten report lists the evaluated datasets, baselines included, not the generation folder.
+- **Bootstrap demographic parity error on another scale than its point value.** The bootstrap averaged over the classes up to the highest predicted one, per model; the point estimate averages over every class. When the highest class was never predicted, bootstrap values were larger and models were not comparable. Fairness intervals and ties can change in that case; point scores do not.
+- **Tables from an earlier evaluation were shown as the current run's.** Optional tables (`tstr_holdout.csv`, `privacy_attacks.csv`, `privacy_subgroups.csv`, `fairness_gaps.csv`, `fairness_gaps_by_group.csv`, `ovr_per_class.csv`, `primary_metrics.csv`, `checks.csv`) were never removed, so after re-evaluating an experiment with an evaluator off the report and model cards read the old file. An evaluation now deletes each of these files it has nothing to write for.
+- **Integer codes stored as floats were read as other categories.** TSTR, the fairness gaps, log disparity and the exact-copy check compared category codes as text or hashes, so `1` and `1.0` did not match and a nominal feature could be lost for the holdout rows. Evaluation now casts synthetic numeric columns to the real dtype when no value changes (and warns about columns it cannot cast), and the TSTR encoder treats `1.0` and `1` as one label. No shipped generator is known to trigger this.
+- **A TSTS failure removed the model's TSTR.** One synthetic row with a missing or unseen target made the unranked TSTS step raise, which discarded the already computed holdout TSTR and scored the model's primary utility metric as missing. TSTS now runs on the rows with a valid target, and a failure leaves only TSTS empty. A synthetic dataset collapsed to one class has no TSTS; it used to read as a perfect 1.0.
+- **Baseline checks were silent when a baseline was missing.** The three baseline checks in `checks.csv` wrote no row when a baseline or score was absent, and a train copy that no privacy metric had scored passed "lowest privacy" because its missing metrics scored 0. A check that cannot run for a configured baseline now writes a `warn` row saying why.
+- **Train copy and Anonymeter targets were drawn from the same random stream.** With `generation.n_samples` below the train size, the first replicate of `baseline_train_copy` contained every attack target, which raised its Anonymeter risks (the privacy anchor). The copy is now drawn from its own stream. Runs with `n_samples: null` keep the same rows in the copy, in another order.
+
+### Added
+
+- **`noise_model` in `primary_metrics.csv`**, and a line under the primary-metric table of the report: which noise each primary metric carries in the bootstrap (`holdout resample`, `attack sampling`, `seed replicates only`, `none`, or `bootstrap off`). The report flags, under "Read with care", a metric whose scale was accepted on the baselines' order alone.
+- **Property tests** (`tests/unit/test_properties.py`) for the dtype cast and the category labels.
+- **Attack counts in `privacy_attacks.csv`**: `n_attacks`, `n_success`, `n_control_attacks`, `n_control_success`, `confidence_level`.
+
+### Known limit (documented, not changed)
+
+- **`corr_mat_diff` has no noise model of its own.** It compares the synthetic data with the train split, so the holdout resample does not apply, and recomputing it on resampled rows is not feasible on wide data. With one seed replicate its baselines' separation rests on their order. Open item in `docs/verification.md`; the report flags it per run.
+
+## 0.39.0 (2026-12-10)
+
+A reused experiment id can no longer mix outputs made from different data or settings. **A rerun that used to carry on may now stop**: if you changed the seed, the split, the imputation or a generation setting and reran under the same `--experiment-id`, generation stops and names what changed; start a new experiment id. Results of a clean run are unchanged and no golden re-record is needed. No config key changes.
+
+### Fixed
+
+- **Stale cached outputs on a rerun.** Synthetic CSVs, Optuna studies and best params were found again by file name only, so a rerun under the same experiment id after changing the seed, the split, the imputation, `generation.n_samples`, `match_class_prior`, the HPO objective, screens or search space silently reused the old ones next to new ones. The generate stage now writes `generation_record.json` in the experiment's generation folder (fingerprints of the splits and the imputed data, a digest of the column roles, the run-wide settings and each model's fit and search settings) and checks it at the start of every rerun. On a difference it stops with `StaleOutputsError` before fitting anything, lists each difference as recorded -> current, and leaves the folder untouched. Trial and time budgets, the model list, `n_replicates`, `force_retrain`, `compute` and paths may still change between runs. See "What a rerun checks" in the user manual.
+- **Evaluation scored every CSV in the folder.** After lowering `n_replicates` or removing a model, the older sets were still evaluated and averaged in; after a failed forced refit, the model's earlier set was scored while the report listed the model as failed. Evaluation, `synthdata-plot` and the report's file index now read only the recorded sets that belong to the latest generation run's models and replicates, and name the ones they skip. Sets an interrupted rerun had not reached yet are still read.
+- **Evaluation on a split the synthetic data was not made from.** `synthdata-evaluate` stops when the split or the imputed data it loads differ from those recorded at generation, since a holdout drawn afterwards can contain rows the generators were fitted on.
+- **A crashed or timed-out search was cached as "none passed".** A search that ended without one completed trial (every trial crashed or was pruned, or `stage_time_limit_hours` left it no time) stored empty best params, so it was never resumed and the model was reported as if its trials had failed the screens. It now counts as a failed search: `<model>_hpo` is listed in `generation_failures.json` with the reason (`SearchIncomplete`), nothing is cached and a rerun resumes the search (when every trial of the budget ran and failed, the message says to fix the cause and raise `n_trials` instead). A search that is out of time before its first trial stores nothing, so the rerun starts it as a new search, library defaults first. With `generation.continue_on_model_failure: false` the run stops there. The TabPFGen searches are now skipped on failure like the synthcity ones, instead of ending the stage. An empty entry left by an older version is dropped when its study has no completed trial and no headroom skip.
+- **Shortened or altered synthetic CSVs.** Each CSV is written to a temporary file and moved into place, so an interrupted run cannot leave a shortened file that reads as a smaller dataset. Its SHA-256 is recorded; generation refits a cached CSV whose bytes changed, and evaluation refuses it. A CSV the record does not list (a set whose refit failed or was interrupted, or a file copied into the folder) is not taken for cached data either: generation fits that set again, with a warning that says why. The exception is a CSV that was already in a folder taken over from an older version (see Limits). The shareable copy in `released/` of a set that is fitted again is removed before the fit, so a failed refit does not leave the earlier copy there.
+
+### Added
+
+- **`generation_record.json`** (generation folder of each experiment; listed in the report's file index and in the `generation` entry of `manifest.json`). It holds fingerprints and settings only: no column names, levels or data values.
+- **`search_fingerprint`** attribute on each Optuna study, so a `hpo.storage` shared between experiments is checked too.
+
+### Limits
+
+- An experiment started with an older version has no record: its outputs are reused as they are, with a warning, and the record is marked `unverified`. This covers the CSVs in the folder at that moment (listed under `adopted`), not files added later.
+- Resuming with a newer synthdata version is warned about and recorded, not refused.
+- A `hpo.best_params_path` you set yourself is used as given, and the device or machine is not part of the check.
+
+### Changed
+
+- **AGENTS.md**: the "stale Optuna studies" pitfall is replaced by the rule the code now enforces, with what to do when adding a setting or reading synthetic CSVs; the layout lists `generation/record.py`.
+
+## 0.38.0 (2026-12-10)
+
+Fix: evaluation looked patients up for the wrong rows whenever it read the imputed data from the cache, which is what `synthdata-evaluate` always does. Only datasets with `data.patient_id_column` set are affected. Metric values computed per row are unchanged; the results listed below change, so reports from earlier versions are not comparable for them. Re-run evaluation (no need to re-run imputation or generation; SynthEval recomputes its cached results once, because the cache is keyed on the frames including their row labels).
+
+### Fixed
+
+- **Row labels of the cached imputed frames** (`data.load_imputed_splits`): the imputed CSVs are saved without their row labels, and on reload only the HPO frame got them back. The train, holdout and full frames came back numbered from 0, so every lookup of `patient_ids` by those labels returned the patients of other rows, without an error. The loader now restores the labels of the split each frame fills (or of its complete cases when `imputation.enabled: false`) and ignores a cache whose row counts fit neither, with a warning. What this corrects:
+  - **Ranking bootstrap** (`evaluation.ranking_bootstrap`): holdout rows were resampled in clusters that were not the holdout's patients, so the rank intervals, rank probabilities and score intervals did not reflect the patient-level resampling they are documented to use.
+  - **TSTS of `baseline_train_copy`**: the patient-grouped split of the train copy used the wrong patient of each row, so one patient's rows could land on both sides. Its `tsts_*` values change.
+  - **`evaluation.privacy_attacks.unit: patient`** (not the default): the one-encounter-per-patient draw for the Anonymeter attacks and for DOMIAS (`domias_mia_auc`), and the per-patient distance membership scores and subgroup gap, used the wrong patients. With the default `unit: row` these are unchanged; the row draws now pick rows by position so that they do not depend on the row labels.
+  - **`scripts/tune_tstr_xgboost.py`** on a config without a tuning split: its patient-grouped folds used the wrong patients. Parameters tuned that way should be tuned again.
+- The imputation stage now returns the holdout frame in holdout order explicitly, the order the reload relies on.
+- **`imputation.enabled: false` with HPO and a tuning split**: the cache recorded an HPO imputation file that is never written when imputation is off, so later stages ignored the cached complete cases and stopped asking for imputation to be run. No such file is expected any more. Found by the new property test.
+
+### Added
+
+- **Property test** (`tests/unit/test_properties.py`): saves and reloads the imputation cache for generated splits with unsorted row labels, with and without imputation, and checks that every reloaded frame has the rows, labels and patients it was saved with.
+
+### Golden reference
+
+- The golden runs hold `baseline_train_copy`'s TSTS values, so they need re-recording on the Linux GPU box (see `tests/integration/README.md`).
+
+## 0.37.0 (2026-12-09)
+
+The distance privacy scores now handle exact ties as their definitions say. Scores change only where rows coincide exactly, or almost, across train, test and synthetic data; elsewhere results stay comparable. No config key or output file changes.
+
+### Fixed
+
+- **Exact ties and zero distances in the distance privacy scores** (`dcr_closer_to_train_share`, `distance_mia_auc`, `dcr_holdout_ratio`, `nndr_holdout_ratio`, the subgroup privacy gap, and the HPO memorization screen): scikit-learn's default neighbour search for wide tables returned distances that should be exactly 0 or exactly equal off by about 1e-8 to 1e-6, so a synthetic row equally near a training and a test row was counted for one side instead of half, tied members and non-members were ranked (an AUC of 0 where 0.5 is correct, on a small table of copies), and a ratio could be infinity where 1 is correct. Every distance is now computed directly on the two rows with scikit-learn's `DistanceMetric`. The default search still proposes the candidates, and any row whose candidates cannot be proven complete is searched directly, so the results equal a fully direct search without its cost on wide tables. One search on 4 cores: 10,000 by 10,000 rows of 3,000 columns about 3 s before, 4.7 s now (52 s fully direct); 8,000 by 8,000 rows of 68 columns 0.1 s before, 0.8 s now. Narrow tables are several times slower than before but still take seconds; a reference made of a few repeated rows (a collapsed generator) is the slow case, at about 5 s for 8,000 rows. Details and the rounding bound: `docs/verification.md`, row "holdout-referenced DCR and NNDR" (Open in 0.36.2, now Fixed).
+
+### Changed
+
+- **Property tests**: `test_distance_scores_match_a_naive_reference` now includes exact and near-exact copies of training rows, and `test_distance_scores_match_a_naive_reference_with_ties` generates tables whose rows repeat within and across the splits. Both fail on the old search. `test_nearest_matches_direct_pairwise_distances` and new unit tests (`TestNearestIsExact`) check the search against scikit-learn's direct pairwise distances, for every candidate-list setting.
+
+### Comparability
+
+- The integration fixture's metrics are unchanged to 6 significant digits on Linux CPU, so that golden reference stands; the Linux CUDA golden check still has to be run on the GPU box. On generated tables where real records repeat across splits, `distance_mia_auc` moved by up to 0.03. Runs on tables with duplicate rows across splits (small or mostly categorical data) should be re-evaluated before comparing these scores with new runs; a new experiment id is only needed for those.
 
 ## 0.36.2 (2026-12-09)
 

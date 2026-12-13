@@ -164,7 +164,10 @@ class DataConfig:
     #: "not administered" sentinel codes (e.g. a lone 999 among otherwise 0-30
     #: values) and corrupt outlier rows (e.g. a derived metric blown up by a
     #: division artifact), either of which can otherwise cause float32 overflow
-    #: inside TabPFN/TabImpute. None (default) disables this check entirely.
+    #: inside TabPFN/TabImpute. The mean and std-dev come from the train rows
+    #: outside the tuning split; the rule is then applied to every row, so
+    #: sentinel codes in tuning and holdout rows are masked (and imputed) too.
+    #: None (default) disables this check entirely.
     outlier_zscore_threshold: float | None = None
     #: Explicit list of columns to apply ``outlier_zscore_threshold`` to (no
     #: effect if that's None). Deliberately opt-in per-column rather than
@@ -409,11 +412,16 @@ class ImputationConfig:
     method: str = "miceforest"
     #: "auto" | "cpu" | "cuda" | "mps"
     device: str = "auto"
-    #: Optional per-column rounding precision (decimal places) applied post-imputation.
+    #: Optional per-column rounding precision (decimal places) for imputed values.
+    #: Only the cells the imputer filled are rounded; recorded values are kept
+    #: as recorded.
     round_rules: dict = dataclasses.field(default_factory=dict)
-    #: If True (default, matches the hepatitis notebook), feature columns not listed in
-    #: round_rules are rounded to the nearest integer after imputation. Set to False for
-    #: datasets with genuinely continuous features that shouldn't be integer-snapped.
+    #: If True (default, matches the hepatitis notebook), the imputed values of
+    #: feature columns not listed in round_rules are rounded to the nearest
+    #: integer. Recorded values are never rounded; a column whose recorded
+    #: values have decimals gets a warning, because whole-number fills next to
+    #: them are rarely wanted. Set to False for datasets with genuinely
+    #: continuous features that shouldn't be integer-snapped.
     round_to_int_default: bool = True
     #: Reuse previously cached imputed CSVs if present *and* still valid: validity
     #: is determined by comparing a hash of the resolved schema/config fields
@@ -638,7 +646,12 @@ class HPOConfig:
 
     Every trial fits on train minus tuning and is scored on the tuning split;
     the final model is refitted with the best parameters on all of train.
-    Studies are stored on disk, so an interrupted search resumes.
+    Studies are stored on disk, so an interrupted search resumes. On a resume
+    only the budgets and paths may differ (``n_trials``, ``timeout_seconds``,
+    their per-model versions, ``stage_time_limit_hours``, ``storage``,
+    ``best_params_path``, ``enabled``); a change to any other key stops the
+    rerun, since old and new trials would not be comparable (see
+    ``synthdata.generation.record``).
     """
 
     #: Run the search. When False, models train with their library defaults.
@@ -754,8 +767,11 @@ class HPOConfig:
         default_factory=lambda: {"storage": None, "top_k": 3, "metric": "tstr_macro_auprc"}
     )
     #: Per model (synthcity plugin names), the hyperparameters to search;
-    #: the rest stay at the library default. Unlisted models search their whole
-    #: space. ``scripts/hpo_analysis.py importance`` shows which matter.
+    #: the rest stay at the library default, with the training length capped
+    #: at the top of ``epoch_ranges``, in the search and in the final fit (the
+    #: held values are saved with the best params). Unlisted models search
+    #: their whole space. ``scripts/hpo_analysis.py importance`` shows which
+    #: matter.
     search_params: dict = dataclasses.field(default_factory=dict)
     #: Before taking the best trial, refit the ``refit_top_k`` best feasible
     #: trials with ``refit_seeds`` new seeds each and pick the best mean: the
@@ -785,6 +801,8 @@ class HPOConfig:
     #: If None, a default sqlite file under the generation output dir is used.
     storage: str | None = None
     #: Where best-params-per-model are cached as JSON. If None, defaults under output_dir.
+    #: A file you point to yourself is used as it is: the generation record
+    #: only vouches for the default file in the experiment folder.
     best_params_path: str | None = None
     #: Override n_iter for the final "optimized" build of iterative models (None = no override).
     final_n_iter_override: int | None = None
@@ -813,6 +831,9 @@ class GenerationConfig:
     output_dir: str = "output/dataset/synthetic_data"
     #: Retrain and overwrite models whose synthetic CSV already exists in this
     #: experiment (False reuses them, so a rerun only fills in what is missing).
+    #: Either way a rerun stops when the experiment's outputs were made from
+    #: other data or settings (``generation_record.json``, see
+    #: ``synthdata.generation.record``); this option does not override that.
     force_retrain: bool = False
     #: When a model's search, fit or sampling fails (for example out of GPU
     #: memory), log it, list it in ``generation_failures.json`` and go on with
@@ -1256,6 +1277,8 @@ class ExperimentConfig:
     tag: str | None = None
     #: Explicit experiment id. Re-using an id resumes/extends that experiment
     #: (e.g. reusing cached synthetic data, appending new manifest entries).
+    #: Generation stops if the seed, split, imputed data or the settings a
+    #: cached dataset or HPO study depends on changed since (use a new id).
     #: If None, an id is auto-generated per run from a UTC timestamp (+ tag).
     id: str | None = None
 

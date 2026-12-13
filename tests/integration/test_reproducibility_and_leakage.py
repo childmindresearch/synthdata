@@ -79,6 +79,43 @@ def test_rerunning_generation_reuses_cached_models(rerun_run):
         assert f"[{name.removesuffix('.csv')}] using cached synthetic data" in log, name
 
 
+def test_rerunning_an_experiment_with_changed_settings_is_refused(rerun_run):
+    """The real generate CLI stops before touching a finished experiment
+    when a setting its datasets depend on changed (here the row count)."""
+    import subprocess
+    import sys
+
+    import yaml
+
+    from synthdata.generation.record import RECORD_FILE, latest_datasets
+
+    generation_dir = rerun_run.generation_dir
+    before = {path.name: _digest(path) for path in generation_dir.glob("*.csv")}
+    assert sorted(latest_datasets(generation_dir)) == sorted(n.removesuffix(".csv") for n in before)
+    record_before = (generation_dir / RECORD_FILE).read_text()
+
+    raw = yaml.safe_load(rerun_run.config_path.read_text())
+    raw["generation"]["n_samples"] = 50
+    changed = rerun_run.root / "config_changed.yaml"
+    changed.write_text(yaml.safe_dump(raw, sort_keys=False))
+    command = [sys.executable, "-m", "scripts.run_generation", "--config", str(changed)]
+    result = subprocess.run(
+        [*command, "--experiment-id", rerun_run.experiment_id],
+        cwd=rerun_run.cwd,
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+
+    log = result.stdout + result.stderr
+    assert result.returncode != 0, log[-2000:]
+    assert "StaleOutputsError" in log and "settings.n_samples: 120 -> 50" in log, log[-2000:]
+    assert "generating synthetic data" not in log
+    assert {path.name: _digest(path) for path in generation_dir.glob("*.csv")} == before
+    assert (generation_dir / RECORD_FILE).read_text() == record_before
+
+
 def test_test_rows_do_not_influence_train_imputation(pipeline_run, holdout_canary_run):
     baseline, canary = _splits(pipeline_run), _splits(holdout_canary_run)
     assert baseline.test_df.index.equals(canary.test_df.index), "split must not change"

@@ -91,6 +91,17 @@ def test_patients_do_not_span_train_and_test(dataset, source):
     assert train_patients.isdisjoint(test_patients)
 
 
+def test_reloaded_imputed_splits_keep_their_patients(dataset, source):
+    """Evaluation looks patients up by the row labels of the reloaded imputed frames."""
+    assert dataset.train_imputed_df.index.equals(dataset.train_df.index)
+    assert dataset.test_imputed_df.index.equals(dataset.test_df.index)
+    assert dataset.full_imputed_df.index.equals(dataset.full_df.index)
+    looked_up = dataset.patient_ids.loc[dataset.test_imputed_df.index]
+    assert looked_up.tolist() == source.loc[dataset.test_df.index, "patient_id"].tolist()
+    train_patients = set(dataset.patient_ids.loc[dataset.train_imputed_df.index])
+    assert train_patients.isdisjoint(looked_up)
+
+
 def test_tuning_split_is_a_patient_disjoint_part_of_train(dataset, source, pipeline_run):
     tuning = dataset.tuning_df
     search = dataset.search_train_df
@@ -461,6 +472,36 @@ def test_primary_scores_are_anchored_to_the_baselines(pipeline_run):
     candidates = summary[~summary.index.str.startswith("baseline_")]
     assert candidates["pareto_front"].astype(bool).any()
     assert (summary["overall_ci_low"] <= summary["overall_ci_high"]).all()
+
+
+def test_report_rewritten_by_the_plot_stage_keeps_the_bootstrap_ranking(pipeline_run):
+    # The run ends with synthdata-plot, which rewrites report.md from the saved
+    # tables. It used to replace the bootstrap intervals and ties with
+    # Student-t and Welch ones recomputed from the combined table.
+    report = (pipeline_run.evaluation_dir / "report.md").read_text()
+    ranking = report.split("## 2. Ranking")[1].split("\n## ")[0]
+    assert "bootstrap draws" in ranking
+    assert "Welch" not in ranking
+    assert "behind best" in ranking
+    summary = pd.read_csv(pipeline_run.evaluation_dir / "ranking_summary.csv", index_col=0)
+    best = summary[~summary.index.str.startswith("baseline_")].iloc[0]
+    assert f"{best['overall_mean']:.3f} [{best['overall_ci_low']:.3f}" in ranking
+
+
+def test_every_kept_primary_metric_names_its_noise_model(pipeline_run):
+    table = pd.read_csv(pipeline_run.evaluation_dir / "primary_metrics.csv")
+    kept = table[table["dropped"].isna()]
+    noise = kept.drop_duplicates("metric").set_index("metric")["noise_model"]
+    assert noise.notna().all()
+    for metric in ("tstr_macro_auprc", "distance_mia_auc"):
+        if metric in noise.index:
+            assert noise[metric] == "holdout resample"
+    for metric in noise.index[noise.index.str.startswith("anonymeter_")]:
+        assert noise[metric] == "attack sampling"
+    attacks = pd.read_csv(pipeline_run.evaluation_dir / "privacy_attacks.csv")
+    counts = attacks[["n_attacks", "n_success", "n_control_attacks", "n_control_success"]]
+    assert counts.notna().all().all()
+    assert (counts["n_success"] <= counts["n_attacks"]).all()
 
 
 def test_copying_training_rows_does_not_pay_off_overall(pipeline_run):

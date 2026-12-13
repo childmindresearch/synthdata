@@ -57,7 +57,7 @@ INDEX_FILENAME = "sensitivity_index.csv"
 REPORT_INDEX_HEADER = "| File | Tier | What it holds |"
 #: What an output file left by a version without small-count suppression holds.
 STALE_HOLDS = (
-    "Written by a version that did not suppress small counts (before 0.38.0); "
+    "Written by a version that did not suppress small counts (before 0.43.0); "
     "re-run the stage that writes it before sharing"
 )
 INDEX_COLUMNS = ["area", "file", "tier", "holds", "folder"]
@@ -304,6 +304,12 @@ RULES: tuple[Rule, ...] = (
         "Error text of failed models; an error can quote data values",
     ),
     Rule("generation", "hpo_best_params.json", AGGREGATE, "Best hyperparameters per model"),
+    Rule(
+        "generation",
+        "generation_record.json",
+        AGGREGATE,
+        "Settings and SHA-256 fingerprints of the data and of each synthetic file",
+    ),
     Rule("generation", "optuna_studies.db*", AGGREGATE, "Optuna trials: settings and scores"),
     Rule("generation", "untuned_fit_seconds.json", NO_DATA, "Fit times of the untuned models"),
     Rule("generation", "gpu_slots/*", NO_DATA, "Which fit ran on which GPU and for how long"),
