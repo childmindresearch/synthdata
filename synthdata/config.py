@@ -15,6 +15,7 @@ or pass absolute paths).
 """
 
 import dataclasses
+import re
 from pathlib import Path
 from typing import Any
 
@@ -1094,6 +1095,30 @@ class EvaluationConfig:
     #: "marginals" (each column sampled independently: no joint structure).
     #: They are never recommended. Empty list = no baselines.
     baselines: list = dataclasses.field(default_factory=lambda: ["train_copy", "marginals"])
+    #: Synthetic datasets made outside this experiment's generate stage, to
+    #: score next to its own: ``{name: path}`` or ``{name: [path, path, ...]}``
+    #: (several files = seed replicates of one model). Each file is a CSV with
+    #: the columns of the training data, made from this experiment's train
+    #: split (the pipeline cannot check that: a file made from other rows, or
+    #: from the holdout, gives wrong scores). Use it for a dataset merged from
+    #: several models' sets, or one produced by another tool. Such a dataset is
+    #: labelled "external" in the report, its model card and
+    #: ``dataset_sizes.csv``, and its SHA-256 is written to ``manifest.json``.
+    #: A name must not repeat a generated model's or start with ``baseline_``.
+    external_datasets: dict = dataclasses.field(default_factory=dict)
+    #: Score every dataset on the reference number of rows
+    #: (``generation.n_samples``, the train size by default): a dataset with
+    #: more rows is replaced by a seeded random subsample of that size, drawn
+    #: within each target class, before any metric runs. Many metrics move
+    #: with the number of synthetic rows alone (docs/verification.md,
+    #: "Synthetic sample size"), so without this a larger dataset is ranked on
+    #: its size as much as on its quality. The scores then describe the
+    #: subsample, not the full file. A smaller dataset made outside the
+    #: pipeline cannot be brought to size: it is scored as supplied, left
+    #: out of the ranking and written to ``unranked_datasets.csv`` (a short
+    #: set the generate stage wrote stays ranked and is flagged). false scores every dataset as supplied
+    #: and leaves the larger ones out of the ranking too.
+    equalize_size: bool = True
     #: Target value SynthEval's fairness metrics treat as the positive outcome.
     #: Used only when the target itself has two classes.
     positive_class: Any = 1
@@ -1414,6 +1439,39 @@ _REMOVED_HPO_KEYS = {
     key: "generation.hpo.epoch_ranges (training length searched per model) and generation.hpo.pruner"
     for key in ("n_iter_cap", "model_iter_caps", "sgld_step_cap")
 }
+
+
+def _validate_external_datasets(external) -> None:
+    """Check the shape of ``evaluation.external_datasets`` (files are read at evaluation)."""
+    if external is None:
+        return
+    if not isinstance(external, dict):
+        raise ValueError(
+            "evaluation.external_datasets must map a name to a CSV path or a list of paths, "
+            f"got {external!r}"
+        )
+    for name, paths in external.items():
+        # The name becomes a file name (model card, per-model folders) and a
+        # word in the run log the dashboard parses; `_hpo` marks a tuned model.
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
+            or "__rep" in name
+            or name.startswith("baseline_")
+            or name.endswith("_hpo")
+        ):
+            raise ValueError(
+                f"evaluation.external_datasets: {name!r} is not a usable name (letters, "
+                "digits, '_', '-' and '.', starting with a letter or digit, not starting with "
+                "'baseline_', not ending in '_hpo' and without '__rep'; list several files "
+                "under one name to give replicates)"
+            )
+        files = paths if isinstance(paths, list) else [paths]
+        if not files or not all(isinstance(path, str) and path for path in files):
+            raise ValueError(
+                f"evaluation.external_datasets.{name} must be a CSV path or a non-empty list "
+                f"of paths, got {paths!r}"
+            )
 
 
 def split_fold_count(fractions: tuple[float, ...]) -> int:
@@ -1773,6 +1831,11 @@ def _validate(cfg: Config) -> None:
     if not isinstance(cfg.generation.n_replicates, int) or cfg.generation.n_replicates < 1:
         raise ValueError(
             f"generation.n_replicates must be a positive integer, got {cfg.generation.n_replicates!r}"
+        )
+    _validate_external_datasets(cfg.evaluation.external_datasets)
+    if not isinstance(cfg.evaluation.equalize_size, bool):
+        raise ValueError(
+            f"evaluation.equalize_size must be true or false, got {cfg.evaluation.equalize_size!r}"
         )
     if cfg.evaluation.ranking_strategy not in ("linear", "summation"):
         raise ValueError(

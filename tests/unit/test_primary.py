@@ -239,6 +239,42 @@ def test_build_combined_table_ranks_on_primary_and_keeps_the_composite():
     assert summary.index[summary["eligible"].astype(bool)][0] == "a"
 
 
+def test_a_dataset_left_out_of_the_ranking_gets_the_same_scale_and_moves_nothing():
+    from synthdata.evaluation.combine import build_unranked_table
+    from synthdata.evaluation.tstr import TSTRScores
+
+    def scores(v):
+        return TSTRScores(macro_f1=v, macro_auprc=v, balanced_accuracy=v, per_class_f1={}, kappa=v)
+
+    values = {"baseline_train_copy": 0.5, "baseline_marginals": 0.3, "a": 0.45, "b": 0.35}
+    without = {"scores": {m: scores(v) for m, v in values.items()}}
+    tstr = {"scores": {**without["scores"], "small": scores(0.9)}}
+
+    def table(names, primary_metrics, results=tstr):
+        return build_combined_table(
+            {}, None, None, {}, names, tstr_result=results, primary_metrics=primary_metrics
+        )
+
+    ranked = table(list(values), ["tstr_macro_auprc"])
+    unranked = build_unranked_table(table(["small"], None), ranked)
+
+    # Not in the ranked table, so no rank, interval or composite scaling involves it.
+    assert "small" not in ranked.index
+    assert ranked.loc["a", ("__all__", "utility", "rank")] == pytest.approx(0.75)
+    # The ranked table is what a run without the dataset gives, the composite's
+    # min-max scaling included (0.9 would be the new maximum of every TSTR metric).
+    pd.testing.assert_frame_equal(
+        ranked, table(list(values), ["tstr_macro_auprc"], results=without)
+    )
+    # Same baselines and primary metric as the ranked models: (0.9 - 0.3) / (0.5 - 0.3).
+    assert list(unranked.index) == ["small"]
+    assert unranked.loc["small", ("__all__", "utility", "rank")] == pytest.approx(3.0)
+    assert unranked.loc["small", ("custom", "utility", "tstr_macro_auprc")] == pytest.approx(0.9)
+    # The composite's min-max ranks over the left-out sets alone mean nothing: not kept.
+    assert not [c for c in unranked.columns if c[0] == "legacy"]
+    assert not [c for c in unranked.columns if c[2] == "rank" and c[0] != "__all__"]
+
+
 class TestSeparation:
     def test_metric_whose_baselines_tie_within_noise_is_left_out(self):
         rng = np.random.default_rng(0)

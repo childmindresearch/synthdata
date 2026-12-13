@@ -593,3 +593,55 @@ def test_file_index_gives_every_file_its_tier(make_config, make_dataset):
     assert re.search(r"\| \[train.csv\]\([^)]+\) \| `real-rows` \|", index)
     assert re.search(r"\| \[split_report.csv\]\([^)]+\) \| `real-detail` \|", index)
     assert re.search(r"\| \[data_readiness_levels.csv\]\([^)]+\) \| `real-detail` \|", index)
+
+
+def test_header_names_datasets_off_the_reference_size_and_not_generated_here():
+    from synthdata.evaluation import sizes
+    from synthdata.evaluation.report import _off_size_text, _origin_lines
+
+    table = pd.DataFrame(
+        [
+            ["ctgan__rep1", sizes.GENERATED, 100, 100, 100, ""],
+            ["ensemble__rep1", sizes.EXTERNAL, 400, 100, 100, sizes.NOTE_SUBSAMPLED],
+            ["ensemble__rep2", sizes.EXTERNAL, 400, 100, 100, sizes.NOTE_SUBSAMPLED],
+            ["small__rep1", sizes.EXTERNAL, 60, 60, 100, sizes.NOTE_SMALLER],
+        ],
+        columns=sizes.COLUMNS,
+    )
+    text = _off_size_text(table)
+    assert "`ensemble__rep1` 400 (scored on 100)" in text
+    assert "`small__rep1` 60 (scored as supplied)" in text
+    assert "ctgan" not in text
+    (line,) = _origin_lines(table)
+    assert "`ensemble`, `small`" in line and "cannot check" in line
+
+    table["source"] = sizes.UNRECORDED
+    (line,) = _origin_lines(table)
+    assert "no verified `generation_record.json`" in line and "4 CSV(s)" in line
+
+    table["source"] = sizes.GENERATED
+    assert _origin_lines(table) == []
+    assert _off_size_text(table.head(1)) == "" and _off_size_text(None) == ""
+
+
+def test_datasets_left_out_of_the_ranking_get_their_own_labelled_table():
+    from synthdata.evaluation import sizes
+    from synthdata.evaluation.report import _unranked_lines
+
+    columns = pd.MultiIndex.from_tuples(
+        [("custom", "utility", "tstr_macro_auprc"), ("__all__", "overall", "rank")]
+    )
+    unranked = pd.DataFrame(
+        [[0.4, 0.5], [0.5, 0.7]], index=["small__rep1", "small__rep2"], columns=columns
+    )
+    table = pd.DataFrame(
+        [
+            ["small__rep1", sizes.EXTERNAL, 60, 60, 100, sizes.NOTE_SMALLER],
+            ["small__rep2", sizes.EXTERNAL, 70, 70, 100, sizes.NOTE_SMALLER],
+        ],
+        columns=sizes.COLUMNS,
+    )
+    text = "\n".join(_unranked_lines(unranked, table))
+    assert "### Scored but not ranked" in text and "not comparable" in text
+    assert "| small | 2 | 60 to 70 | 100 | 0.600 |" in text
+    assert _unranked_lines(None, table) == [] and _unranked_lines(unranked.head(0), table) == []

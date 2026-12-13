@@ -380,3 +380,42 @@ def library_safe_names(columns) -> dict:
         taken.add(candidate)
         mapping[name] = candidate
     return mapping
+
+
+#: Folder (inside an output folder) that keeps outputs a later run no longer stands behind.
+SUPERSEDED_DIRNAME = "superseded"
+
+
+def archive_superseded(paths, root, reason: str) -> "Path | None":
+    """Move ``paths`` (files under ``root``) to ``root/superseded/<UTC time>/``.
+
+    Outputs are evidence: a file a rerun no longer produces (a model card of
+    a model that is no longer ranked, say) is kept for audit, not deleted,
+    but moved out of the place where it would be read as a result of the
+    current run. Each file keeps its path relative to ``root``; ``reason``
+    goes to the log and to a ``README.txt`` next to the files. Returns the
+    archive folder, or None when no listed file exists.
+    """
+    from datetime import UTC, datetime
+
+    root = Path(root)
+    present = [Path(p) for p in paths if Path(p).is_file()]
+    if not present:
+        return None
+    folder = root / SUPERSEDED_DIRNAME / datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    folder.mkdir(parents=True, exist_ok=True)
+    names = ", ".join(str(p.relative_to(root)) for p in present)
+    # Written first, so files moved before a failure are never left unexplained.
+    (folder / "README.txt").write_text(
+        f"Moved here by a later run, which no longer produces these files: {reason}\n"
+        f"Files: {names}\n"
+        "They describe the run that wrote them. That run's other outputs in the folder they "
+        "came from (report, tables) were overwritten in place by the later run, so links "
+        "and numbers in these files refer to outputs that may no longer exist.\n"
+    )
+    for path in present:
+        target = folder / path.relative_to(root)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        path.replace(target)
+    get_logger(__name__).info("[archive] moved %s to %s: %s", names, folder, reason)
+    return folder
