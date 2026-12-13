@@ -6,11 +6,11 @@ stages. Controlled by ``plots.sections`` in the config (``data``, ``imputation``
 ``generation``, ``hpo``, ``evaluation``).
 
 The ``data``/``imputation`` sections describe the dataset itself and are saved
-under ``plots.output_dir/<dataset-version>/dataset/`` (shared across
+under ``<output_dir>/data_v_<version>/dataset/plots/`` (shared across
 experiments for that version only). The ``generation``/``hpo``/``evaluation``
-sections are experiment-specific and are nested under
-``plots.output_dir/<dataset-version>/<experiment_id>/``, resolved the same way as
-`synthdata-evaluate` (most recent experiment, or ``--experiment-id``).
+sections are experiment-specific and go to the experiment's ``plots/`` folder,
+resolved the same way as `synthdata-evaluate` (most recent experiment, or
+``--experiment-id``). See :mod:`synthdata.layout`.
 
 The "evaluation" section is artifact-only: rank plots are redrawn from the
 combined evaluation CSV and log-disparity reports are rebuilt from the
@@ -176,7 +176,10 @@ def main() -> None:
         )
 
     write_index_safely(cfg, experiment, dataset.data_dir)
-    logger.info("Done. Figures saved under %s", cfg.plots.output_dir)
+    written = [dataset_plots_dir(cfg)] if sections & {"data", "imputation"} else []
+    if experiment is not None:
+        written.append(experiment.plots_dir)
+    logger.info("Done. Figures saved under %s", ", ".join(str(folder) for folder in written))
 
 
 if __name__ == "__main__":

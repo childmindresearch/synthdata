@@ -38,7 +38,13 @@ from synthdata.config import load_config
 from synthdata.data import load_dataset, load_imputed_splits
 from synthdata.evaluation.tstr import XGB_PARAMS, _macro_auprc, target_classes, tstr_predictor
 from synthdata.experiment import output_root
-from synthdata.utils import ensure_dir, get_logger, set_global_seed, versioned_write
+from synthdata.utils import (
+    ensure_dir,
+    get_logger,
+    one_archive_run,
+    set_global_seed,
+    versioned_write,
+)
 
 logger = get_logger("tune_tstr_xgboost")
 
@@ -158,6 +164,7 @@ def tune(
     return summary, trials
 
 
+@one_archive_run
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--config", required=True)

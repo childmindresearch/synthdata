@@ -8,7 +8,7 @@
 name: sim
 seed: 42 # Split, imputation, generators and metrics all derive from this.
 device: auto # auto | cpu | cuda | mps
-# Everything this config produces lands under here: one folder per experiment,
+# Where the pipeline's outputs go: one folder per experiment,
 # output_dir/data_v_<data.version>/exp_v_<experiment id>/ (see docs/user-manual.md).
 output_dir: output/sim
 

@@ -35,6 +35,7 @@ import pandas as pd
 
 from synthdata.config import load_config
 from synthdata.data import load_dataset, load_imputed_splits
+from synthdata.experiment import output_root
 from synthdata.generation import hpo as hpo_mod
 from synthdata.generation import synthcity_backend as sc
 from synthdata.imputation import run_imputation
@@ -185,12 +186,12 @@ def main() -> None:
     )
     parser.add_argument("--impute", action="store_true", help="Run (and time) imputation first.")
     parser.add_argument(
-        "--out", default=None, help="Output folder (default: output/<name>/profile)."
+        "--out", default=None, help="Output folder (default: <output_dir>/profile)."
     )
     args = parser.parse_args()
 
     cfg = load_config(args.config)
-    out = ensure_dir(args.out or Path("output") / cfg.name / "profile")
+    out = ensure_dir(args.out or output_root(cfg) / "profile")
     set_global_seed(cfg.seed)
     hpo_cfg = cfg.generation.hpo
     hpo_cfg.enabled = True

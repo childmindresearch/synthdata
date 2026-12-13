@@ -319,3 +319,15 @@ class TestLayouts:
         (legacy_reports / "drift_report.md").write_text("drift")
         assert dataset_dirs(other) == (legacy_reports, legacy_plots)
         assert imputation_output_dir(other) == legacy_reports
+
+
+def test_the_config_hash_ignores_what_is_derived_from_other_keys(make_config, tmp_path):
+    from synthdata.config import pin_output_dirs
+
+    cfg = make_config(data_version="v1")
+    before = config_hash(cfg)
+    pin_output_dirs(cfg)  # as load_config and every command do
+    assert cfg.output_dir is not None and config_hash(cfg) == before
+    # An output root of its own is a setting like any other.
+    cfg.output_dir = str(tmp_path / "elsewhere")
+    assert config_hash(cfg) != before

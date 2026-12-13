@@ -325,13 +325,28 @@ class Experiment:
             json.dump(manifest, f, indent=2, default=str)
 
 
+def _config_values(cfg: Config) -> dict:
+    """The config's values as the snapshot and the hash hold them.
+
+    Left out is what :func:`synthdata.config.pin_output_dirs` derives from the
+    other keys (the remembered stage folders, and an ``output_dir`` that is
+    the folder above the generation tree anyway), so the same config file
+    gives the hash it gave before those existed.
+    """
+    values = dataclasses.asdict(cfg)
+    values.pop("legacy_stage_dirs", None)
+    if cfg.output_dir is None or Path(cfg.output_dir) == legacy_root(cfg):
+        values.pop("output_dir", None)
+    return values
+
+
 def _config_json(cfg: Config) -> str:
-    return json.dumps(dataclasses.asdict(cfg), indent=2, default=str)
+    return json.dumps(_config_values(cfg), indent=2, default=str)
 
 
 def config_hash(cfg: Config) -> str:
     """SHA-256 of the config's values (key order ignored)."""
-    canonical = json.dumps(dataclasses.asdict(cfg), sort_keys=True, default=str)
+    canonical = json.dumps(_config_values(cfg), sort_keys=True, default=str)
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 

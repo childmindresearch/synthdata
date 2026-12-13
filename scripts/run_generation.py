@@ -16,6 +16,7 @@ Requires imputed data (run `synthdata-impute` first).
 import argparse
 from pathlib import Path
 
+from synthdata import layout
 from synthdata.config import NO_GENERATOR_MESSAGE, load_config
 from synthdata.data import load_dataset, load_imputed_splits
 from synthdata.evaluation.tstr import tstr_xgb_params
@@ -131,8 +132,12 @@ def main() -> None:
         ),
     )
     write_index_safely(cfg, experiment, dataset.data_dir)
-    if experiment.report_path.exists() and superseded_folders(experiment.generation_dir):
-        # Its figures and sets may be among what this run archived.
+    released = experiment.released_dir.relative_to(layout.archive_root(experiment.generation_dir))
+    sets_archived = any(
+        (folder / released).is_dir() for folder in superseded_folders(experiment.generation_dir)
+    )
+    if experiment.report_path.exists() and sets_archived:
+        # A set was fitted again or dropped: its shareable copy is in the archive.
         logger.warning(
             "%s is the report of the evaluation before this generation run: it describes the "
             "earlier sets, and links to files this run archived no longer open. Run "

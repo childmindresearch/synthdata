@@ -10,8 +10,8 @@ and also written to
 
     <output root>/logs/<UTC time>_run.log
 
-where ``<output root>`` is the parent of ``generation.output_dir`` (for
-example ``output/sim/logs/``). Next to it, ``<UTC time>_resources.csv``
+where ``<output root>`` is the config's ``output_dir`` (for example
+``output/sim/logs/``). Next to it, ``<UTC time>_resources.csv``
 records the run's RAM, CPU and GPU use once a minute, and
 ``<UTC time>_resources_by_task.csv`` splits it by model (see
 ``synthdata.resources``); the log gets each stage's peak use and its

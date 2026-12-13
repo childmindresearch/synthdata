@@ -5,7 +5,7 @@ working where it is (:func:`synthdata.experiment.experiment_paths`), and
 ``synthdata-migrate-layout`` moves it on request.
 
 A migration only moves files (no file is deleted, overwritten or changed),
-with two additions that are recorded:
+with these additions, which are recorded:
 
 - ``report.md`` and the model cards link other outputs by relative path, so
   their links are rewritten for the new places. The pages as they were are
