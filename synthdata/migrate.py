@@ -32,10 +32,14 @@ from pathlib import Path
 from synthdata import layout
 from synthdata.config import Config
 from synthdata.experiment import (
+    BENCHMARK_PREFIX,
     ExperimentPaths,
     dataset_version_scope,
+    has_legacy_dataset_outputs,
     legacy_dataset_dirs,
     legacy_experiment_paths,
+    legacy_root,
+    legacy_stage_dir,
     new_experiment_paths,
     new_experiment_root,
     output_root,
@@ -49,7 +53,7 @@ logger = get_logger(__name__)
 MIGRATION_RECORD = "layout_migration.json"
 #: Written before the first move and removed after the record is: while it is
 #: there the migration was interrupted, and the same command finishes it.
-MIGRATION_MARKER = "layout_migration.in_progress.json"
+MIGRATION_MARKER = layout.MIGRATION_MARKER
 _README = "README.txt"
 #: Recomputable folders of the earlier layout's stage trees (now under ``cache/<stage>/``).
 _CACHE_FOLDERS = {
@@ -153,12 +157,15 @@ class Relocator:
         return None
 
 
-def _entries(tree: Path) -> list[Path]:
+def _entries(tree: Path, skip_prefix: str | None = None) -> list[Path]:
     """What is moved out of ``tree``: its entries, and inside its archive each run's entries."""
     if not tree.is_dir():
         return []
     found = []
     for entry in sorted(tree.iterdir()):
+        if entry.name.startswith(skip_prefix or "\0"):
+            # A study of synthdata-imputation-benchmark: resumed where it is, not a report.
+            continue
         if entry.name != SUPERSEDED_DIRNAME:
             found.append(entry)
             continue
@@ -169,10 +176,15 @@ def _entries(tree: Path) -> list[Path]:
     return found
 
 
-def plan_moves(relocator: Relocator, trees: list[Path], files: list[Path]) -> list[Move]:
-    """The moves for ``trees`` (earlier folders) and single ``files``; checks none collides."""
+def plan_moves(
+    relocator: Relocator, trees: list[Path], files: list[Path], skip_prefix: str | None = None
+) -> list[Move]:
+    """The moves for ``trees`` (earlier folders) and single ``files``; checks none collides.
+
+    Entries of a tree whose name starts with ``skip_prefix`` stay where they are.
+    """
     moves = []
-    for source in [*files, *(entry for tree in trees for entry in _entries(tree))]:
+    for source in [*files, *(e for tree in trees for e in _entries(tree, skip_prefix))]:
         if not source.exists():
             continue
         target = relocator.new_place(source)
@@ -252,7 +264,9 @@ def _prune_empty(folder: Path, stop: Path) -> None:
         folder = folder.parent
 
 
-def rewrite_links(page: Path, old_page: Path, relocator: Relocator, root: Path) -> bool:
+def rewrite_links(
+    page: Path, old_page: Path, relocator: "Relocator | _DatasetOnly", root: Path
+) -> bool:
     """Point the relative links of ``page`` (moved from ``old_page``) at the new places.
 
     A link is resolved from the folder the page was written in; a target that
@@ -289,18 +303,23 @@ def legacy_experiment_ids(cfg: Config) -> list[str]:
     scope = dataset_version_scope(cfg)
     found = set()
     for base in (
-        output_root(cfg) / "experiments",
-        Path(cfg.generation.output_dir),
-        Path(cfg.evaluation.output_dir),
-        Path(cfg.plots.output_dir),
+        legacy_root(cfg) / "experiments",
+        *(legacy_stage_dir(cfg, stage) for stage in layout.STAGE_FOLDERS),
     ):
         for folder in (base / scope).glob(f"{layout.EXPERIMENT_PREFIX}*"):
             if folder.is_dir():
                 found.add(folder.name.removeprefix(layout.EXPERIMENT_PREFIX))
+    # An experiment whose move was interrupted has its new folder already and
+    # may have nothing left in the earlier trees; its marker says it is not done.
+    for marker in version_root(cfg).glob(
+        f"{layout.EXPERIMENT_PREFIX}*/{layout.CONFIG_DIRNAME}/{MIGRATION_MARKER}"
+    ):
+        found.add(marker.parents[1].name.removeprefix(layout.EXPERIMENT_PREFIX))
     return sorted(
         experiment_id
         for experiment_id in found
         if not new_experiment_root(cfg, experiment_id).is_dir()
+        or (new_experiment_paths(cfg, experiment_id).config_dir / MIGRATION_MARKER).is_file()
     )
 
 
@@ -347,11 +366,45 @@ def _finish(marker: Path, record: Path, state: dict) -> None:
     marker.unlink()
 
 
+def _pages(evaluation_dir: Path) -> list[Path]:
+    """The pages of one evaluation that link other outputs: its report and model cards."""
+    pages = [layout.report_path(evaluation_dir), *sorted(evaluation_dir.glob("model_cards/*.md"))]
+    return [page for page in pages if page.is_file()]
+
+
+def _evaluation_dirs(cfg: Config) -> list[Path]:
+    """The evaluation folder of every experiment of this data version, in either layout."""
+    scope = dataset_version_scope(cfg)
+    prefix = f"{layout.EXPERIMENT_PREFIX}*"
+    return sorted(
+        folder
+        for folder in (
+            *(legacy_stage_dir(cfg, layout.EVALUATION) / scope).glob(prefix),
+            *version_root(cfg).glob(f"{prefix}/{layout.EVALUATION}"),
+        )
+        if folder.is_dir()
+    )
+
+
+class _DatasetOnly:
+    """A relocator's view of the data-level outputs alone (experiments stay where they are)."""
+
+    def __init__(self, relocator: Relocator):
+        self._trees = relocator.trees[:2]
+
+    def new_place(self, path: Path) -> Path | None:
+        for tree, new_root, base, place in self._trees:
+            target = _relocate(path, tree, new_root, base, place)
+            if target is not None:
+                return target
+        return None
+
+
 def migrate_dataset_outputs(cfg: Config, relocator: Relocator, dry_run: bool = False) -> list[Move]:
     """Move the data-level reports and figures of this data version; returns the moves."""
     reports, plots = legacy_dataset_dirs(cfg)
     new_dataset = version_root(cfg) / layout.DATASET_DIRNAME
-    trees = [tree for tree in (reports, plots) if tree.is_dir()]
+    trees = [tree for tree in (reports, plots) if has_legacy_dataset_outputs(tree)]
     marker = new_dataset / MIGRATION_MARKER
     if not trees and not marker.is_file():
         return []
@@ -360,7 +413,7 @@ def migrate_dataset_outputs(cfg: Config, relocator: Relocator, dry_run: bool = F
             f"{new_dataset} already exists next to data-level outputs of the earlier layout "
             f"({', '.join(str(t) for t in trees)}); move those by hand or remove the empty folder"
         )
-    planned = plan_moves(relocator, trees, [])
+    planned = plan_moves(relocator, trees, [], skip_prefix=BENCHMARK_PREFIX)
     if dry_run:
         return planned
     state = _begin(marker, cfg, planned)
@@ -371,7 +424,18 @@ def migrate_dataset_outputs(cfg: Config, relocator: Relocator, dry_run: bool = F
     _note_moves(marker, cfg, state, readmes)
     done += readmes
     for tree in trees:
-        _prune_empty(tree, output_root(cfg))
+        _prune_empty(tree, legacy_root(cfg))
+    # Every report of this data version links the data-level outputs, also the
+    # reports of experiments this command does not move.
+    root = output_root(cfg).resolve()
+    moving = {old.evaluation_dir for old, _ in relocator.records}
+    for evaluation_dir in _evaluation_dirs(cfg):
+        if evaluation_dir in moving:
+            continue  # rewritten once, for all its links, when the experiment moves
+        for page in _pages(evaluation_dir):
+            if rewrite_links(page, page, _DatasetOnly(relocator), evaluation_dir):
+                state["links_rewritten_in"].append(_shown(page, root))
+                marker.write_text(json.dumps(state, indent=2))
     _finish(marker, new_dataset / MIGRATION_RECORD, state)
     logger.info("[migrate] data-level outputs: %d entries moved to %s", len(done), new_dataset)
     return done
@@ -385,7 +449,7 @@ def migrate_experiment(
     The data-level outputs move first (:func:`migrate_dataset_outputs`): the
     report links them, and its links are rewritten for their new place.
     """
-    waiting = [tree for tree in legacy_dataset_dirs(cfg) if tree.is_dir()]
+    waiting = [tree for tree in legacy_dataset_dirs(cfg) if has_legacy_dataset_outputs(tree)]
     if waiting and not dry_run:
         raise MigrationError(
             f"The data-level outputs ({', '.join(str(t) for t in waiting)}) are still in the "
@@ -397,6 +461,16 @@ def migrate_experiment(
     marker = new.config_dir / MIGRATION_MARKER
     if new.root.exists() and not marker.is_file():
         raise MigrationError(f"{new.root} already exists; experiment '{experiment_id}' not moved")
+    for manifest_path in (old.manifest_path, new.manifest_path):
+        if manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text())
+            identity = (manifest.get("dataset_name"), manifest.get("dataset_version"))
+            if identity != (cfg.name, cfg.data.version):
+                raise MigrationError(
+                    f"Experiment '{experiment_id}' at {manifest_path} belongs to dataset "
+                    f"{identity[0]!r}@{identity[1]!r}, not {cfg.name!r}@{cfg.data.version!r}: "
+                    "use the config it was run with. Nothing was moved."
+                )
     trees = [old.generation_dir, old.evaluation_dir, old.plots_dir]
     files = [old.manifest_path, *sorted(old.config_dir.glob("config_snapshot*.json"))]
     planned = plan_moves(relocator, trees, files)
@@ -432,7 +506,7 @@ def migrate_experiment(
     _note_moves(marker, cfg, state, readmes)
     done += readmes
     for folder in (*trees, old.config_dir):
-        _prune_empty(folder, output_root(cfg))
+        _prune_empty(folder, legacy_root(cfg))
     for old_page in (old_report, *old_cards):
         page = relocator.new_place(old_page)
         # A page an interrupted migration already rewrote is not read as if it were in its old place.
@@ -462,10 +536,10 @@ def move_latest_pointer(cfg: Config) -> None:
     already has the new pointer.
     """
     pointer = version_root(cfg) / "latest.json"
-    earlier = output_root(cfg) / "experiments" / dataset_version_scope(cfg) / "latest.json"
+    earlier = legacy_root(cfg) / "experiments" / dataset_version_scope(cfg) / "latest.json"
     if not earlier.is_file() or pointer.exists():
         return
     latest = json.loads(earlier.read_text()).get("experiment_id")
     if latest is not None and new_experiment_root(cfg, latest).is_dir():
         _move(earlier, pointer)
-        _prune_empty(earlier.parent, output_root(cfg))
+        _prune_empty(earlier.parent, legacy_root(cfg))

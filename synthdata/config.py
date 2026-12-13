@@ -1301,6 +1301,10 @@ class Config:
 
     #: Populated by load_config(); not read from YAML.
     config_path: Path | None = None
+    #: The stage folders as the config gave them (``generation``, ``evaluation``,
+    #: ``plots``), kept by :func:`pin_output_dirs` because the commands later
+    #: point the stage keys at one experiment. Not read from YAML.
+    legacy_stage_dirs: dict[str, str] | None = None
 
     def __post_init__(self) -> None:
         # One output root. The per-stage ``output_dir`` keys only say where an
@@ -1404,11 +1408,27 @@ def load_config(path: str | Path) -> Config:
 
     cfg = _from_dict(Config, raw)
     cfg.config_path = config_path
-    if cfg.output_dir is None:
-        # Fixed here: the commands later point generation.output_dir at the experiment.
-        cfg.output_dir = str(Path(cfg.generation.output_dir).parent)
+    pin_output_dirs(cfg)
     _validate(cfg)
     return cfg
+
+
+def pin_output_dirs(cfg: Config) -> None:
+    """Fix the output root and the earlier layout's stage folders of ``cfg``, once.
+
+    The commands point ``generation.output_dir``, ``evaluation.output_dir`` and
+    ``plots.output_dir`` at one experiment's folders while they run; where
+    outputs of the layout before 0.46.0 are, and the output root of a config
+    without ``output_dir``, must not follow them.
+    """
+    if cfg.legacy_stage_dirs is None:
+        cfg.legacy_stage_dirs = {
+            "generation": cfg.generation.output_dir,
+            "evaluation": cfg.evaluation.output_dir,
+            "plots": cfg.plots.output_dir,
+        }
+    if cfg.output_dir is None:
+        cfg.output_dir = str(Path(cfg.legacy_stage_dirs["generation"]).parent)
 
 
 #: Split keys removed in favour of the three-way ``*_fraction`` keys.

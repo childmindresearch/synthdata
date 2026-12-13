@@ -40,11 +40,15 @@ STAGE_FOLDERS = (GENERATION, EVALUATION, PLOTS)
 DATASET_DIRNAME = "dataset"
 DATASET_FOLDERS = ("reports", "plots")
 EXPERIMENT_PREFIX = "exp_v_"
+VERSION_PREFIX = "data_v_"
 RELEASED_DIRNAME = "released"
 CACHE_DIRNAME = "cache"
 CONFIG_DIRNAME = "config"
 REPORT_FILENAME = "report.md"
 MANIFEST_FILENAME = "manifest.json"
+#: Left in an experiment's ``config/`` folder (or in ``dataset/``) while
+#: ``synthdata-migrate-layout`` is moving it; see :mod:`synthdata.migrate`.
+MIGRATION_MARKER = "layout_migration.in_progress.json"
 
 
 def experiment_root(stage_dir: str | Path) -> Path | None:
@@ -58,7 +62,11 @@ def experiment_root(stage_dir: str | Path) -> Path | None:
 def dataset_root(folder: str | Path) -> Path | None:
     """The ``dataset/`` folder ``folder`` is part of, or None."""
     folder = Path(folder)
-    if folder.name in DATASET_FOLDERS and folder.parent.name == DATASET_DIRNAME:
+    if (
+        folder.name in DATASET_FOLDERS
+        and folder.parent.name == DATASET_DIRNAME
+        and folder.parent.parent.name.startswith(VERSION_PREFIX)
+    ):
         return folder.parent
     return None
 

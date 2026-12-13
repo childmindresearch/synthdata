@@ -122,8 +122,10 @@ class TestLayoutHelpers:
         dataset = tmp_path / "data_v_v1" / "dataset"
         assert layout.archive_root(dataset / "reports") == dataset
         assert layout.archive_root(dataset / "plots") == dataset
-        # A plots folder of an experiment is not a data-level folder.
+        # A plots folder of an experiment is not a data-level folder, and neither
+        # is the default plots folder of a config named "dataset".
         assert layout.dataset_root(tmp_path / "exp_v_a" / "plots") is None
+        assert layout.archive_root(tmp_path / "dataset" / "plots") == tmp_path / "dataset" / "plots"
 
 
 class TestConfig:
@@ -141,7 +143,7 @@ class TestConfig:
 
 class TestMigration:
     def _migrate(self, cfg, experiment_ids):
-        relocator = Relocator(cfg, legacy_experiment_ids(cfg))
+        relocator = Relocator(cfg, experiment_ids)
         migrate_dataset_outputs(cfg, relocator)
         for experiment_id in experiment_ids:
             migrate_experiment(cfg, experiment_id, relocator)
@@ -228,15 +230,38 @@ class TestMigration:
         cfg = make_config(data_version="v1")
         _legacy_experiment(cfg, "a")
         _legacy_experiment(cfg, "b")  # the latest pointer names b
+        _dataset_outputs(cfg)
+        stays = legacy_experiment_paths(cfg, "b")
+        as_written = (stays.evaluation_dir / "report.md").read_text()
 
         self._migrate(cfg, ["a"])
 
         assert legacy_experiment_ids(cfg) == ["b"]
-        stays = legacy_experiment_paths(cfg, "b")
-        assert (stays.evaluation_dir / "report.md").is_file() and stays.manifest_path.is_file()
+        report = stays.evaluation_dir / "report.md"
+        assert report.is_file() and stays.manifest_path.is_file()
+        # The data reports moved, so b's link to them was rewritten; its links to
+        # its own files, which did not move, are as they were. The page as
+        # written is in b's archive.
+        text = report.read_text()
+        assert "(../../../data_v_v1/dataset/reports/drift_report.md)" in text
+        assert "(model_cards/ctgan.md)" in text
+        assert all(target.exists() for target in _links(report))
+        assert as_written in [
+            kept.read_text() for kept in stays.evaluation_dir.glob("superseded/*/report.md")
+        ]
+        record = json.loads((version_root(cfg) / "dataset" / MIGRATION_RECORD).read_text())[-1]
+        assert any("exp_v_b" in name for name in record["links_rewritten_in"])
         # The pointer still names an experiment of the earlier layout, so it stays.
         assert not (version_root(cfg) / "latest.json").exists()
         assert load_experiment(cfg).id == "b" and load_experiment(cfg).root is None
+        # Moving b later still ends with every link pointing at a file.
+        self._migrate(cfg, ["b"])
+        moved = new_experiment_paths(cfg, "b")
+        assert moved.root is not None
+        assert all(target.exists() for target in _links(moved.root / "report.md"))
+        assert as_written in [
+            kept.read_text() for kept in moved.root.glob("superseded/*/report.md")
+        ]
 
     def test_a_dry_run_changes_nothing(self, make_config):
         cfg = make_config(data_version="v1")
@@ -249,6 +274,75 @@ class TestMigration:
         planned += migrate_experiment(cfg, "a", relocator, dry_run=True)
 
         assert planned and _digests(output_root(cfg)) == before
+
+    def test_a_new_experiment_that_links_the_earlier_data_reports_is_repointed(self, make_config):
+        from synthdata.experiment import start_experiment
+
+        cfg = make_config(data_version="v1")
+        _dataset_outputs(cfg)
+        experiment = start_experiment(make_config(data_version="v1", experiment_id="c"))
+        report = _write(
+            experiment.report_path, "[drift](../../imputation/data_v_v1/drift_report.md)\n"
+        )
+        assert all(target.exists() for target in _links(report))
+
+        migrate_dataset_outputs(cfg, Relocator(cfg, []))
+
+        assert "(../dataset/reports/drift_report.md)" in report.read_text()
+        assert all(target.exists() for target in _links(report))
+
+    def test_benchmark_studies_are_not_data_reports(self, make_config):
+        from synthdata.experiment import dataset_dirs
+
+        cfg = make_config(data_version="v1")
+        reports, _ = legacy_dataset_dirs(cfg)
+        study = _write(reports / "benchmark_s1" / "identity.json", "{}")
+        # A study alone does not make the data version one of the earlier layout.
+        assert dataset_dirs(cfg)[0].parts[-2:] == ("dataset", "reports")
+        assert migrate_dataset_outputs(cfg, Relocator(cfg, [])) == []
+        # Next to real reports it stays where the benchmark command resumes it.
+        _dataset_outputs(cfg)
+        migrate_dataset_outputs(cfg, Relocator(cfg, []))
+        assert study.is_file()
+        assert (version_root(cfg) / "dataset" / "reports" / "drift_report.md").is_file()
+        assert migrate_dataset_outputs(cfg, Relocator(cfg, [])) == []
+
+    def test_an_experiment_of_another_dataset_is_refused_before_anything_moves(self, make_config):
+        cfg = make_config(data_version="v1")
+        _legacy_experiment(cfg, "a")
+        before = _digests(output_root(cfg))
+        renamed = make_config(name="testds", data_version="v1")
+        renamed.name = "other"
+
+        with pytest.raises(MigrationError, match="belongs to dataset"):
+            migrate_experiment(renamed, "a", Relocator(renamed, ["a"]), dry_run=True)
+
+        assert _digests(output_root(cfg)) == before
+
+    def test_the_earlier_records_are_found_when_output_dir_is_another_folder(
+        self, make_config, tmp_path
+    ):
+        from synthdata.config import pin_output_dirs
+
+        cfg = make_config(data_version="v1")
+        _legacy_experiment(cfg, "a")
+        _dataset_outputs(cfg)
+        moved_root = make_config(data_version="v1")
+        moved_root.output_dir = str(tmp_path / "output" / "elsewhere")
+        pin_output_dirs(moved_root)
+        # A command points the stage keys at one experiment; the earlier trees stay known.
+        moved_root.generation.output_dir = moved_root.plots.output_dir = "somewhere/else"
+
+        old = legacy_experiment_paths(moved_root, "a")
+        assert old.manifest_path.is_file() and old.generation_dir.is_dir()
+        assert legacy_experiment_ids(moved_root) == ["a"]
+        self._migrate(moved_root, ["a"])
+
+        new = new_experiment_paths(moved_root, "a")
+        assert new.root == tmp_path / "output" / "elsewhere" / "data_v_v1" / "exp_v_a"
+        assert new.manifest_path.is_file() and (new.config_dir / "config_snapshot.json").is_file()
+        assert all(target.exists() for target in _links(new.root / "report.md"))
+        assert not (output_root(cfg) / "experiments").exists()
 
     def test_nothing_is_moved_over_an_existing_folder_or_file(self, make_config):
         cfg = make_config(data_version="v1")
@@ -296,6 +390,10 @@ class TestMigration:
         new = new_experiment_paths(cfg, "a")
         assert new.root is not None and (new.config_dir / MIGRATION_MARKER).is_file()
         monkeypatch.setattr(migrate, "rewrite_links", real_rewrite)
+        # The command still lists it, and no stage command works on it half moved.
+        assert legacy_experiment_ids(cfg) == ["a"]
+        with pytest.raises(RuntimeError, match="half moved"):
+            load_experiment(make_config(data_version="v1", experiment_id="a"))
 
         migrate_experiment(cfg, "a", relocator)
 

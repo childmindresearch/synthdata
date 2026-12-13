@@ -316,5 +316,6 @@ class TestLayouts:
         other = make_config(data_version="v2")
         legacy_reports, legacy_plots = legacy_dataset_dirs(other)
         legacy_reports.mkdir(parents=True)
+        (legacy_reports / "drift_report.md").write_text("drift")
         assert dataset_dirs(other) == (legacy_reports, legacy_plots)
         assert imputation_output_dir(other) == legacy_reports

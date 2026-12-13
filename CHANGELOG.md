@@ -38,10 +38,12 @@ Everything one experiment produces is now in one folder, `<output_dir>/data_v_<v
 ### Fixed
 
 - A config section with nothing under it (`plots:` after its only key was removed) stopped the config from loading with an unrelated error. It now means the section's defaults.
-- `verify_native_syntheval_artifacts` (run by `synthdata-plot`) looked for SynthEval's figures only at the absolute path recorded at evaluation time, so an experiment folder that was moved or copied failed the check. It now falls back to the experiment's current figures folder; the files are still compared by SHA-256.
+- `verify_native_syntheval_artifacts` (run by `synthdata-plot`) looked for SynthEval's figures only at the absolute path recorded at evaluation time, so an experiment folder that was moved or copied failed the check. It now checks the experiment's current figures folder; the files are still compared by SHA-256.
 
 ### Assumptions and limits
 
+- `synthdata-migrate-layout` moves the data-level reports and figures with the first experiment, so it also rewrites the links to them in the reports of the experiments it leaves where they are (the pages as written go to those experiments' `superseded/`). It plans every move before the first one and checks that each experiment belongs to the config's dataset. Study folders of `synthdata-imputation-benchmark` are not moved and do not count as outputs of the earlier layout. Only a running `synthdata-run` is detected; do not migrate while a stage command started by hand is running.
+- A config that sets `output_dir` and keeps per-stage keys under another folder finds its earlier experiments, their manifests and data reports next to those per-stage folders, and migrates them into `output_dir`.
 - An experiment counts as "from before 0.46.0" when its one folder does not exist and its manifest or a non-empty generation or evaluation tree of the earlier layout does. A data version whose reports or figures are in the earlier folders (`imputation/data_v_<version>/`, `plots/data_v_<version>/dataset/`) keeps using them, also for new experiments, until `synthdata-migrate-layout` is run; the report links them where they are.
 - `<output_dir>/logs/` stays outside the experiments: a log is one `synthdata-run`, starts before the experiment exists and can cover a run that fails before generation.
 - Not rewritten by the migration: paths inside earlier `manifest.json` entries, logs, saved dashboard pages and archived reports and model cards. They describe the run that wrote them; `layout_migration.json` maps the earlier places to the new ones.

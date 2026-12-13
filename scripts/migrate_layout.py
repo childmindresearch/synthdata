@@ -22,6 +22,7 @@ from filelock import FileLock, Timeout
 from synthdata.config import load_config
 from synthdata.experiment import (
     _build_experiment,
+    legacy_root,
     new_experiment_paths,
     output_root,
     version_root,
@@ -85,22 +86,35 @@ def main() -> None:
             found or "none",
         )
 
-    # Not while a run is writing to these folders.
-    logs = output_root(cfg) / "logs"
-    lock = FileLock(str(logs / "run.lock")) if logs.is_dir() else None
+    # Not while a synthdata-run is writing to these folders. (A stage command
+    # started by hand takes no lock: do not migrate while one is running.)
+    locks = []
     try:
-        if lock is not None:
-            lock.acquire(timeout=0)
-    except Timeout:
-        raise SystemExit(
-            f"A run is using {output_root(cfg)} (its lock {logs / 'run.lock'} is held). "
-            "Move its outputs after it finished."
-        ) from None
-    try:
-        # Every experiment of the earlier layout is known to the mapping, so a
-        # link from one experiment's page to another's output is still right.
-        relocator = Relocator(cfg, sorted({*found, *experiment_ids}))
+        for root in dict.fromkeys((output_root(cfg), legacy_root(cfg))):
+            if not root.is_dir():
+                continue
+            if args.dry_run and not (root / "logs").is_dir():
+                continue  # a dry run creates nothing
+            (root / "logs").mkdir(exist_ok=True)
+            lock = FileLock(str(root / "logs" / "run.lock"))
+            try:
+                lock.acquire(timeout=0)
+            except Timeout:
+                raise SystemExit(
+                    f"A run is using {root} (its lock {root / 'logs' / 'run.lock'} is held). "
+                    "Move its outputs after it finished."
+                ) from None
+            locks.append(lock)
+        # Only what this command moves is mapped to a new place: a page that
+        # links an experiment that stays must keep pointing where that one is.
+        relocator = Relocator(cfg, experiment_ids)
         try:
+            # Everything is planned before anything moves, so a move that cannot
+            # be done (a target that exists, another dataset's experiment) stops
+            # the command with every file still where it was.
+            migrate_dataset_outputs(cfg, relocator, dry_run=True)
+            for experiment_id in experiment_ids:
+                migrate_experiment(cfg, experiment_id, relocator, dry_run=True)
             moved = migrate_dataset_outputs(cfg, relocator, dry_run=args.dry_run)
             for experiment_id in experiment_ids:
                 moves = migrate_experiment(cfg, experiment_id, relocator, dry_run=args.dry_run)
@@ -130,7 +144,7 @@ def main() -> None:
             return
         move_latest_pointer(cfg)
     finally:
-        if lock is not None and lock.is_locked:
+        for lock in locks:
             lock.release()
     logger.info(
         "Done: %d entries moved under %s. Experiments still in the earlier layout: %s",

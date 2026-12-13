@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from synthdata import layout
-from synthdata.config import Config
+from synthdata.config import Config, pin_output_dirs
 from synthdata.utils import ensure_dir, get_logger, git_commit, provenance
 
 logger = get_logger(__name__)
@@ -85,6 +85,26 @@ def output_root(cfg: Config) -> Path:
     return Path(cfg.generation.output_dir).parent
 
 
+def legacy_stage_dir(cfg: Config, stage: str) -> Path:
+    """The ``stage`` tree (``generation``, ``evaluation``, ``plots``) of the layout before 0.46.0.
+
+    The folder the config named, also after a command pointed the stage key
+    at one experiment (:func:`synthdata.config.pin_output_dirs`).
+    """
+    if cfg.legacy_stage_dirs is not None:
+        return Path(cfg.legacy_stage_dirs[stage])
+    return Path(getattr(cfg, stage).output_dir)
+
+
+def legacy_root(cfg: Config) -> Path:
+    """Where the layout before 0.46.0 kept ``experiments/``, ``imputation/`` and ``logs/``.
+
+    The folder above the generation tree. It is the output root unless a
+    config gives ``output_dir`` and keeps ``generation.output_dir`` elsewhere.
+    """
+    return legacy_stage_dir(cfg, layout.GENERATION).parent
+
+
 def version_root(cfg: Config) -> Path:
     """``<output_dir>/data_v_<version>/``: the experiments and data-level outputs of one data version."""
     return output_root(cfg) / dataset_version_scope(cfg)
@@ -94,8 +114,20 @@ def legacy_dataset_dirs(cfg: Config) -> tuple[Path, Path]:
     """``(reports, plots)`` of the data-level outputs in the layout before 0.46.0."""
     scope = dataset_version_scope(cfg)
     return (
-        output_root(cfg) / "imputation" / scope,
-        Path(cfg.plots.output_dir) / scope / layout.DATASET_DIRNAME,
+        legacy_root(cfg) / "imputation" / scope,
+        legacy_stage_dir(cfg, layout.PLOTS) / scope / layout.DATASET_DIRNAME,
+    )
+
+
+#: Study folders of ``synthdata-imputation-benchmark``. Its default folder is
+#: the earlier layout's reports folder, and it is no data-level report.
+BENCHMARK_PREFIX = "benchmark_"
+
+
+def has_legacy_dataset_outputs(folder: Path) -> bool:
+    """Whether ``folder`` (one of :func:`legacy_dataset_dirs`) holds outputs of the earlier layout."""
+    return folder.is_dir() and any(
+        not entry.name.startswith(BENCHMARK_PREFIX) for entry in folder.iterdir()
     )
 
 
@@ -109,7 +141,7 @@ def dataset_dirs(cfg: Config) -> tuple[Path, Path]:
     """
     new = version_root(cfg) / layout.DATASET_DIRNAME
     legacy = legacy_dataset_dirs(cfg)
-    if not new.is_dir() and any(folder.is_dir() for folder in legacy):
+    if not new.is_dir() and any(has_legacy_dataset_outputs(folder) for folder in legacy):
         return legacy
     return new / "reports", new / "plots"
 
@@ -129,7 +161,7 @@ def imputation_output_dir(cfg: Config) -> Path:
 
 
 def _legacy_experiments_root(cfg: Config) -> Path:
-    return output_root(cfg) / "experiments" / dataset_version_scope(cfg)
+    return legacy_root(cfg) / "experiments" / dataset_version_scope(cfg)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -157,9 +189,9 @@ def legacy_experiment_paths(cfg: Config, experiment_id: str) -> ExperimentPaths:
     records = _legacy_experiments_root(cfg) / leaf
     return ExperimentPaths(
         root=None,
-        generation_dir=Path(cfg.generation.output_dir) / scope / leaf,
-        evaluation_dir=Path(cfg.evaluation.output_dir) / scope / leaf,
-        plots_dir=Path(cfg.plots.output_dir) / scope / leaf,
+        generation_dir=legacy_stage_dir(cfg, layout.GENERATION) / scope / leaf,
+        evaluation_dir=legacy_stage_dir(cfg, layout.EVALUATION) / scope / leaf,
+        plots_dir=legacy_stage_dir(cfg, layout.PLOTS) / scope / leaf,
         manifest_path=records / layout.MANIFEST_FILENAME,
         config_dir=records,
     )
@@ -294,8 +326,15 @@ def config_hash(cfg: Config) -> str:
 
 def _build_experiment(experiment_id: str, cfg: Config) -> Experiment:
     # Fixed before the commands point the stage folders of the config at the experiment.
-    cfg.output_dir = str(output_root(cfg))
+    pin_output_dirs(cfg)
     paths = experiment_paths(cfg, experiment_id)
+    interrupted = paths.config_dir / layout.MIGRATION_MARKER
+    if interrupted.is_file():
+        raise RuntimeError(
+            f"Experiment '{experiment_id}' is half moved into the one-folder-per-experiment "
+            f"layout ({interrupted} is still there). Run `synthdata-migrate-layout` with "
+            f"--experiment-id {experiment_id} again to finish the move."
+        )
     manifest_path = paths.manifest_path
     if manifest_path.exists():
         with open(manifest_path) as f:

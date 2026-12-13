@@ -264,8 +264,11 @@ def verify_native_syntheval_artifacts(
             f"No native SynthEval plot files were recorded under {root_value}. "
             "Re-run `synthdata-evaluate` to regenerate its native diagnostics."
         )
+    # The experiment's own figures folder when the caller knows it: the recorded
+    # path is where the evaluation ran, and names another copy once a folder
+    # was moved or copied.
     root = Path(root_value)
-    if not root.is_dir() and native_syntheval_plot_dir is not None:
+    if native_syntheval_plot_dir is not None and Path(native_syntheval_plot_dir).is_dir():
         root = Path(native_syntheval_plot_dir)
     missing_or_changed = []
     for entry in files:
