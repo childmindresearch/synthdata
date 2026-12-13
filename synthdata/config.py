@@ -164,7 +164,10 @@ class DataConfig:
     #: "not administered" sentinel codes (e.g. a lone 999 among otherwise 0-30
     #: values) and corrupt outlier rows (e.g. a derived metric blown up by a
     #: division artifact), either of which can otherwise cause float32 overflow
-    #: inside TabPFN/TabImpute. None (default) disables this check entirely.
+    #: inside TabPFN/TabImpute. The mean and std-dev come from the train rows
+    #: outside the tuning split; the rule is then applied to every row, so
+    #: sentinel codes in tuning and holdout rows are masked (and imputed) too.
+    #: None (default) disables this check entirely.
     outlier_zscore_threshold: float | None = None
     #: Explicit list of columns to apply ``outlier_zscore_threshold`` to (no
     #: effect if that's None). Deliberately opt-in per-column rather than
@@ -409,11 +412,16 @@ class ImputationConfig:
     method: str = "miceforest"
     #: "auto" | "cpu" | "cuda" | "mps"
     device: str = "auto"
-    #: Optional per-column rounding precision (decimal places) applied post-imputation.
+    #: Optional per-column rounding precision (decimal places) for imputed values.
+    #: Only the cells the imputer filled are rounded; recorded values are kept
+    #: as recorded.
     round_rules: dict = dataclasses.field(default_factory=dict)
-    #: If True (default, matches the hepatitis notebook), feature columns not listed in
-    #: round_rules are rounded to the nearest integer after imputation. Set to False for
-    #: datasets with genuinely continuous features that shouldn't be integer-snapped.
+    #: If True (default, matches the hepatitis notebook), the imputed values of
+    #: feature columns not listed in round_rules are rounded to the nearest
+    #: integer. Recorded values are never rounded; a column whose recorded
+    #: values have decimals gets a warning, because whole-number fills next to
+    #: them are rarely wanted. Set to False for datasets with genuinely
+    #: continuous features that shouldn't be integer-snapped.
     round_to_int_default: bool = True
     #: Reuse previously cached imputed CSVs if present *and* still valid: validity
     #: is determined by comparing a hash of the resolved schema/config fields

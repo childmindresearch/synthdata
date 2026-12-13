@@ -139,9 +139,11 @@ def fit(
 ) -> tuple[FittedMiceForest, pd.DataFrame]:
     """Fit the kernel on ``fit_df`` and return it with ``fit_df`` imputed.
 
-    ``model_columns`` are the columns that need a model: those missing in
-    ``fit_df`` or in the rows :func:`transform` will fill later. Defaults to
-    every feature column.
+    ``model_columns`` are the columns that get a model. The default, every
+    feature column, is what the pipeline uses: rows :func:`transform` fills
+    later may have gaps in columns that are complete in ``fit_df``, and the
+    model set must not be chosen by looking at those rows (each model draws
+    from the kernel's random state, so the set changes ``fit_df``'s fills).
     """
     import miceforest as mf
 
