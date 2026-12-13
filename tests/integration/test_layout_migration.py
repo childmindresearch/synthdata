@@ -57,6 +57,7 @@ def _to_earlier_layout(run) -> None:
         (new.root / "released", old.generation_dir / "released"),
         (new.root / "report.md", old.evaluation_dir / "report.md"),
         (new.manifest_path, old.manifest_path),
+        (new.root / "sensitivity_index.csv", old.config_dir / "sensitivity_index.csv"),
         (run.dataset_dir / "reports", reports),
         (run.dataset_dir / "plots", plots),
         (run.version_dir / "latest.json", old.config_dir.parent / "latest.json"),

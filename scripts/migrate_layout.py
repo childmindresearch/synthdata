@@ -16,6 +16,7 @@ the experiments were run with (same ``data.version`` and output folders).
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 from filelock import FileLock, Timeout
 
@@ -23,6 +24,7 @@ from synthdata import sensitivity
 from synthdata.config import load_config
 from synthdata.experiment import (
     _build_experiment,
+    dataset_dirs,
     legacy_root,
     new_experiment_paths,
     output_root,
@@ -37,9 +39,27 @@ from synthdata.migrate import (
     migrate_experiment,
     move_latest_pointer,
 )
-from synthdata.utils import get_logger, one_archive_run
+from synthdata.utils import archive_superseded, get_logger, one_archive_run
 
 logger = get_logger("migrate_layout")
+
+
+def _refresh_index(cfg, experiment, folder: Path) -> None:
+    """Write ``sensitivity_index.csv`` in ``folder`` again for the new places.
+
+    The index names each area's folder relative to itself, so the moved one
+    describes the earlier layout: it is kept in ``superseded/`` first.
+    """
+    index = folder / sensitivity.INDEX_FILENAME
+    if not index.is_file():
+        return
+    archive_superseded(
+        [index],
+        folder,
+        "lists the folders of the layout before 0.46.0 (synthdata-migrate-layout wrote "
+        "the index again for the new places)",
+    )
+    sensitivity.write_index_safely(cfg, experiment, sensitivity.data_folder(cfg))
 
 
 @one_archive_run
@@ -118,7 +138,7 @@ def main() -> None:
                 migrate_experiment(cfg, experiment_id, relocator, dry_run=True)
             moved = migrate_dataset_outputs(cfg, relocator, dry_run=args.dry_run)
             if moved and not args.dry_run:
-                sensitivity.write_index_safely(cfg, data_dir=sensitivity.data_folder(cfg))
+                _refresh_index(cfg, None, dataset_dirs(cfg)[0])
             for experiment_id in experiment_ids:
                 moves = migrate_experiment(cfg, experiment_id, relocator, dry_run=args.dry_run)
                 moved += moves
@@ -138,8 +158,7 @@ def main() -> None:
                             "earlier entries of this manifest are the places of that layout."
                         ),
                     )
-                    # The index lists folders relative to itself: written again for the new places.
-                    sensitivity.write_index_safely(cfg, experiment, sensitivity.data_folder(cfg))
+                    _refresh_index(cfg, experiment, experiment.manifest_path.parent)
         except MigrationError as error:
             raise SystemExit(str(error)) from None
         if args.dry_run:

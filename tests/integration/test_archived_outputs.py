@@ -64,7 +64,14 @@ def test_no_file_of_the_first_run_is_lost(rerun):
             if digest not in still_there
             and not path.startswith("cache/")
             and path
-            not in ("manifest.json", "generation/untuned_fit_seconds.json", "dataset_manifest.json")
+            not in (
+                "manifest.json",
+                "generation/untuned_fit_seconds.json",
+                "dataset_manifest.json",
+                # A listing of the files that exist now, written again by every stage.
+                "sensitivity_index.csv",
+                "reports/sensitivity_index.csv",
+            )
         )
     assert lost == {"experiment": [], "dataset": [], "data": []}
 
@@ -81,6 +88,7 @@ def test_one_folder_holds_everything_of_the_experiment(rerun):
         "plots",
         "released",
         "report.md",
+        "sensitivity_index.csv",
         SUPERSEDED_DIRNAME,
     ]
     # Results and what can be computed again are apart: no scratch, checkpoint
