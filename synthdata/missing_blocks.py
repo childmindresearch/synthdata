@@ -367,6 +367,8 @@ def describe_patterns(
                 ),
                 "indicator_only": kind == "column" and members[0] in no_blocks,
                 "check_rule": block_rules(members) if kind == "block" else "",
+                "whole_rows": int(all_missing.sum()),
+                "n_rows": len(frame),
             }
         )
     return pd.DataFrame(
@@ -386,6 +388,8 @@ def describe_patterns(
             "rule_columns",
             "indicator_only",
             "check_rule",
+            "whole_rows",
+            "n_rows",
         ],
     )
 
@@ -411,13 +415,24 @@ def shareable_summary(table: pd.DataFrame, min_cell_count: int = 5) -> pd.DataFr
     summary["missing_rows"] = suppress_small(counts, min_cell_count)
     for column in ("missing_share", "whole_share"):
         summary[column] = pd.to_numeric(summary[column], errors="coerce").mask(small)
-    # missing_share is missing_rows over all rows, so all rows = missing_rows / missing_share.
-    all_rows = counts / pd.to_numeric(table["missing_share"], errors="coerce")
-    for column, totals in (("missing_share", all_rows), ("whole_share", counts)):
-        exact = pd.to_numeric(table[column], errors="coerce")
+    # Decided on the exact counts (whole_rows, n_rows), not on the rounded shares: 9997 of
+    # 10000 rows rounds to a share of 1.0 and would otherwise pass for "every row".
+    shares = {c: pd.to_numeric(table[c], errors="coerce") for c in ("missing_share", "whole_share")}
+    if "n_rows" in table.columns:
+        all_rows = pd.to_numeric(table["n_rows"], errors="coerce")
+    else:  # a table from before the column existed: the rounded share is all there is
+        all_rows = counts / shares["missing_share"]
+    if "whole_rows" in table.columns:
+        whole = pd.to_numeric(table["whole_rows"], errors="coerce")
+    else:
+        whole = shares["whole_share"] * counts
+    for column, parts, totals in (
+        ("missing_share", counts, all_rows),
+        ("whole_share", whole, counts),
+    ):
         gives_away = [
-            share_gives_small_count(share, total, min_cell_count)
-            for share, total in zip(exact, totals, strict=True)
+            share_gives_small_count(part / total if total else float("nan"), total, min_cell_count)
+            for part, total in zip(parts, totals, strict=True)
         ]
         summary[column] = summary[column].mask(np.array(gives_away, dtype=bool))
     return summary

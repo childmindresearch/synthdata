@@ -82,9 +82,12 @@ def imputation_output_dir(cfg: Config) -> Path:
     of ``generation.output_dir``. The imputed data itself stays under
     ``data.data_dir`` (see :meth:`synthdata.data.Dataset.paths`).
     """
-    return ensure_dir(
-        Path(cfg.generation.output_dir).parent / "imputation" / dataset_version_scope(cfg)
-    )
+    return ensure_dir(imputation_output_path(cfg))
+
+
+def imputation_output_path(cfg: Config) -> Path:
+    """:func:`imputation_output_dir` without creating the folder, for read-only commands."""
+    return Path(cfg.generation.output_dir).parent / "imputation" / dataset_version_scope(cfg)
 
 
 def _experiments_root(cfg: Config) -> Path:
@@ -200,7 +203,7 @@ def _build_experiment(experiment_id: str, cfg: Config, read_only: bool = False) 
         manifest_path=manifest_path,
         created_at=datetime.now(UTC).isoformat(),
         git_commit=git_commit(),
-        imputation_dir=imputation_output_dir(cfg),
+        imputation_dir=imputation_output_path(cfg) if read_only else imputation_output_dir(cfg),
         config_sha256=config_hash(cfg),
     )
 

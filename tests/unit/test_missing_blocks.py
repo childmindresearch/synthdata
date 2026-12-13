@@ -251,6 +251,19 @@ def test_shareable_summary_blanks_a_share_that_gives_a_small_count_away():
     assert shared.loc["e", "missing_rows"] == 998
 
 
+def test_shareable_summary_decides_on_exact_counts_not_rounded_shares():
+    from synthdata.missing_blocks import shareable_summary
+
+    frame = pd.DataFrame({"a": [np.nan] * 9997 + [1.0] * 3, "b": np.arange(10000.0)})
+    table = describe_patterns(frame, ["a", "b"], 0.0)
+    row = table.set_index("columns").loc["a"]
+    assert (row["missing_rows"], row["n_rows"], row["missing_share"]) == (9997, 10000, 1.0)
+    shared = shareable_summary(table, min_cell_count=5).set_index("columns")
+    # 3 rows have a value: the share of 1.0 would say "about all", the count next to it "all but 3".
+    assert pd.isna(shared.loc["a", "missing_share"])
+    assert "n_rows" not in shared.columns and "whole_rows" not in shared.columns
+
+
 def test_summary_file_is_written_next_to_the_table(make_config, make_dataset, tmp_path):
     from synthdata.missing_blocks import BLOCKS_FILENAME, SUMMARY_FILENAME, save_blocks_report
 

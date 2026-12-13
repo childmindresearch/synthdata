@@ -26,6 +26,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -41,6 +42,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRATCH_DIRNAME = "scratch"
 _SCRATCH_PREFIX = "synthdata_"
 _OWNER_FILENAME = "owner.json"
+#: A scratch folder this young with no owner record is a fit that is starting, not a leftover.
+_OWNER_GRACE_SECONDS = 60
 
 
 def scratch_dir_for(data_dir: str | Path) -> Path:
@@ -53,6 +56,13 @@ def _process_is_alive(pid: int) -> bool:
     import psutil
 
     return psutil.pid_exists(pid)
+
+
+def _age_seconds(folder: Path) -> float:
+    try:
+        return time.time() - folder.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def remove_stale_scratch(scratch_dir: str | Path) -> list[Path]:
@@ -78,6 +88,8 @@ def remove_stale_scratch(scratch_dir: str | Path) -> list[Path]:
             owner = json.loads((folder / _OWNER_FILENAME).read_text(encoding="utf-8"))
             host, pid = owner["host"], int(owner["pid"])
         except (OSError, ValueError, KeyError, TypeError):
+            if _age_seconds(folder) < _OWNER_GRACE_SECONDS:
+                continue  # another fit has just made it and is about to write its record
             logger.warning(
                 "Scratch folder %s holds a copy of train rows and has no owner record; "
                 "remove it by hand if no run is using it",

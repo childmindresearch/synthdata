@@ -126,7 +126,8 @@ def band_share(share: Any, total: Any, min_cell_count: int, digits: int = 3) -> 
     """
     if not share_gives_small_count(share, total, min_cell_count):
         return round(float(share), digits)
-    edge = min_cell_count / float(total)
+    # Over fewer than 2 * min_cell_count rows the bound would leave [0, 1]: say nothing.
+    edge = min(min_cell_count / float(total), 1.0)
     if float(share) < 0.5:
         return f"<{math.ceil(edge * 10**digits) / 10**digits:g}"
     return f">{math.floor((1 - edge) * 10**digits) / 10**digits:g}"
@@ -282,8 +283,8 @@ RULES: tuple[Rule, ...] = (
     Rule(
         "generation",
         "released/*_recorded_values.csv",
-        AGGREGATE,
-        "Per column: recorded share and distance, real vs released synthetic",
+        REAL_DETAIL,
+        "Per column: exact share of real rows with a value, which can be a few rows",
     ),
     Rule(
         "generation",
@@ -310,7 +311,12 @@ RULES: tuple[Rule, ...] = (
         AGGREGATE,
         "Settings and SHA-256 fingerprints of the data and of each synthetic file",
     ),
-    Rule("generation", "optuna_studies.db*", AGGREGATE, "Optuna trials: settings and scores"),
+    Rule(
+        "generation",
+        "optuna_studies.db*",
+        REAL_DETAIL,
+        "Optuna trials: settings, scores and the error text of failed trials",
+    ),
     Rule("generation", "untuned_fit_seconds.json", NO_DATA, "Fit times of the untuned models"),
     Rule("generation", "gpu_slots/*", NO_DATA, "Which fit ran on which GPU and for how long"),
     Rule(
@@ -379,7 +385,22 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule("evaluation", "syntheval_preset.json", AGGREGATE, "The SynthEval metrics that ran"),
     Rule("evaluation", "*.lock", NO_DATA, "Lock file", export=False),
-    Rule("evaluation", "*.csv", AGGREGATE, "Metric tables: one value per model and metric"),
+    # Named one by one: a new table is unclassified until someone decides its tier.
+    *(
+        Rule("evaluation", name, AGGREGATE, "Metric table: one value per model and metric")
+        for name in (
+            "checks.csv",
+            "combined_evaluation.csv",
+            "fairness_gaps.csv",
+            "fairness_gaps_by_group.csv",
+            "metric_directions.csv",
+            "ovr_per_class.csv",
+            "primary_metrics.csv",
+            "privacy_attacks.csv",
+            "ranking_summary.csv",
+            "tstr_holdout.csv",
+        )
+    ),
     # -- experiment plots -------------------------------------------------------
     Rule(
         "plots",
@@ -444,7 +465,12 @@ RULES: tuple[Rule, ...] = (
         "synthcity cache; not checked file by file, so treated as rows",
         export=False,
     ),
-    Rule("profile", "optuna_profile.db*", AGGREGATE, "Optuna trials: settings and scores"),
+    Rule(
+        "profile",
+        "optuna_profile.db*",
+        REAL_DETAIL,
+        "Optuna trials: settings, scores and the error text of failed trials",
+    ),
     Rule(
         "profile",
         "trials.csv",
@@ -519,7 +545,7 @@ def area_folders(cfg, experiment=None, data_dir: str | Path | None = None) -> di
     Call it before a script nests the output folders under the experiment, or
     pass the experiment: its folders are used for the three stage areas.
     """
-    from synthdata.experiment import dataset_version_scope, imputation_output_dir
+    from synthdata.experiment import dataset_version_scope, imputation_output_path
 
     scope = dataset_version_scope(cfg)
     folders: dict[str, Path] = {}
@@ -538,7 +564,7 @@ def area_folders(cfg, experiment=None, data_dir: str | Path | None = None) -> di
         folders["experiments"] = Path(experiment.manifest_path).parents[1]
     else:
         output_root = Path(cfg.generation.output_dir).parent
-        folders["imputation"] = imputation_output_dir(cfg)
+        folders["imputation"] = imputation_output_path(cfg)
         folders["dataset_plots"] = Path(cfg.plots.output_dir) / scope / "dataset"
     folders["logs"] = output_root / "logs"
     folders["profile"] = output_root / "profile"

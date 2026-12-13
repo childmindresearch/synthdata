@@ -373,6 +373,7 @@ Whether a value is missing often carries information (a test that was not ordere
 | `columns`, `n_columns` | The columns of the pattern |
 | `missing_rows`, `missing_share` | Rows missing any of them, as a count and a share |
 | `whole_share` | Of those, the share missing all of them |
+| `whole_rows`, `n_rows` | The exact counts behind the two shares: rows missing all of the columns, and all rows checked |
 | `rule_auc`, `rule` | How well a depth-2 decision tree on the other columns predicts the missingness (cross-validated ROC AUC), and the tree's groups of rows. The target and any column blank in more than 10% of the pattern's missing rows are left out, so another form missing in the same rows cannot pass for a rule |
 | `rule_columns` | The columns the tree's splits use, by name only |
 | `indicator_only` | The column is missing so often that only its flag is kept; such columns are never put in a block |
@@ -822,7 +823,7 @@ The output folders mix real rows, synthetic rows, tables that quote real values 
 | --- | --- | --- |
 | `real-rows` | Real patient rows: the source cache, the splits, the imputed data, a generator's scratch copy | Never leaves the data environment. Treat it like the source data. |
 | `synthetic-rows` | Synthetic rows | `released/<model>.csv` is the release candidate, after you have read the privacy section of the report. The other synthetic CSVs (imputed, as scored) stay with the project team. |
-| `real-detail` | No rows, but a real value, the name of a level that few rows hold, an exact count that can be small, or one column's real distribution: the data and generation plots, the log-disparity pages, `split_report.csv`, `missing_blocks.csv`, `data_readiness_levels.csv`, the imputation reports, the run log | Stays, unless a person has reviewed that file. |
+| `real-detail` | No rows, but a real value, the name of a level that few rows hold, an exact count that can be small, or one column's real distribution: the data and generation plots, the log-disparity pages, `split_report.csv`, `missing_blocks.csv`, `data_readiness_levels.csv`, the imputation reports, `released/*_recorded_values.csv` (exact shares of rows with a value), `optuna_studies.db` and the run log (both can hold error text that quotes a value) | Stays, unless a person has reviewed that file. |
 | `aggregate` | Model-level metrics, column names and what you typed into the config (including the rules in `evaluation.dependency_rules`): the metric tables, `report.md` as text, the model cards, the metric overview figures, `data_readiness.csv`, `missing_blocks_summary.csv` | Collaborators outside the data environment. Not public: these files name the dataset's columns. |
 | `no-data` | Timings, resource use, package versions, locks | Anywhere. |
 

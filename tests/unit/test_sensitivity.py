@@ -39,7 +39,10 @@ pytestmark = pytest.mark.unit
         ("dataset_plots", "data/column_distributions.png", REAL_DETAIL),
         ("generation", "ctgan__rep1.csv", SYNTHETIC_ROWS),
         ("generation", "released/ctgan__rep1.csv", SYNTHETIC_ROWS),
-        ("generation", "released/ctgan__rep1_recorded_values.csv", AGGREGATE),
+        ("generation", "released/ctgan__rep1_recorded_values.csv", REAL_DETAIL),
+        ("generation", "optuna_studies.db", REAL_DETAIL),
+        ("evaluation", "tstr_holdout.csv", AGGREGATE),
+        ("evaluation", "a_new_table.csv", UNCLASSIFIED),
         ("generation", "diagnostics/class_sampling.csv", REAL_DETAIL),
         ("generation", "generation_failures.json", REAL_DETAIL),
         ("generation", "gpu_slots/fits.csv", NO_DATA),
@@ -290,6 +293,9 @@ def test_band_share_prints_a_bound_instead_of_a_share_that_gives_a_count_away():
     assert sensitivity.band_share(0.9981, 1000, 1) == 0.998  # a minimum of 1 switches it off
     assert sensitivity.band_share(0.61234, 1000, 5) == 0.612
     assert sensitivity.band_share(1.0, 1000, 5) == 1.0
+    # Over very few rows the bound stays inside [0, 1].
+    assert sensitivity.band_share(2 / 3, 3, 5) == ">0"
+    assert sensitivity.band_share(1 / 3, 3, 5) == "<1"
 
 
 def test_drop_small_groups_leaves_out_the_whole_row():
