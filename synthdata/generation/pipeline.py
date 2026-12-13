@@ -24,7 +24,6 @@ from synthdata.compute import logged_usage, resolve_workers, run_per_model
 from synthdata.config import Config
 from synthdata.data import (
     Dataset,
-    file_fingerprint,
     in_reference_order,
     read_like,
     remask_synthetic,
@@ -592,18 +591,14 @@ def run_generation(
     def _build_one(name, replicate_seed, build_fn, top_up=True):
         path = output_dir / f"{name}.csv"
         if path.exists() and not gen_cfg.force_retrain:
-            recorded = record.recorded_sha256(output_dir, name)
-            if recorded is not None and file_fingerprint(path) != recorded:
+            trusted, reason = record.cache_is_trusted(output_dir, name, path)
+            if trusted:
+                df = _read_cached(name, path)
+            else:
                 logger.warning(
-                    "[%s] cached %s changed after it was written (its SHA-256 differs from "
-                    "%s); refitting",
-                    name,
-                    path,
-                    record.RECORD_FILE,
+                    "[%s] not using %s as cached data: %s; refitting", name, path, reason
                 )
                 df = None
-            else:
-                df = _read_cached(name, path)
             if df is not None:
                 logger.info("[%s] using cached synthetic data at %s", name, path)
                 synthetic_datasets[name] = df
@@ -619,6 +614,9 @@ def run_generation(
         )
         # A set left by an earlier fit is not this run's result if the fit fails.
         record.forget_dataset(output_dir, name)
+        # Nor is its shareable copy: the fit below writes a new one.
+        for stale in (f"{name}.csv", f"{name}_recorded_values.csv"):
+            (output_dir / "released" / stale).unlink(missing_ok=True)
         # Backends without a seed argument draw from the global RNGs.
         set_global_seed(replicate_seed)
         # One row per fit on the run dashboard's resource table.
@@ -653,8 +651,10 @@ def run_generation(
         partial = path.with_name(f"{path.name}.tmp")
         df.to_csv(partial, index=False)
         os.replace(partial, path)
-        _write_released(name, df, overwrite=True, replicate_seed=replicate_seed)
+        # Recorded at once: if the shareable copy below fails, the fit is not lost
+        # (a rerun reads this CSV from cache and only writes the copy again).
         record.record_dataset(output_dir, name, path)
+        _write_released(name, df, overwrite=True, replicate_seed=replicate_seed)
         synthetic_datasets[name] = df
         base, replicate = split_replicate_name(name)
         first = replicate_name(base, 0)
