@@ -80,6 +80,44 @@ def _persist_decoded_imputed_splits(dataset: Dataset, only_missing: bool = False
     )
 
 
+def _columns_only_apply_needs(
+    dataset: Dataset, fit_df: pd.DataFrame, apply_to: pd.DataFrame, coded_columns: list
+) -> list:
+    """Feature columns complete in ``fit_df`` that need a model to fill ``apply_to``.
+
+    That is a column with a missing value in ``apply_to`` or, for the
+    ``coded_columns`` (those the backend encodes as categories, so a value
+    ``fit_df`` never has counts as missing while it imputes), an unseen
+    category. Not listed: columns without any observed value in ``fit_df``
+    (no backend can learn them) and coded columns with a single observed
+    category (the backends fill them with it without a model).
+    """
+    columns = []
+    for column in dataset.feature_columns:
+        if fit_df[column].isna().any():
+            continue
+        coded = column in coded_columns
+        if coded and fit_df[column].nunique() < 2:
+            continue
+        if apply_to[column].isna().any() or (
+            coded and not apply_to[column].dropna().isin(fit_df[column]).all()
+        ):
+            columns.append(column)
+    return columns
+
+
+def _log_second_fit(extra: list, fit_df: pd.DataFrame, apply_to: pd.DataFrame, how: str) -> None:
+    logger.info(
+        "%d column(s) are complete in the %d rows the imputer is fitted on but have a gap or "
+        "an unseen category in the %d rows it is applied to; fitting a second imputer %s to "
+        "fill those rows",
+        len(extra),
+        len(fit_df),
+        len(apply_to),
+        how,
+    )
+
+
 def _fit_and_apply(
     cfg: Config,
     dataset: Dataset,
@@ -89,32 +127,60 @@ def _fit_and_apply(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Fit the configured imputer on ``fit_df``, then fill ``fit_df`` and ``apply_to``.
 
-    ``apply_to`` never shapes the fitted imputer, nor which columns it models:
-    miceforest and missforest fit a model for every feature column, so rows
-    with gaps in columns that are complete in ``fit_df`` can be filled without
-    looking at ``apply_to`` first. RefiDiff adds per-column refiners for such
-    columns, which draw no shared random numbers and leave ``fit_df``'s fills
-    as they are. TabImpute has no fitting step (it is a pretrained in-context
-    model), so ``fit_df`` is imputed on its own and ``apply_to`` with
-    ``fit_df`` as context; rows of ``apply_to`` can inform each other's
-    imputations but never ``fit_df``'s.
+    ``apply_to`` never changes a value filled in ``fit_df``. miceforest and
+    missforest follow ``imputation.model_columns``:
+
+    * ``all`` (default): a model for every feature column, so rows with gaps
+      in columns that are complete in ``fit_df`` can be filled without looking
+      at ``apply_to`` first, by the one imputer that filled ``fit_df``.
+    * ``needed``: ``fit_df`` is filled by an imputer that models only the
+      columns with a gap in ``fit_df``. When ``apply_to`` needs a model for
+      another column (:func:`_columns_only_apply_needs`), a second imputer
+      with the same rows, settings and seed plus those models is fitted and
+      fills ``apply_to``; its fills of ``fit_df`` are discarded. A single
+      imputer whose model set followed ``apply_to``'s gaps would shift
+      miceforest's random draws and with them every fill of ``fit_df``.
+
+    RefiDiff adds per-column refiners for such columns, which draw no shared
+    random numbers and leave ``fit_df``'s fills as they are. TabImpute has no
+    fitting step (it is a pretrained in-context model), so ``fit_df`` is
+    imputed on its own and ``apply_to`` with ``fit_df`` as context; rows of
+    ``apply_to`` can inform each other's imputations but never ``fit_df``'s.
     """
     method = cfg.imputation.method
+    only_needed = cfg.imputation.model_columns == "needed"
+    extra = []
+    if only_needed and method in ("miceforest", "missforest"):
+        text = [c for c in dataset.feature_columns if not pd.api.types.is_numeric_dtype(fit_df[c])]
+        # As the backends encode them: miceforest keeps numeric ordinal codes
+        # as numbers, the scikit-learn backend codes every categorical column.
+        coded = (
+            [*dataset.nominal_columns, *text]
+            if method == "miceforest"
+            else [*dataset.categorical_columns, *text]
+        )
+        extra = _columns_only_apply_needs(dataset, fit_df, apply_to, coded)
     if method == "miceforest":
         from synthdata.imputation import miceforest_backend
 
-        # A model for every feature column (the backend's default), not only for
-        # those with a gap in fit_df or apply_to: a model set chosen from
-        # apply_to's gaps shifts the kernel's random draws, and with them every
-        # fill of fit_df.
-        state, fit_imputed = miceforest_backend.fit(
-            fit_df,
-            dataset.feature_columns,
-            dataset.categorical_columns,
-            dataset.nominal_columns,
-            seed=cfg.seed,
-            miceforest_cfg=cfg.imputation.miceforest,
-        )
+        def _fit_kernel(model_columns: list | None):
+            return miceforest_backend.fit(
+                fit_df,
+                dataset.feature_columns,
+                dataset.categorical_columns,
+                dataset.nominal_columns,
+                seed=cfg.seed,
+                miceforest_cfg=cfg.imputation.miceforest,
+                model_columns=model_columns,
+            )
+
+        with_gaps = [c for c in dataset.feature_columns if fit_df[c].isna().any()]
+        # None is the backend's default: a model for every feature column.
+        state, fit_imputed = _fit_kernel(with_gaps if only_needed else None)
+        if extra:
+            _log_second_fit(extra, fit_df, apply_to, "with models for these columns added")
+            del state  # a kernel holds every model of every round
+            state, _ = _fit_kernel(with_gaps + extra)
 
         def _transform(frame: pd.DataFrame) -> pd.DataFrame:
             return miceforest_backend.transform(state, frame)
@@ -122,15 +188,25 @@ def _fit_and_apply(
     elif method in ("missforest", "simple"):
         from synthdata.imputation import sklearn_backend
 
-        state, fit_imputed = sklearn_backend.fit(
-            fit_df,
-            dataset.feature_columns,
-            dataset.categorical_columns,
-            dataset.nominal_columns,
-            method,
-            seed=cfg.seed,
-            missforest_cfg=cfg.imputation.missforest,
-        )
+        def _fit_imputer(model_complete: bool):
+            return sklearn_backend.fit(
+                fit_df,
+                dataset.feature_columns,
+                dataset.categorical_columns,
+                dataset.nominal_columns,
+                method,
+                seed=cfg.seed,
+                missforest_cfg=cfg.imputation.missforest,
+                model_complete=model_complete,
+            )
+
+        state, fit_imputed = _fit_imputer(not only_needed)
+        if extra:
+            _log_second_fit(
+                extra, fit_df, apply_to, "with a forest for every column (scikit-learn's default)"
+            )
+            del state
+            state, _ = _fit_imputer(True)
 
         def _transform(frame: pd.DataFrame) -> pd.DataFrame:
             return sklearn_backend.transform(state, frame)
@@ -414,6 +490,9 @@ def _cache_key_payload(cfg: Config, dataset: Dataset) -> dict:
         # Caches written before only imputed cells were rounded, and before
         # miceforest and missforest modelled every column, are stale.
         "imputer_revision": 2,
+        "model_columns": (
+            imp_cfg.model_columns if imp_cfg.method in ("miceforest", "missforest") else None
+        ),
         "search_phase": runs_search_phase(cfg, dataset),
         "round_rules": imp_cfg.round_rules,
         "round_to_int_default": imp_cfg.round_to_int_default,

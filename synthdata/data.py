@@ -1194,15 +1194,20 @@ def write_dataset_manifest(cfg: Config, dataset: Dataset) -> None:
         previous.get(key) == current.get(key)
         for key in (set(previous) | set(current)) - set(refreshed)
     )
+    # The manifest names columns and their roles (for example which column
+    # holds the patient identifier) and gives counts and fingerprints. It
+    # holds no patient-level value, and it sits beside the cleaned data files
+    # in the access-controlled data folder, so it is stored as plain JSON.
+    text = json.dumps(manifest, indent=2, default=str)
     if same:
-        manifest_path.write_text(json.dumps(manifest, indent=2, default=str))
+        manifest_path.write_text(text)
     else:
         with versioned_write(
             manifest_path,
             dataset.data_dir,
             "the dataset was loaded again with another source, schema, roles or split",
         ) as draft:
-            draft.write_text(json.dumps(manifest, indent=2, default=str))
+            draft.write_text(text)
 
 
 def load_dataset(cfg: Config) -> Dataset:
