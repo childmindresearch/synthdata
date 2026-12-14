@@ -571,6 +571,33 @@ class TestValidate:
         with pytest.raises(ValueError, match="evaluation.baselines"):
             _validate(cfg)
 
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [("enabled", "yes"), ("tabpfn", 1), ("ceiling_resamples", -1), ("ceiling_resamples", 2.5)],
+    )
+    def test_bad_ranking_agreement_settings_raise(self, key, value):
+        cfg = self._base_valid()
+        setattr(cfg.evaluation.ranking_agreement, key, value)
+        with pytest.raises(ValueError, match=f"evaluation.ranking_agreement.{key}"):
+            _validate(cfg)
+
+    def test_ranking_agreement_tabpfn_needs_the_install(self, monkeypatch):
+        import importlib.util
+
+        cfg = self._base_valid()
+        cfg.evaluation.ranking_agreement.tabpfn = True
+        find_spec = importlib.util.find_spec
+        monkeypatch.setattr(
+            importlib.util,
+            "find_spec",
+            lambda name, *args: None if name == "tabpfn" else find_spec(name, *args),
+        )
+        with pytest.raises(ValueError, match="TabPFN is not installed"):
+            _validate(cfg)
+        # Off, or with the step off, the install is not asked for.
+        cfg.evaluation.ranking_agreement.enabled = False
+        _validate(cfg)
+
     def test_rank_weights_missing_key_raises(self):
         cfg = self._base_valid()
         cfg.evaluation.rank_weights = {"utility": 1.0, "privacy": 1.0}

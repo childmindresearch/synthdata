@@ -4,6 +4,28 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.48.0 (2026-12-14)
+
+Evaluation now checks whether predictive models rank on each synthetic dataset as they do on real data. This is reported next to the generator ranking and does not change it. A second change makes real-trained reference models use as many rows as the synthetic datasets have; it only matters for configs that set `generation.n_samples` below the train size (see Changed).
+
+### Added
+
+- **Model-ranking agreement** (`evaluation.ranking_agreement`, on by default; needs a categorical target and a test split). A fixed panel of 16 classifiers (logistic regression at three strengths, naive Bayes, two decision trees, two random forests, extra trees, histogram gradient boosting, XGBoost at three depths, LightGBM, two neural networks; class-balanced row weights, macro AUPRC) is ranked on real data and on every dataset in two ways: **TSTR** (fitted on the dataset, scored on the holdout) and **synthetic only** (fitted on 80% of the dataset, scored on its other 20%, which is all a user of released data can do). Each is compared with a real ranking fitted on as many rows: Kendall's tau-b, Spearman's rho, the Synthetic Ranking Agreement of Jordon et al. 2018 (share of model pairs in the same order), the selection regret (real score lost by choosing the model that looks best on the dataset) and the optimism (how much better models look on the dataset's own rows than on the holdout), with 95% bootstrap intervals from `evaluation.ranking_bootstrap` draws over the scored rows.
+- **A real-against-real ceiling.** The panel is fitted again on real rows `evaluation.ranking_agreement.ceiling_resamples` (default 20) times in two ways: on patient-bootstrap resamples of the training rows (ceiling of the TSTR ranking) and on other 80/20 splits of them (ceiling of the synthetic-only ranking). Their agreement with the real ranking is what a synthetic dataset can be compared against. `0` turns the ceiling off.
+- **TabPFN as a seventeenth panel model**, opt-in with `evaluation.ranking_agreement.tabpfn: true` (needs the optional install and a GPU beyond about 1,000 rows). It takes no row weights, so it uses its own `balance_probabilities` option instead.
+- **Files** in the evaluation folder, all tiered `aggregate`: `ranking_agreement.csv` (one row per dataset and comparison), `ranking_agreement_models.csv` (macro AUPRC of every panel model per dataset, with any fit error), `ranking_agreement_ceiling.csv`. The report has a new part in section 3, "Does the ranking of predictive models carry over?".
+- **Two checks** in `checks.csv`: the train copy's TSTR Kendall tau must reach the lowest value among the ceiling resamples (`ranking_agreement_copy_at_ceiling`), and the independent marginals' must stay below it (`ranking_agreement_marginals_below_ceiling`).
+
+### Changed
+
+- **Real-trained references are fitted on as many rows as the synthetic datasets have.** Only configs with `generation.n_samples` below the train size are affected; with `n_samples: null` nothing changes. In those configs the real classifier behind the holdout fairness gap errors and the HPO real-data ceiling (and its headroom gate) were fitted on every real row while the synthetic-trained models had fewer, so part of each gap was the row count. Both now use a stratified subsample of `n_samples` real rows. For such a config the fairness gap errors and HPO ceiling values move: use a new experiment id. The integration fixture is such a config, so **the golden reference needs re-recording**.
+- **New warning in `checks.csv`** (`library_real_reference_rows`) when `n_samples` is below the train size: SynthEval's and synthcity's utility metrics that train on real rows still use the whole training split, which their privacy metrics need.
+
+### Notes
+
+- Evaluation takes longer: two panel fits per dataset, per ceiling resample and for the real rows. LightGBM in the panel is given the worker's thread limit (`compute.cores_per_worker`): its scikit-learn wrapper does not read `OMP_NUM_THREADS`, and several workers each starting a full set of threads made a sub-second fit take minutes. `enabled: false` skips the step.
+- Assumptions and the reasons for each choice are in [docs/verification.md](docs/verification.md), row "Model-ranking agreement".
+
 ## 0.46.0 (2026-12-13)
 
 Everything one experiment produces is now in one folder, `<output_dir>/data_v_<version>/exp_v_<id>/`, with a subfolder per stage. Until now the same experiment was spread over four parallel trees (`synthetic_data/`, `evaluation/`, `plots/`, `experiments/`). No metric or generator changes, no golden re-record. **Existing experiments keep working where they are**; nothing is moved unless you run the new `synthdata-migrate-layout`. Configs written for earlier versions still load.

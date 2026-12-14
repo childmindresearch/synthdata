@@ -35,6 +35,7 @@ from synthdata.evaluation.privacy_attacks import (
     protected_group_masks,
     run_privacy_attack_evaluation,
 )
+from synthdata.evaluation.sizes import size_matched_real_rows
 from synthdata.evaluation.tstr import TSTRScores, _label_codes, target_classes, tstr_scores
 from synthdata.utils import get_logger, split_replicate_name
 
@@ -367,8 +368,16 @@ def run_fairness_gap_evaluation(
     seed: int,
     compute_cfg=None,
     xgb_params: dict | None = None,
+    reference_rows: int | None = None,
 ) -> dict:
     """Subgroup gaps of the TSTR classifier, synthetic against real (fairness_gaps).
+
+    ``reference_rows``: the number of rows the synthetic datasets have
+    (``generation.n_samples``). The real-trained classifier is fitted on as
+    many real training rows when there are more (a stratified subsample,
+    :func:`synthdata.evaluation.sizes.size_matched_real_rows`), so a gap
+    error does not carry the difference between a classifier with more and
+    one with fewer training rows. None, or at least the train size: all rows.
 
     Returns ``{model: FairnessGaps}``, or ``{}`` when the evaluator is not
     selected, the target is not categorical, there is no test split or no
@@ -401,7 +410,13 @@ def run_fairness_gap_evaluation(
         return {}
     classes = target_classes(train_df[target], target in dataset.ordinal_columns)
     real = real_holdout_predictions(
-        train_df, test_df, target, dataset.nominal_columns, classes, seed, xgb_params
+        size_matched_real_rows(train_df, reference_rows, seed, target),
+        test_df,
+        target,
+        dataset.nominal_columns,
+        classes,
+        seed,
+        xgb_params,
     )
     run = run_per_model(
         functools.partial(fairness_gap_scores, xgb_params=xgb_params, real_predictions=real),

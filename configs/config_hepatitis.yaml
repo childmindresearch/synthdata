@@ -139,6 +139,11 @@ evaluation:
   # Bootstrap draws (holdout patients x seed replicates) behind the
   # intervals and ties; 0 = t-intervals over seeds only.
   ranking_bootstrap: 1000
+  # Does a panel of predictive models rank on each synthetic dataset as on
+  # real data? Reported, not ranked. ceiling_resamples: times the panel is
+  # fitted again on real rows, resampled and re-split (the real-against-real
+  # ceiling). tabpfn: add TabPFN to the panel (optional install, GPU).
+  ranking_agreement: { enabled: true, ceiling_resamples: 20, tabpfn: false }
   # Overall score = weighted geometric mean of the utility, privacy and
   # fairness scores.
   rank_weights: { utility: 1.0, privacy: 1.0, fairness: 1.0 }

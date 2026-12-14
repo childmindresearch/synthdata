@@ -175,3 +175,29 @@ def test_superseded_outputs_are_archived_with_their_reason_not_deleted(tmp_path)
     assert "no longer ranked" in (folder / "README.txt").read_text()
     # Nothing to archive: no empty folder is left behind.
     assert archive_superseded([tmp_path / "missing.csv"], tmp_path, "x") is None
+
+
+def test_a_real_reference_is_cut_to_the_synthetic_row_count_and_never_padded():
+    real = _frame(200)
+    cut = sizes.size_matched_real_rows(real, 80, seed=3, stratify_column="target")
+    assert len(cut) == 80 and set(cut.index) < set(real.index)
+    # Stratified: the minority class keeps its quarter of the rows.
+    assert cut["target"].sum() == 20
+    again = sizes.size_matched_real_rows(real, 80, seed=3, stratify_column="target")
+    assert list(cut.index) == list(again.index)
+    for n_rows in (200, 500, None):
+        assert sizes.size_matched_real_rows(real, n_rows, 3, "target") is real
+
+
+def test_library_metrics_are_flagged_when_the_datasets_are_smaller_than_train():
+    from synthdata.evaluation.checks import _real_reference_size_check
+
+    _, table = sizes.equalize({"ctgan__rep1": _frame(100)}, 100, seed=7)
+    rows = _real_reference_size_check(table, _frame(160))
+    assert [(r["check"], r["status"], r["value"], r["limit"]) for r in rows] == [
+        ("library_real_reference_rows", "warn", 160, 100)
+    ]
+    # Same size, or more synthetic rows than train (the baseline check covers that): no row.
+    assert _real_reference_size_check(table, _frame(100)) == []
+    assert _real_reference_size_check(table, _frame(90)) == []
+    assert _real_reference_size_check(None, _frame(100)) == []

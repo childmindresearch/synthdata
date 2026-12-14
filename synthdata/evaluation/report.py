@@ -20,7 +20,7 @@ import pandas as pd
 from synthdata import layout, sensitivity
 from synthdata.config import Config
 from synthdata.data import Dataset
-from synthdata.evaluation import sizes
+from synthdata.evaluation import ranking_agreement, sizes
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.combine import (
     UNRANKED_FILENAME,
@@ -231,6 +231,8 @@ def _load_extras(evaluation_dir: Path, combined: pd.DataFrame, extras: dict) -> 
         "ovr_per_class": ("ovr_per_class.csv", {"index_col": 0, "header": [0, 1]}),
         "privacy_attacks": ("privacy_attacks.csv", {}),
         "privacy_subgroups": ("privacy_subgroups.csv", {}),
+        "ranking_agreement": (ranking_agreement.AGREEMENT_FILENAME, {}),
+        "ranking_agreement_ceiling": (ranking_agreement.CEILING_FILENAME, {}),
         "checks": ("checks.csv", {}),
         "dataset_sizes": (sizes.SIZES_FILENAME, {}),
         "unranked": (UNRANKED_FILENAME, {"index_col": 0, "header": [0, 1, 2]}),
@@ -438,6 +440,9 @@ def _without_unranked(extras: dict) -> dict:
         table = extras.get(key)
         if table is not None and not table.empty and "model" in table.columns:
             extras[key] = table[[kept(m) for m in table["model"]]]
+    table = extras.get("ranking_agreement")
+    if table is not None and not table.empty:
+        extras["ranking_agreement"] = table[[kept(m) for m in table["dataset"]]]
     reports = extras.get("log_disparity_reports")
     if reports:
         extras["log_disparity_reports"] = {m: r for m, r in reports.items() if kept(m)}
@@ -993,6 +998,99 @@ def _distribution_summary(
     return lines
 
 
+def _ranking_agreement_lines(extras, paths: _Paths, links: _Links) -> list:
+    """Whether a panel of predictive models ranks on each dataset as on real data."""
+    lines = ["", "### Does the ranking of predictive models carry over?", ""]
+    table = extras.get("ranking_agreement")
+    if table is None or table.empty:
+        return [
+            *lines,
+            "Model-ranking agreement was not computed this run "
+            "(`evaluation.ranking_agreement.enabled`).",
+        ]
+    lines += [
+        "A fixed panel of predictive models (linear models, trees, forests, boosted trees and "
+        "neural networks, each with class-balanced weights and scored by macro AUPRC) is ranked "
+        "on real data: fitted on the real training rows, scored on the holdout. The same panel "
+        "is then ranked on each dataset in two ways. **TSTR**: fitted on the dataset, scored on "
+        "the holdout. **Synthetic only**: fitted on 80% of the dataset and scored on its other "
+        "20%, which is all a user of the released data can do. Each is compared with a real "
+        "ranking fitted on as many rows (all the real training rows for TSTR, 80% of them for "
+        "synthetic only), because the number of training rows moves a ranking by itself. "
+        "Kendall's tau and Spearman's rho "
+        "are 1 when a ranking matches the real one and about 0 when it is unrelated; the "
+        "ranking agreement is the share of model pairs put in the same order (Jordon et al. "
+        "2018; 0.5 when unrelated); the selection regret is the real macro AUPRC lost by "
+        "choosing the model that looks best on that ranking. Brackets hold the 95% bootstrap "
+        "interval over the scored rows. Reported, not part of the generator ranking.",
+        "",
+    ]
+    if "size_matched" in table.columns and not table["size_matched"].astype(bool).all():
+        off = sorted(set(table.loc[~table["size_matched"].astype(bool), "dataset"].astype(str)))
+        lines += [
+            f"**Not size-matched:** {', '.join(f'`{name}`' for name in off)}. These have another "
+            "number of rows than the real rows their ranking is compared with, so part of any "
+            "disagreement is the size, not the data.",
+            "",
+        ]
+    is_resample = table["dataset"].astype(str).str.startswith(ranking_agreement.CEILING_PREFIXES)
+    shown = table[~is_resample]
+
+    def cell(row, measure):
+        value, low, high = row[measure], row.get(f"{measure}_low"), row.get(f"{measure}_high")
+        if pd.isna(value):
+            return "n/a"
+        if pd.isna(low) or pd.isna(high):
+            return f"{value:.2f}"
+        return f"{value:.2f} [{low:.2f}, {high:.2f}]"
+
+    labels = {
+        ranking_agreement.TSTR: "TSTR",
+        ranking_agreement.SYNTHETIC_ONLY: "synthetic only",
+    }
+    rows = [
+        {
+            "model": row["dataset"],
+            "ranking": labels.get(row["comparison"], row["comparison"]),
+            "Kendall tau": cell(row, "kendall_tau"),
+            "Spearman rho": cell(row, "spearman_rho"),
+            "ranking agreement": cell(row, "ranking_agreement"),
+            "selection regret": cell(row, "selection_regret"),
+            "optimism": "" if pd.isna(row.get("optimism")) else f"{row['optimism']:+.3f}",
+            "panel models": int(row["n_models"]),
+        }
+        for _, row in shown.iterrows()
+    ]
+    lines += [_dataframe_to_markdown(pd.DataFrame(rows)), ""]
+    ceiling = extras.get("ranking_agreement_ceiling")
+    if ceiling is not None and not ceiling.empty:
+        lines += [
+            "**Ceiling.** A second sample of real patients would not reproduce the real ranking "
+            "exactly either. The panel was fitted again on real rows: on bootstrap resamples of "
+            "the training patients for the TSTR ranking, and on other 80/20 splits of the "
+            "training rows for the synthetic-only ranking. The table gives the agreement of "
+            "those rankings with the real one (median, lowest and highest). A dataset inside "
+            "this range ranks models as well as real data of the same size would.",
+            "",
+            _dataframe_to_markdown(
+                ceiling.assign(comparison=ceiling["comparison"].map(labels)).rename(
+                    columns={"comparison": "ranking", "n_resamples": "resamples"}
+                )
+            ),
+            "",
+        ]
+    lines += [
+        "Optimism is the mean macro AUPRC of the 80% fits on the dataset's own held-back rows "
+        "minus the same fits' macro AUPRC on the holdout: positive when the dataset makes "
+        "models look better than they are on real data.",
+        "",
+        f"Tables: {links.file(paths.evaluation / ranking_agreement.AGREEMENT_FILENAME)}, "
+        f"{links.maybe(paths.evaluation / ranking_agreement.MODELS_FILENAME)}, "
+        f"{links.maybe(paths.evaluation / ranking_agreement.CEILING_FILENAME)}",
+    ]
+    return lines
+
+
 def _utility_section(cfg, extras, paths: _Paths, links: _Links, models=None) -> str:
     lines = ["## 3. Utility", "", "### Real vs synthetic distributions", ""]
     lines += _distribution_summary(paths.plots / "generation", links, models) or [
@@ -1042,6 +1140,7 @@ def _utility_section(cfg, extras, paths: _Paths, links: _Links, models=None) -> 
             "SynthEval metrics that need two classes ran on the target collapsed to "
             f"positive {bt.positive_classes} versus negative {bt.negative_classes}.",
         ]
+    lines += _ranking_agreement_lines(extras, paths, links)
     lines += ["", "### All utility metrics", "", *_metric_plots(paths, links, "utility")]
     native = paths.evaluation_plots / "syntheval_plots"
     if native.is_dir():
@@ -1465,6 +1564,9 @@ _FILE_DESCRIPTIONS = {
     "ranking_summary.csv": "One row per model: mean scores, intervals, gap to the best, ties, Pareto front.",
     "primary_metrics.csv": "Each primary metric per replicate: raw value, the two baseline anchors, anchored score.",
     "tstr_holdout.csv": "Holdout TSTR scores per class, and TSTS (train and test on synthetic).",
+    "ranking_agreement.csv": "Agreement of each dataset's ranking of the predictive-model panel with the real ranking, with intervals.",
+    "ranking_agreement_models.csv": "Macro AUPRC of every panel model per dataset: on the holdout, and on the dataset's own held-back rows.",
+    "ranking_agreement_ceiling.csv": "The same agreement for resamples of the real training rows: the ceiling.",
     "fairness_gaps.csv": "Holdout fairness gap errors per model, with the classifier's holdout balanced accuracy and interval.",
     "fairness_gaps_by_group.csv": "Synthetic- and real-trained subgroup gaps per model, class and protected group.",
     "metric_directions.csv": "Whether higher, lower or closer to 0 is better for each metric, and its ideal value.",

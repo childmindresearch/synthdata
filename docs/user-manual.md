@@ -147,6 +147,7 @@ The settings you will most often change, by section:
 | `evaluation.equalize_size` | Score a dataset with more rows than `generation.n_samples` on a subsample of that size | `true`; see [Dataset size](#dataset-size) |
 | `evaluation.primary_metrics` | The short, pre-registered metric set the ranking reads; every other metric is a diagnostic | the default six, see [Ranking](#ranking) |
 | `evaluation.ranking_bootstrap` | Bootstrap draws behind the ranking's intervals and ties | `1000`; `0` = t-intervals over seeds only |
+| `evaluation.ranking_agreement.*` | Whether predictive models rank on synthetic data as on real data: on or off, ceiling resamples, TabPFN in the panel | `{enabled: true, ceiling_resamples: 20, tabpfn: false}`; see [Does model ranking carry over?](#utility-does-model-ranking-carry-over) |
 | `evaluation.rank_weights` | How much utility, privacy and fairness count in the overall score | `{utility: 1, privacy: 2, fairness: 1}` |
 | `disclosure.min_cell_count` | Smallest count of real rows that the output files meant for sharing show exactly; see [What is safe to share](#what-is-safe-to-share) | `5` (default), `10`, `11` |
 
@@ -656,7 +657,7 @@ So when a dataset has more rows than the reference (only possible for one made o
 - A dataset the generate stage wrote can be a little short as well: with `generation.match_class_prior`, a generator that cannot fill a class's share leaves it short instead of repeating rows (see the sampling diagnostics). That is the model's own output on this data, so it **stays ranked** and is flagged by `rows_match_reference`; read its size-dependent metrics with the shortfall in mind when it is more than a few rows.
 - `evaluation.equalize_size: false` scores every dataset as supplied. A larger one is then not scored on the reference number of rows either, so it is left out of the ranking in the same way. Use it to see what the full file scores, not to rank it.
 
-`dataset_sizes.csv` lists every scored dataset with its origin (`generated`, `external`, `unrecorded` or `baseline`), the rows supplied, the rows scored and the reference. A dataset off the reference size gets a `rows_match_reference` warning in `checks.csv` and a line under "Read with care" in the report; one scored on a subsample has both row counts on its model card. Model cards are written for ranked models only. A card left by an earlier evaluation for a model that is no longer ranked is not deleted, since it is evidence of that evaluation: it is moved to `superseded/<UTC time>/model_cards/` inside the evaluation folder, with a `README.txt` saying why, so it is no longer read as a result of the current run. The archive is tiered `real-detail` and is not exported (see [What is safe to share](#what-is-safe-to-share)): a file of an earlier evaluation can predate the suppression of small counts. An `unranked_datasets.csv` from an earlier evaluation is archived the same way when every dataset is now ranked, and so is any optional table (`privacy_attacks.csv`, `tstr_holdout.csv` and the like) that this evaluation has nothing to write for. Evaluate an experiment with the `generation.n_samples` it was generated with: with another value evaluation stops, since that key sets the number of rows every dataset is scored on. Setting `generation.n_samples` above the train size makes the train-copy baseline (which cannot have more rows than the train split) smaller than the generators' sets; that is flagged the same way. So is a run with `imputation.enabled: false` on data with missing values: the baselines are built from the complete train rows while each generator draws as many rows as the whole train split.
+`dataset_sizes.csv` lists every scored dataset with its origin (`generated`, `external`, `unrecorded` or `baseline`), the rows supplied, the rows scored and the reference. A dataset off the reference size gets a `rows_match_reference` warning in `checks.csv` and a line under "Read with care" in the report; one scored on a subsample has both row counts on its model card. Model cards are written for ranked models only. A card left by an earlier evaluation for a model that is no longer ranked is not deleted, since it is evidence of that evaluation: it is moved to `superseded/<UTC time>/model_cards/` inside the evaluation folder, with a `README.txt` saying why, so it is no longer read as a result of the current run. The archive is tiered `real-detail` and is not exported (see [What is safe to share](#what-is-safe-to-share)): a file of an earlier evaluation can predate the suppression of small counts. An `unranked_datasets.csv` from an earlier evaluation is archived the same way when every dataset is now ranked, and so is any optional table (`privacy_attacks.csv`, `tstr_holdout.csv` and the like) that this evaluation has nothing to write for. Evaluate an experiment with the `generation.n_samples` it was generated with: with another value evaluation stops, since that key sets the number of rows every dataset is scored on. Setting `generation.n_samples` below the train size is handled for the pipeline's own scores: the real-trained models that synthetic-trained ones are compared with (train copy, fairness gaps, HPO ceiling, ranking agreement) are fitted on that many real rows. SynthEval's and synthcity's utility metrics that train on real rows still use the whole train split, and `checks.csv` warns (`library_real_reference_rows`). Setting `generation.n_samples` above the train size makes the train-copy baseline (which cannot have more rows than the train split) smaller than the generators' sets; that is flagged the same way. So is a run with `imputation.enabled: false` on data with missing values: the baselines are built from the complete train rows while each generator draws as many rows as the whole train split.
 
 ### Output checks
 
@@ -710,6 +711,40 @@ To tune them on your data, run imputation and then `python -m scripts.tune_tstr_
 Every classifier a metric trains to predict the target uses the same balanced class weights: SynthEval's `cls_acc`, `auroc_diff` and fairness metrics, and synthcity's performance metrics, on the real and the synthetic side alike. Privacy attacks keep their own classifiers unweighted, since they model an attacker.
 
 For a target with 3 or more classes, metrics that need two classes (AUROC difference, subgroup gaps) run once per class against the rest and are averaged with equal weight (`evaluation.class_averaging: ovr_macro`, per-class values in `ovr_per_class.csv`). Alternatively, set `class_averaging: binary` and define which classes count as positive in `evaluation.binary_target` (see `config_loris.yaml`).
+
+### Utility: does model ranking carry over?
+
+Holdout TSTR asks how good one fixed classifier becomes when trained on synthetic data. A user of the synthetic data usually asks something else: *if model A beats model B on the synthetic data, does it also win on real data?* The ranking agreement step (`evaluation.ranking_agreement`, on by default) answers that.
+
+A fixed **panel** of 16 classifiers is used as a ruler: logistic regression at three regularisation strengths, naive Bayes, two decision trees, two random forests, extra trees, histogram gradient boosting, XGBoost at depth 2, 4 and 8, LightGBM and two neural networks. None is tuned, all get class-balanced row weights, and all are scored by macro AUPRC. The panel is ranked three ways:
+
+| Ranking | Fitted on | Scored on |
+| --- | --- | --- |
+| Real (the reference) | real training rows | holdout |
+| TSTR | the synthetic dataset | holdout |
+| Synthetic only | 80% of the synthetic dataset | its other 20% |
+
+The synthetic-only ranking is the one a user of the released data can compute, so it is the one that could mislead them. Each ranking is compared with a real ranking **fitted on as many rows** (all real training rows for TSTR, 80% of them, split by patient, for synthetic only), because the number of training rows changes a ranking by itself: flexible models gain more from more rows. If `generation.n_samples` is below the train size, the real reference is a patient-level subsample of that size; a dataset with another number of rows is marked `size_matched = False`.
+
+`ranking_agreement.csv` has one row per dataset and comparison:
+
+| Column | Meaning |
+| --- | --- |
+| `kendall_tau`, `spearman_rho` | Rank correlations with the real ranking: 1 = same order, 0 = unrelated, -1 = reversed |
+| `ranking_agreement` | Share of model pairs in the same order (Jordon et al. 2018): 1 = all, about 0.5 = unrelated |
+| `selection_regret` | Real macro AUPRC lost by choosing the model that looks best on this ranking; 0 = it picks the real winner |
+| `mean_gap_to_real` | Mean holdout macro AUPRC of models fitted on the dataset minus fitted on real rows |
+| `optimism` | (synthetic only) mean score on the dataset's own held-back rows minus the same fits' holdout score; positive = the dataset flatters models |
+| `*_low`, `*_high` | 95% bootstrap interval (`evaluation.ranking_bootstrap` draws over the holdout patients and the dataset's held-back rows) |
+| `n_models`, `fit_rows`, `reference_fit_rows`, `size_matched` | Panel models scored on both sides, and the training sizes compared |
+
+**The ceiling.** Even a second real sample would not reproduce the real ranking exactly, least of all between models that perform alike. So the panel is also fitted on real rows `ceiling_resamples` (default 20) more times in two ways: on bootstrap resamples of the training patients (rows named `real_resample_<i>`, the ceiling of the TSTR ranking) and on other 80/20 splits of the training rows (`real_resplit_<i>`, the ceiling of the synthetic-only ranking). `ranking_agreement_ceiling.csv` gives the median, lowest and highest agreement of those with the real ranking. A synthetic dataset inside that range ranks models about as well as real data would. Two baseline checks in `checks.csv` use it: the train copy must reach the range and the independent marginals must stay below it.
+
+`ranking_agreement_models.csv` holds every panel model's scores per dataset, and an `error` column for a model that could not be fitted on a dataset (it is then left out of that dataset's comparison, and `n_models` drops). The step is reported, not ranked: it does not change any generator's score.
+
+**TabPFN in the panel.** `tabpfn: true` adds TabPFN's classifier as a seventeenth model. It needs the optional install and, beyond about 1,000 rows, a GPU. TabPFN takes no row weights, so it uses its own `balance_probabilities` option instead; it is the one panel model for which that differs. It is off by default so that the panel is the same on every machine.
+
+**Cost.** Two panel fits for the real rows and for each dataset, and two for each of the `ceiling_resamples`. `enabled: false` skips the step; `ceiling_resamples: 0` skips the ceiling and its two checks.
 
 ### Privacy: evidence, not a verdict
 

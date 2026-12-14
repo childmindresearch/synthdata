@@ -432,3 +432,22 @@ def test_new_defaults():
     assert HPOConstraintsConfig().min_category_coverage == 0.8
     assert HPOConstraintsConfig().enforce is True
     _validate_hpo(cfg)
+
+
+def test_ceiling_is_fitted_on_as_many_real_rows_as_a_candidate_has(monkeypatch):
+    train, tuning = _clinic(400, 0), _clinic(200, 1)
+    fitted = []
+    real_scores = hpo_module.tstr_scores
+
+    def record(fit_df, *args, **kwargs):
+        fitted.append(len(fit_df))
+        return real_scores(fit_df, *args, **kwargs)
+
+    monkeypatch.setattr(hpo_module, "tstr_scores", record)
+    args = (train, tuning, "y", ["sex"], ["sex"], True, [], _hpo())
+    matched = build_hpo_eval_fn(*args, seed=0, match_prior=False, n_samples=150)
+    assert fitted == [150]
+    full = build_hpo_eval_fn(*args, seed=0, match_prior=False)
+    larger = build_hpo_eval_fn(*args, seed=0, match_prior=False, n_samples=900)
+    assert fitted == [150, 400, 400]
+    assert full.headroom == larger.headroom != matched.headroom
