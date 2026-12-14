@@ -133,6 +133,8 @@ class TestMetric:
         result = self._run(datasets, holdout, train)
         assert result["rows"] is None and len(result["scores"]) == 2
         assert "no matrix for baseline_train_copy" in caplog.text
+        result = self._run({"m": gappy, "other": _frame(100, seed=4)}, holdout, train)
+        assert result["rows"] is None and "no matrix for m" in caplog.text
         # the scores survive a reference that cannot be computed
         result = self._run({"m": _frame(100, seed=1)}, holdout, train.drop(columns=["z"]))
         assert result["rows"] is None and np.isfinite(result["scores"]["m"])
@@ -198,7 +200,8 @@ class TestMetric:
         result = self._run({"complete": synthetic, "gappy": gappy}, holdout)
         expected = np.linalg.norm(_reference(holdout) - matrix, ord="fro")
         assert result["scores"]["gappy"] == pytest.approx(expected, abs=1e-9)
-        assert set(result["rows"].synthetic) == {"complete"}
+        # one scored dataset without a matrix: no holdout resampling for the run
+        assert result["rows"] is None
         holdout.loc[0, "y"] = np.nan
         result = self._run({"complete": synthetic}, holdout)
         assert result["rows"] is None and np.isfinite(result["scores"]["complete"])
@@ -214,6 +217,21 @@ class TestMetric:
             result = self._run({"m": damaged}, holdout)
             assert abs(result["scores"]["m"] - clean) < 0.1, bad
             assert result["rows"] is None
+
+    def test_a_holdout_that_cannot_be_encoded_skips_the_metric(self, caplog):
+        holdout = _frame(100, seed=2)
+        holdout["x"] = holdout["x"].astype(object)
+        holdout.loc[0, "x"] = "not a number"
+        assert self._run({"m": _frame(100, seed=1)}, holdout) == {}
+        assert "must be listed as categorical" in caplog.text
+
+    def test_an_infinite_value_in_an_object_column_counts_as_missing(self):
+        holdout, synthetic = _frame(300, seed=16), _frame(300, seed=17)
+        clean = self._run({"m": synthetic}, holdout)["scores"]["m"]
+        damaged = synthetic.copy()
+        damaged["x"] = damaged["x"].astype(object)
+        damaged.loc[0, "x"] = np.inf
+        assert abs(self._run({"m": damaged}, holdout)["scores"]["m"] - clean) < 0.05
 
     def test_no_holdout_gives_nothing(self):
         assert self._run({"m": _frame(50)}, None) == {}

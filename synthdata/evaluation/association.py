@@ -24,12 +24,12 @@ scipy's Yates correction of 2x2 tables). Details and measurements:
 docs/verification.md, row ``corr_mat_diff_holdout``.
 """
 
+import contextlib
 import dataclasses
 
 import numpy as np
 import pandas as pd
 
-from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC
 from synthdata.utils import get_logger
 
@@ -72,11 +72,16 @@ def has_missing(frame: pd.DataFrame, columns: list) -> bool:
 
 
 def _incomplete(frame: pd.DataFrame) -> np.ndarray:
-    """Per column: does it hold a missing or (numeric columns) infinite value."""
+    """Per column: does it hold a missing or infinite value (a number stored
+    as an object counts; text does not convert and is left to the caller)."""
     flags = frame.isna().to_numpy().any(axis=0)
     for position, column in enumerate(frame.columns):
         values = frame[column]
-        if not flags[position] and pd.api.types.is_float_dtype(values.dtype):
+        if flags[position] or not (
+            pd.api.types.is_float_dtype(values.dtype) or values.dtype == object
+        ):
+            continue
+        with contextlib.suppress(TypeError, ValueError):
             flags[position] = not np.isfinite(values.to_numpy(dtype=np.float64)).all()
     return flags
 
@@ -301,10 +306,8 @@ def pairwise_complete_association(
     cats = set(cat_cols)
     frame = frame[order].copy()
     for column in num_cols:
-        if pd.api.types.is_float_dtype(frame[column].dtype):
-            frame[column] = frame[column].where(
-                np.isfinite(frame[column].to_numpy(dtype=np.float64))
-            )
+        values = frame[column].to_numpy(dtype=np.float64)
+        frame[column] = pd.Series(values, index=frame.index).where(np.isfinite(values))
     present = frame.notna().to_numpy()
     gaps = [c for c, full in zip(order, present.all(axis=0), strict=True) if not full]
     full_cols = [c for c in order if c not in set(gaps)]
@@ -351,7 +354,7 @@ def run_holdout_correlation_evaluation(
     missing or infinite values in the holdout the matrices come from
     :func:`pairwise_complete_association` and ``rows`` is None, so the
     metric has no holdout resampling; a synthetic dataset with missing
-    values is scored the same way and left out of the resampling. ``train``
+    values is scored the same way, and then too ``rows`` is None. ``train``
     (the training data) is the population reference of the resampling
     (:func:`second_order_draws`); without it ``rows`` is None.
     """
@@ -361,18 +364,26 @@ def run_holdout_correlation_evaluation(
     columns = list(holdout.columns)
     cat_cols = [c for c in columns if c in set(cat_cols)]
     num_cols = [c for c in columns if c not in set(cat_cols)]
-    holdout_missing = has_missing(holdout, columns)
-    if holdout_missing:
+    try:
+        if has_missing(holdout, columns):
+            logger.warning(
+                "[custom] the holdout has missing or infinite values: %s uses each column "
+                "pair's complete rows and has no holdout resampling in the ranking",
+                HOLDOUT_CORRELATION_METRIC,
+            )
+            reference = pairwise_complete_association(holdout, cat_cols, num_cols)
+            encoded_holdout = None
+        else:
+            encoded_holdout = EncodedFrame(holdout, cat_cols, num_cols)
+            reference = mixed_association(encoded_holdout)
+    except Exception as exc:  # noqa: BLE001 -- the other metrics of the run stand without this one
         logger.warning(
-            "[custom] the holdout has missing or infinite values: %s uses each column "
-            "pair's complete rows and has no holdout resampling in the ranking",
+            "[custom] %s is not computed: the holdout's matrix failed (%s). A column that "
+            "holds text must be listed as categorical.",
             HOLDOUT_CORRELATION_METRIC,
+            exc,
         )
-        reference = pairwise_complete_association(holdout, cat_cols, num_cols)
-        encoded_holdout = None
-    else:
-        encoded_holdout = EncodedFrame(holdout, cat_cols, num_cols)
-        reference = mixed_association(encoded_holdout)
+        return {}
     reference = upper_triangle(reference)
     scores, matrices = {}, {}
     for name, frame in synthetic_datasets.items():
@@ -381,7 +392,7 @@ def run_holdout_correlation_evaluation(
             if has_missing(frame, columns):
                 logger.warning(
                     "[custom] %s has missing or infinite values: its %s uses each column "
-                    "pair's complete rows and has no holdout resampling",
+                    "pair's complete rows",
                     name,
                     HOLDOUT_CORRELATION_METRIC,
                 )
@@ -395,7 +406,7 @@ def run_holdout_correlation_evaluation(
             logger.warning("[custom] %s: holdout correlation difference failed: %s", name, exc)
     return {
         "scores": scores,
-        "rows": _resampling_rows(encoded_holdout, matrices, train, list(synthetic_datasets)),
+        "rows": _resampling_rows(encoded_holdout, matrices, train, scores),
     }
 
 
@@ -403,18 +414,19 @@ def _resampling_rows(
     encoded_holdout: EncodedFrame | None,
     matrices: dict,
     train: pd.DataFrame | None,
-    names: list,
+    scores: dict,
 ) -> AssociationRows | None:
     """The bootstrap's inputs, or None (with the reason logged) when the
     metric cannot be resampled on the holdout for this run."""
     if encoded_holdout is None or not matrices:
         return None
     reason = None
-    # A baseline that keeps its table value in every draw while the models
-    # vary would leave the shared holdout noise in every anchored score.
-    frozen = [n for n in names if is_baseline(n) and n not in matrices]
+    # A scored dataset without a matrix would keep its table value in every
+    # draw while the others move with the holdout: the shared holdout noise
+    # then stays in its anchored score (and, for a baseline, in everyone's).
+    frozen = [n for n in scores if n not in matrices]
     if frozen:
-        reason = f"no matrix for {', '.join(frozen)} (missing or infinite values, or it failed)"
+        reason = f"no matrix for {', '.join(frozen)} (missing or infinite values)"
     elif train is None or train.empty:
         reason = "no training data to take the population reference from"
     else:
