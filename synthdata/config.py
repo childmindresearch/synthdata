@@ -424,10 +424,30 @@ class ImputationConfig:
     #: them are rarely wanted. Set to False for datasets with genuinely
     #: continuous features that shouldn't be integer-snapped.
     round_to_int_default: bool = True
+    #: Which columns miceforest and missforest fit a model for.
+    #: "all" (default): every feature column, also those without a gap in the
+    #: rows the imputer is fitted on, so one imputer fills the training rows
+    #: and the tuning or holdout rows whatever gaps those have. Costs time and
+    #: memory in proportion to the number of columns (on the simulated
+    #: clinical dataset 1.25 times the time and 1.4 times the memory of
+    #: "needed").
+    #: "needed": only the columns with a gap in the fit rows, which is each
+    #: library's behaviour on a table imputed by itself. When the rows the
+    #: imputer is applied to have a gap or an unseen category in another
+    #: column, a second imputer is fitted on the same rows with the same
+    #: settings and seed plus the missing models (miceforest) or a model for
+    #: every column (missforest), and fills those rows only. No extra cost
+    #: when that does not happen, up to twice the time (miceforest) when it
+    #: does; the applied rows are then filled by a sibling of the imputer
+    #: that filled the training rows.
+    #: With either value, no tuning or holdout row changes a training fill.
+    #: The two give different (equally valid) fills, so changing it needs a
+    #: new experiment id. Ignored by the other methods.
+    model_columns: str = "all"
     #: Reuse previously cached imputed CSVs if present *and* still valid: validity
     #: is determined by comparing a hash of the resolved schema/config fields
-    #: (categorical roles, ordinal orders, method, round_rules,
-    #: round_to_int_default, refidiff params) and exact source/full/train/test
+    #: (categorical roles, ordinal orders, method, model_columns, round_rules,
+    #: round_to_int_default, the method's own params) and exact source/full/train/test
     #: fingerprints against the sidecar ``.imputation_cache_key.json`` written
     #: alongside the cached CSVs. Editing e.g. ``data.nominal_columns``/
     #: ``data.ordinal_columns`` or refreshing source/split membership therefore
@@ -1711,6 +1731,11 @@ def _validate(cfg: Config) -> None:
     if cfg.imputation.method not in IMPUTATION_METHODS:
         raise ValueError(
             f"imputation.method must be one of {IMPUTATION_METHODS}, got {cfg.imputation.method!r}"
+        )
+    if cfg.imputation.model_columns not in ("all", "needed"):
+        raise ValueError(
+            "imputation.model_columns must be 'all' or 'needed', got "
+            f"{cfg.imputation.model_columns!r}"
         )
     indicators = cfg.imputation.missing_indicators
     if not 0 < indicators.block_min_jaccard <= 1:
