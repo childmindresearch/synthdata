@@ -222,19 +222,35 @@ def test_holdout_gaps_in_a_train_complete_column_never_move_training_fills(
     pd.testing.assert_frame_equal(applied[FEATURES].where(observed), with_gaps[FEATURES])
 
 
-def test_model_columns_needed_fills_training_rows_as_the_library_default_does(
-    make_config, make_dataset
+def test_model_columns_needed_fits_only_the_gap_columns_unless_the_applied_rows_need_more(
+    make_config, make_dataset, caplog
 ):
-    """``needed`` models the fit rows' gap columns only, like miceforest on its own table."""
+    """``needed``: the fit rows are filled by a kernel that models their gap columns only.
+
+    No second kernel is fitted for values the backend does not treat as
+    missing (an ordinal code the fit rows never have is a number to it) or
+    fills without a model (a gap in a column with a single level).
+    """
+    import logging
+
     from synthdata.imputation.pipeline import _fit_and_apply
 
     frame = _frame(300)
-    dataset = make_dataset(df=frame, feature_columns=FEATURES, nominal_columns=NOMINAL)
+    dataset = make_dataset(
+        df=frame, feature_columns=FEATURES, nominal_columns=NOMINAL, ordinal_columns=["grade"]
+    )
     cfg = make_config()
     cfg.imputation.model_columns = "needed"
-    fit_df = _blanked(frame.iloc[:200], frame.index[:200:4], ["y", "grade"])
-    fit_imputed, _ = _fit_and_apply(cfg, dataset, fit_df, frame.iloc[200:], "cpu")
+    fit_df = _blanked(frame.iloc[:200], frame.index[:200:4], ["y"])
+    apply_to = frame.iloc[200:].copy()
+    apply_to.loc[apply_to.index[0], "grade"] = 9.0
+    apply_to.loc[apply_to.index[1], "const"] = np.nan
+    with caplog.at_level(logging.INFO, logger="synthdata.imputation.pipeline"):
+        fit_imputed, applied = _fit_and_apply(cfg, dataset, fit_df, apply_to, "cpu")
+    assert "second imputer" not in caplog.text
+    assert applied.loc[apply_to.index[0], "grade"] == 9.0
+    assert applied.loc[apply_to.index[1], "const"] == "a"
     _, reference = miceforest_backend.fit(
-        fit_df, FEATURES, CATEGORICAL, NOMINAL, seed=cfg.seed, model_columns=["y", "grade"]
+        fit_df, FEATURES, CATEGORICAL, NOMINAL, seed=cfg.seed, model_columns=["y"]
     )
     pd.testing.assert_frame_equal(fit_imputed, reference, check_exact=True)

@@ -59,24 +59,26 @@ def _persist_decoded_imputed_splits(dataset: Dataset) -> None:
 
 
 def _columns_only_apply_needs(
-    dataset: Dataset, fit_df: pd.DataFrame, apply_to: pd.DataFrame
+    dataset: Dataset, fit_df: pd.DataFrame, apply_to: pd.DataFrame, coded_columns: list
 ) -> list:
-    """Feature columns complete in ``fit_df`` that have something to fill in ``apply_to``.
+    """Feature columns complete in ``fit_df`` that need a model to fill ``apply_to``.
 
-    That is a missing value or, for a categorical column, a category
-    ``fit_df`` never has (the backends encode it as missing while they
-    impute). Columns without any observed value in ``fit_df`` are not listed:
-    no backend can learn them.
+    That is a column with a missing value in ``apply_to`` or, for the
+    ``coded_columns`` (those the backend encodes as categories, so a value
+    ``fit_df`` never has counts as missing while it imputes), an unseen
+    category. Not listed: columns without any observed value in ``fit_df``
+    (no backend can learn them) and coded columns with a single observed
+    category (the backends fill them with it without a model).
     """
     columns = []
     for column in dataset.feature_columns:
         if fit_df[column].isna().any():
             continue
-        categorical = column in dataset.categorical_columns or not (
-            pd.api.types.is_numeric_dtype(fit_df[column])
-        )
+        coded = column in coded_columns
+        if coded and fit_df[column].nunique() < 2:
+            continue
         if apply_to[column].isna().any() or (
-            categorical and not apply_to[column].dropna().isin(fit_df[column]).all()
+            coded and not apply_to[column].dropna().isin(fit_df[column]).all()
         ):
             columns.append(column)
     return columns
@@ -125,11 +127,17 @@ def _fit_and_apply(
     """
     method = cfg.imputation.method
     only_needed = cfg.imputation.model_columns == "needed"
-    extra = (
-        _columns_only_apply_needs(dataset, fit_df, apply_to)
-        if only_needed and method in ("miceforest", "missforest")
-        else []
-    )
+    extra = []
+    if only_needed and method in ("miceforest", "missforest"):
+        text = [c for c in dataset.feature_columns if not pd.api.types.is_numeric_dtype(fit_df[c])]
+        # As the backends encode them: miceforest keeps numeric ordinal codes
+        # as numbers, the scikit-learn backend codes every categorical column.
+        coded = (
+            [*dataset.nominal_columns, *text]
+            if method == "miceforest"
+            else [*dataset.categorical_columns, *text]
+        )
+        extra = _columns_only_apply_needs(dataset, fit_df, apply_to, coded)
     if method == "miceforest":
         from synthdata.imputation import miceforest_backend
 
@@ -147,8 +155,6 @@ def _fit_and_apply(
         with_gaps = [c for c in dataset.feature_columns if fit_df[c].isna().any()]
         # None is the backend's default: a model for every feature column.
         state, fit_imputed = _fit_kernel(with_gaps if only_needed else None)
-        # A column with one observed category is filled with it, never modelled.
-        extra = [c for c in extra if c not in state.constants]
         if extra:
             _log_second_fit(extra, fit_df, apply_to, "with models for these columns added")
             del state  # a kernel holds every model of every round

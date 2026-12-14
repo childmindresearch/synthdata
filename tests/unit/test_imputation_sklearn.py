@@ -111,6 +111,35 @@ class TestMissForest:
         fit_alone, _ = _fit_and_apply(cfg, dataset, fit_df, truth, "cpu")
         np.testing.assert_allclose(fit_imputed["y"], fit_alone["y"], rtol=0, atol=1e-9)
 
+    def test_model_columns_needed_fits_a_second_imputer_only_when_needed(
+        self, make_config, make_dataset, caplog
+    ):
+        import logging
+
+        from synthdata.imputation.pipeline import _fit_and_apply
+
+        frame = _frame(200)
+        nominal = ["colour", "flag"]
+        dataset = make_dataset(df=frame, feature_columns=FEATURES, nominal_columns=nominal)
+        cfg = make_config()
+        cfg.imputation.method = "missforest"
+        cfg.imputation.model_columns = "needed"
+        fit_df = _blank(frame.iloc[:150], "y", list(range(0, 150, 10)))
+        complete = frame.iloc[150:]
+        with caplog.at_level(logging.INFO, logger="synthdata.imputation.pipeline"):
+            fit_imputed, _ = _fit_and_apply(cfg, dataset, fit_df, complete, "cpu")
+            assert "second imputer" not in caplog.text
+            _, applied = _fit_and_apply(
+                cfg, dataset, fit_df, _blank(complete, "colour", complete.index[:5]), "cpu"
+            )
+        assert "1 column(s)" in caplog.text and "second imputer" in caplog.text
+        assert not applied[FEATURES].isna().any().any()
+        # The fit rows come from the imputer without forests for complete columns.
+        _, reference = sklearn_backend.fit(
+            fit_df, FEATURES, nominal, nominal, "missforest", cfg.seed, model_complete=False
+        )
+        np.testing.assert_allclose(fit_imputed["y"], reference["y"], rtol=0, atol=1e-9)
+
     def test_is_deterministic_for_a_seed(self):
         blanked = _blank(_frame(), "y", list(range(0, 200, 7)))
         args = (blanked, FEATURES, ["colour", "flag"], ["colour", "flag"], "missforest")

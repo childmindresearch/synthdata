@@ -445,8 +445,8 @@ class ImputationConfig:
     model_columns: str = "all"
     #: Reuse previously cached imputed CSVs if present *and* still valid: validity
     #: is determined by comparing a hash of the resolved schema/config fields
-    #: (categorical roles, ordinal orders, method, round_rules,
-    #: round_to_int_default, refidiff params) and exact source/full/train/test
+    #: (categorical roles, ordinal orders, method, model_columns, round_rules,
+    #: round_to_int_default, the method's own params) and exact source/full/train/test
     #: fingerprints against the sidecar ``.imputation_cache_key.json`` written
     #: alongside the cached CSVs. Editing e.g. ``data.nominal_columns``/
     #: ``data.ordinal_columns`` or refreshing source/split membership therefore
