@@ -333,7 +333,14 @@ Why `miceforest` is the default: MissForest fills each gap with the forests' ave
 
 `imputation.miceforest` sets the number of rounds (`iterations`, default 5), the donors per gap (`mean_match_candidates`, default 5) and LightGBM threads (`num_threads`, 0 = all cores). `imputation.missforest` sets the number of trees and rounds; the defaults are smaller than the paper's so a 20,000 by 400 table imputes in minutes.
 
-Both imputers fit a model for every feature column, also for columns without a gap in the rows they are fitted on. The exceptions depend on those rows alone: a column with no recorded value there cannot be learned and stays missing (a warning names such columns), and `miceforest` fills a categorical column with a single recorded level with that level. Tuning or holdout rows can have a gap there, and choosing the models by looking at those rows would let them change the training fills. On the simulated clinical dataset this costs about 1.25 times the time and 1.4 times the memory of modelling the gap columns only.
+`imputation.model_columns` decides which columns these two imputers fit a model for. It exists because tuning or holdout rows can have a gap in a column that has none in the rows the imputer is fitted on, and choosing the models by looking at those rows would let them change the training fills.
+
+| Value | What is fitted | Cost | Choose it when |
+| --- | --- | --- | --- |
+| `all` (default) | A model for every feature column, with or without a gap. One imputer fills every row. | Time and memory grow with the number of columns. On the simulated clinical dataset: 1.25 times the time and 1.4 times the memory of `needed`. | Always, unless imputation does not fit in memory or time. |
+| `needed` | Models only for the columns with a gap in the fit rows (what each library does on its own table). If the tuning or holdout rows need a model for another column, a second imputer is fitted on the same rows with the same settings and seed, and it fills those rows only. | Nothing extra when no second imputer is needed. When it is: up to twice the time for `miceforest`; for `missforest` the second imputer has a forest for every column. Memory stays at one imputer. | The table is wide, few columns have gaps, and `all` is too heavy. |
+
+With either value no tuning or holdout row changes a training fill. The difference is that with `needed` the tuning or holdout rows can be filled by a sibling of the imputer that filled the training rows (same rows, settings and seed, different random draws), and the log says for how many columns that happened. The two values give different, equally valid fills, so switching needs a new experiment id. In both, a column with no recorded value in the fit rows cannot be learned and stays missing (a warning names such columns), and `miceforest` fills a categorical column with a single recorded level with that level.
 
 The `imputation/observed_vs_imputed` figure compares each column's observed values with its filled ones. Expect filled values to differ when the missing rows really differ from the rest (for example, a diagnosis missing for patients who were never assessed).
 

@@ -77,8 +77,9 @@ class TestMissForest:
         assert set(imputed["flag"]) <= {0, 1}
         assert state.one_hot == ["colour"]  # three categories; binary flag stays a code
 
+    @pytest.mark.parametrize("model_columns", ["all", "needed"])
     def test_gaps_in_a_train_complete_nominal_column_are_predicted_from_the_row(
-        self, make_config, make_dataset
+        self, make_config, make_dataset, model_columns
     ):
         """A column complete in the fit rows has a forest for gaps in applied rows.
 
@@ -99,6 +100,7 @@ class TestMissForest:
         )
         cfg = make_config()
         cfg.imputation.method = "missforest"
+        cfg.imputation.model_columns = model_columns
         fit_df = _blank(frame.iloc[:300], "y", list(range(0, 300, 10)))
         truth = frame.iloc[300:]
         apply_to = _blank(truth, "band", truth.index)

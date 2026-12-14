@@ -15,10 +15,14 @@ Four imputation fixes from the 2026-12-09 pipeline review. Imputed data changes,
 - **Rounding touches imputed cells only.** `imputation.round_rules` and `round_to_int_default` used to round recorded values as well; with the default `round_to_int_default: true`, a continuous column without a rule became whole numbers in every row. Recorded values are now kept as recorded. A warning names columns that get whole-number fills next to recorded decimals. The training rows decide which columns become integer columns. A warning names feature columns that are still missing after imputation. With `tabimpute`, recorded cells are put back after the model returns, as the other imputers do.
 - **Outlier masking (`data.outlier_zscore_threshold`, opt-in) uses search-train statistics.** The mean and standard deviation came from all rows before the split, holdout included. They now come from the search-train rows after the split, and the rule is applied to every row. The log reports counts and no longer prints masked values. An outlier column that is also a stratification column is now an error at load, and a column with a single value in the search-train rows is skipped with a warning.
 
+### Added
+
+- **`imputation.model_columns`** (`all` by default, or `needed`): which columns miceforest and missforest fit a model for. `all` is the behaviour described above. `needed` models only the columns with a gap in the fit rows and fits a second imputer for the tuning or holdout rows when they need more models: cheaper on wide tables with few gap columns, at the price that those rows can be filled by a sibling of the imputer that filled the training rows. Neither lets a tuning or holdout row change a training fill. See the user manual, Stage 2.
+
 ### Changed
 
 - The imputation cache key has a revision field, so imputed files written by earlier versions are rebuilt.
-- `docs/user-manual.md`, `docs/verification.md`, the config docstrings and AGENTS.md describe the behaviour above. No config key or output file was added, renamed or removed.
+- `docs/user-manual.md`, `docs/verification.md`, the config docstrings and AGENTS.md describe the behaviour above. No config key or output file was renamed or removed.
 
 ### Needs running
 
