@@ -260,10 +260,11 @@ def _train_and_two_holdouts(draw):
     return train, holdouts, n_tuning
 
 
-def _imputed_train(method: str, train, holdout, n_tuning):
+def _imputed_train(method: str, train, holdout, n_tuning, model_columns: str = "all"):
     """``(train_imputed, search_imputed)`` of the two-phase imputation the pipeline runs."""
     cfg = Config(name="p", data=DataConfig(source="csv", path="p.csv", target_column="target"))
     cfg.imputation.method = method
+    cfg.imputation.model_columns = model_columns
     cfg.generation.hpo.enabled = True  # so the search-train fit runs too
     cfg.imputation.missforest.n_estimators = 5
     cfg.imputation.missforest.max_iter = 2
@@ -301,10 +302,16 @@ def _assert_same_imputation(first, second, exact: bool) -> None:
 
 
 @pytest.mark.parametrize(
-    ("method", "exact"),
-    [("simple", True), ("miceforest", True), ("missforest", False)],
+    ("method", "exact", "model_columns"),
+    [
+        ("simple", True, "all"),
+        ("miceforest", True, "all"),
+        ("miceforest", True, "needed"),
+        ("missforest", False, "all"),
+        ("missforest", False, "needed"),
+    ],
 )
-def test_holdout_rows_never_change_imputed_training_values(method, exact):
+def test_holdout_rows_never_change_imputed_training_values(method, exact, model_columns):
     """Swapping the holdout for an unrelated one leaves every imputed train value as it was.
 
     Checked through ``_impute_splits``, the function the imputation stage
@@ -312,12 +319,14 @@ def test_holdout_rows_never_change_imputed_training_values(method, exact):
     default imputer (miceforest) and the two scikit-learn ones.
 
     Assumes: the same seed and config for both runs; a small table with two
-    continuous columns, one ordinal and one nominal. miceforest and
-    missforest model every column, so a holdout with a gap or an unseen level
-    in a column that is complete in the training rows needs nothing the
-    training rows did not already decide. (Before that, miceforest's model set
-    followed the holdout's gaps, and this property failed as soon as a
-    training column was complete.)
+    continuous columns, one ordinal and one nominal. With
+    ``imputation.model_columns: all`` miceforest and missforest model every
+    column, so a holdout with a gap or an unseen level in a column that is
+    complete in the training rows needs nothing the training rows did not
+    already decide. With ``needed`` a second imputer gets the extra models
+    and fills the holdout only. Both are checked. (Before that, miceforest's
+    one model set followed the holdout's gaps, and this property failed as
+    soon as a training column was complete.)
     Comparison is exact for ``simple`` and ``miceforest``.
     For ``missforest`` it allows 1e-9: scikit-learn's random forest averages
     its trees in threads (``n_jobs=-1``) in whatever order they finish, so two
@@ -335,8 +344,8 @@ def test_holdout_rows_never_change_imputed_training_values(method, exact):
     def check(tables):
         train, (holdout_a, holdout_b), n_tuning = tables
         _assert_same_imputation(
-            _imputed_train(method, train, holdout_a, n_tuning),
-            _imputed_train(method, train, holdout_b, n_tuning),
+            _imputed_train(method, train, holdout_a, n_tuning, model_columns),
+            _imputed_train(method, train, holdout_b, n_tuning, model_columns),
             exact,
         )
 
