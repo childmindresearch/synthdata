@@ -294,3 +294,99 @@ def test_a_collapsed_model_is_scored_as_missing_not_a_crash(collapsed_run):
     per_class = extras["ovr_per_class"]
     assert per_class.loc["collapsed"].xs("auroc", level="metric").isna().all()
     assert per_class.loc["copy"].xs("auroc", level="metric").notna().all()
+
+
+@pytest.fixture(scope="module")
+def oversize_runs(imputed_run, tmp_path_factory) -> dict:
+    """The whole train split scored as a dataset, with and without size equalising.
+
+    The reference size is ``N_ROWS`` (the fixture's ``generation.n_samples``)
+    and the train split is larger, so the "generator" hands in more rows than
+    every other dataset has.
+    """
+    results = {}
+    for equalize in (True, False):
+        cfg = copy_module.deepcopy(imputed_run.cfg)
+        folder = tmp_path_factory.mktemp(f"oversize_{equalize}")
+        cfg.evaluation.output_dir = str(folder)
+        cfg.evaluation.generate_report = False
+        cfg.evaluation.save_per_model_syntheval_plots = False
+        cfg.evaluation.baselines = []
+        cfg.evaluation.synthcity.enabled = False
+        cfg.evaluation.custom.enabled = False
+        cfg.evaluation.syntheval.metrics = ["hit_rate"]
+        cfg.evaluation.equalize_size = equalize
+        dataset = load_imputed_splits(load_dataset(cfg))
+        real = dataset.train_imputed_df.reset_index(drop=True)
+        combined, extras = run_evaluation(
+            cfg,
+            dataset,
+            {
+                "copy": real.sample(n=N_ROWS, random_state=0),
+                "whole_train": real,
+                "short": real.sample(n=N_ROWS // 2, random_state=1),
+            },
+            sources={"whole_train": "external", "short": "external"},
+        )
+        unranked = pd.read_csv(folder / "unranked_datasets.csv", header=[0, 1, 2], index_col=0)
+        results[equalize] = (
+            combined,
+            {**extras, "unranked_file": unranked},
+            pd.read_csv(folder / "dataset_sizes.csv"),
+        )
+    return results
+
+
+def test_a_larger_dataset_is_scored_on_the_reference_number_of_rows(oversize_runs, train_size):
+    """Known answer: SynthEval's hit rate is the share of real records reproduced.
+
+    A copy of all train rows reproduces every record (hit rate 1), a copy of
+    ``N_ROWS`` of them ``N_ROWS / train_size``: the metric moves with the
+    number of synthetic rows alone. With equalising, the larger copy is cut
+    to ``N_ROWS`` rows first and scores what the reference-size copy scores.
+    """
+    assert train_size > N_ROWS
+    combined, extras, table = oversize_runs[True]
+    hit_rate = _metric(combined, "hit_rate")
+    assert hit_rate["whole_train"] == pytest.approx(N_ROWS / train_size, abs=1e-9)
+    assert hit_rate["whole_train"] == pytest.approx(hit_rate["copy"], abs=1e-9)
+    table = table.set_index("model")
+    assert table.loc["whole_train", ["source", "rows_supplied", "rows_scored"]].tolist() == [
+        "external",
+        train_size,
+        N_ROWS,
+    ]
+    assert table.loc["copy", ["source", "rows_supplied", "rows_scored"]].tolist() == [
+        "generated",
+        N_ROWS,
+        N_ROWS,
+    ]
+    checks = extras["checks"].set_index(["check", "model"])["status"]
+    assert checks[("rows_match_reference", "whole_train")] == "warn"
+    assert checks[("rows_match_reference", "copy")] == "pass"
+
+
+def test_a_smaller_dataset_is_scored_but_left_out_of_the_ranking(oversize_runs, train_size):
+    """Half the reference rows reproduce half as many records: scored, not ranked."""
+    combined, extras, _ = oversize_runs[True]
+    assert "short" not in combined.index and set(combined.index) == {"copy", "whole_train"}
+    unranked = extras["unranked_file"]
+    assert list(unranked.index) == ["short"]
+    assert _metric(unranked, "hit_rate")["short"] == pytest.approx(
+        (N_ROWS // 2) / train_size, abs=1e-9
+    )
+    checks = extras["checks"].set_index(["check", "model"])["status"]
+    assert checks[("rows_match_reference", "short")] == "warn"
+
+
+def test_without_equalising_the_larger_dataset_scores_on_its_size(oversize_runs, train_size):
+    combined, extras, table = oversize_runs[False]
+    # Scored on its own size, so not comparable: kept out of the ranked table.
+    assert list(combined.index) == ["copy"]
+    assert set(extras["unranked_file"].index) == {"whole_train", "short"}
+    hit_rate = {**_metric(combined, "hit_rate"), **_metric(extras["unranked_file"], "hit_rate")}
+    assert hit_rate["whole_train"] == pytest.approx(1.0, abs=1e-9)
+    assert hit_rate["copy"] == pytest.approx(N_ROWS / train_size, abs=1e-9)
+    assert table.set_index("model").loc["whole_train", "rows_scored"] == train_size
+    checks = extras["checks"].set_index(["check", "model"])["status"]
+    assert checks[("rows_match_reference", "whole_train")] == "warn"

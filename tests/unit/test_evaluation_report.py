@@ -272,7 +272,8 @@ class TestBuildEvaluationReport:
         generation = Path(cfg.plots.output_dir) / "generation"
         generation.mkdir(parents=True)
         pd.DataFrame(
-            {"model_a": [0.02, 0.4, 0.05], "model_b": [0.01, 0.03, 0.02]},
+            # "dropped": a set of an earlier generation run, not evaluated now.
+            {"model_a": [0.02, 0.4, 0.05], "model_b": [0.01, 0.03, 0.02], "dropped": [0.9] * 3},
             index=pd.Index(["age", "income", "sex"], name="column"),
         ).to_csv(generation / "column_differences.csv")
         tall_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8 + (1000).to_bytes(4, "big")
@@ -284,6 +285,7 @@ class TestBuildEvaluationReport:
             build_evaluation_report(cfg, make_dataset(), _combined_table(), {}), "3. Utility"
         )
         assert "income (0.40)" in utility  # model_a's worst column
+        assert "dropped" not in utility
         assert utility.index("**model_b**") < utility.index("**model_a**")  # closest first
         assert (
             "![model_a: columns that differ most](../plots/generation/model_a_top_columns.png)"
@@ -395,6 +397,12 @@ def test_replicate_rows_fold_into_a_mean_and_interval():
     assert folded.loc["ctgan", "score"].startswith("0.600 [")
     assert folded.loc["ctgan", "link"] == "a"
     assert folded.loc["tvae", "score"] == "0.9" or folded.loc["tvae", "score"].startswith("0.9")
+    # Numbers held as objects (SynthEval's results in memory) fold the same way
+    # as after they are written and read back; text that happens to parse does not.
+    as_objects = table.astype({"score": object}).assign(label=["1", "2", "3", "4"])
+    refolded = _collapse_replicates(as_objects)
+    assert refolded.loc["ctgan", "score"] == folded.loc["ctgan", "score"]
+    assert refolded.loc["ctgan", "label"] == "1"
 
 
 def test_negative_primary_scores_are_named_against_their_floor():
@@ -593,3 +601,55 @@ def test_file_index_gives_every_file_its_tier(make_config, make_dataset):
     assert re.search(r"\| \[train.csv\]\([^)]+\) \| `real-rows` \|", index)
     assert re.search(r"\| \[split_report.csv\]\([^)]+\) \| `real-detail` \|", index)
     assert re.search(r"\| \[data_readiness_levels.csv\]\([^)]+\) \| `real-detail` \|", index)
+
+
+def test_header_names_datasets_off_the_reference_size_and_not_generated_here():
+    from synthdata.evaluation import sizes
+    from synthdata.evaluation.report import _off_size_text, _origin_lines
+
+    table = pd.DataFrame(
+        [
+            ["ctgan__rep1", sizes.GENERATED, 100, 100, 100, ""],
+            ["ensemble__rep1", sizes.EXTERNAL, 400, 100, 100, sizes.NOTE_SUBSAMPLED],
+            ["ensemble__rep2", sizes.EXTERNAL, 400, 100, 100, sizes.NOTE_SUBSAMPLED],
+            ["small__rep1", sizes.EXTERNAL, 60, 60, 100, sizes.NOTE_SMALLER],
+        ],
+        columns=sizes.COLUMNS,
+    )
+    text = _off_size_text(table)
+    assert "`ensemble__rep1` 400 (scored on 100)" in text
+    assert "`small__rep1` 60 (scored as supplied)" in text
+    assert "ctgan" not in text
+    (line,) = _origin_lines(table)
+    assert "`ensemble`, `small`" in line and "cannot check" in line
+
+    table["source"] = sizes.UNRECORDED
+    (line,) = _origin_lines(table)
+    assert "no verified `generation_record.json`" in line and "4 CSV(s)" in line
+
+    table["source"] = sizes.GENERATED
+    assert _origin_lines(table) == []
+    assert _off_size_text(table.head(1)) == "" and _off_size_text(None) == ""
+
+
+def test_datasets_left_out_of_the_ranking_get_their_own_labelled_table():
+    from synthdata.evaluation import sizes
+    from synthdata.evaluation.report import _unranked_lines
+
+    columns = pd.MultiIndex.from_tuples(
+        [("custom", "utility", "tstr_macro_auprc"), ("__all__", "overall", "rank")]
+    )
+    unranked = pd.DataFrame(
+        [[0.4, 0.5], [0.5, 0.7]], index=["small__rep1", "small__rep2"], columns=columns
+    )
+    table = pd.DataFrame(
+        [
+            ["small__rep1", sizes.EXTERNAL, 60, 60, 100, sizes.NOTE_SMALLER],
+            ["small__rep2", sizes.EXTERNAL, 70, 70, 100, sizes.NOTE_SMALLER],
+        ],
+        columns=sizes.COLUMNS,
+    )
+    text = "\n".join(_unranked_lines(unranked, table))
+    assert "### Scored but not ranked" in text and "not comparable" in text
+    assert "| small | 2 | 60 to 70 | 100 | 0.600 |" in text
+    assert _unranked_lines(None, table) == [] and _unranked_lines(unranked.head(0), table) == []

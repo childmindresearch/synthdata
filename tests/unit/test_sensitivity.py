@@ -151,9 +151,112 @@ def run_tree(tmp_path):
     cfg = SimpleNamespace(
         data=SimpleNamespace(version="1", data_dir=str(tmp_path / "data" / "demo")),
         generation=SimpleNamespace(output_dir=str(root / "synthetic_data")),
+        evaluation=SimpleNamespace(output_dir=str(root / "evaluation")),
         plots=SimpleNamespace(output_dir=str(root / "plots")),
+        output_dir=None,
+        legacy_stage_dirs=None,
     )
     return SimpleNamespace(cfg=cfg, experiment=experiment, data=data, root=root, tmp=tmp_path)
+
+
+@pytest.fixture
+def folder_tree(tmp_path, make_config):
+    """The same run in the one-folder-per-experiment layout (0.46.0), after a rerun."""
+    from synthdata.experiment import start_experiment
+
+    cfg = make_config(name="demo", data_version="1", experiment_id="a")
+    cfg.data.data_dir = str(tmp_path / "data" / "demo")
+    data = tmp_path / "data" / "demo" / "data_v_1"
+    experiment = start_experiment(cfg)
+    root = experiment.root
+    _touch(experiment.manifest_path, "{}")
+    _touch(data / "train.csv")
+    _touch(data / "split_report.csv")
+    _touch(data / "superseded" / "20260101T000000Z" / "train.csv")
+    _touch(experiment.imputation_dir / "data_readiness.csv")
+    _touch(experiment.imputation_dir / "data_readiness_levels.csv")
+    _touch(experiment.imputation_dir.parent / "plots" / "data" / "column_distributions.png")
+    _touch(experiment.imputation_dir.parent / "superseded" / "20260101T000000Z" / "README.txt")
+    _touch(experiment.generation_dir / "ctgan__rep1.csv")
+    _touch(experiment.generation_dir / "hpo_best_params.json")
+    _touch(experiment.released_dir / "ctgan__rep1.csv")
+    _touch(experiment.released_dir / "ctgan__rep1_recorded_values.csv")
+    _touch(root / "cache" / "generation" / "synthcity_workspace" / "x.bkp")
+    _touch(root / "cache" / "generation" / "gpu_slots" / "slot0.json")
+    _touch(root / "cache" / "evaluation" / "syntheval_benchmark" / "main_results.parquet")
+    _touch(experiment.evaluation_dir / "combined_evaluation.csv")
+    _touch(experiment.evaluation_dir / "model_cards" / "ctgan.md", "[report](../../report.md)")
+    _touch(experiment.plots_dir / "evaluation" / "metrics_utility.png")
+    _touch(experiment.plots_dir / "generation" / "ctgan__rep1.png")
+    # What a rerun replaced: a synthetic set, a report, a table.
+    _touch(root / "superseded" / "20260101T000000Z" / "generation" / "ctgan__rep1.csv")
+    _touch(root / "superseded" / "20260101T000000Z" / "report.md", "# Earlier report")
+    _touch(root / "superseded" / "20260101T000000Z" / "evaluation" / "combined_evaluation.csv")
+    _touch(root / "superseded" / "20260101T000000Z" / "README.txt")
+    _touch(root.parents[1] / "logs" / "20260101T000000Z_resources.csv")
+    _touch(
+        experiment.report_path,
+        "\n".join(
+            [
+                "# Report",
+                "![utility](plots/evaluation/metrics_utility.png)",
+                "![columns](plots/generation/ctgan__rep1.png)",
+                "Table: [combined](evaluation/combined_evaluation.csv), "
+                "[split](../../../../data/demo/data_v_1/split_report.csv), "
+                "[cards](evaluation/model_cards), [set](released/ctgan__rep1.csv)",
+                sensitivity.REPORT_INDEX_HEADER,
+            ]
+        ),
+    )
+    return SimpleNamespace(cfg=cfg, experiment=experiment, data=data, root=root, tmp=tmp_path)
+
+
+def test_one_folder_layout_every_file_is_listed_with_its_tier(folder_tree):
+    run = folder_tree
+    path = sensitivity.write_index(run.cfg, run.experiment, run.data)
+    assert path == run.root / sensitivity.INDEX_FILENAME
+    index = pd.read_csv(path)
+    assert UNCLASSIFIED not in set(index["tier"]), index[index["tier"] == UNCLASSIFIED]
+    listed = {
+        (path.parent / folder / file).resolve()
+        for folder, file in zip(index["folder"], index["file"], strict=True)
+    }
+    on_disk = {p.resolve() for p in run.tmp.rglob("*") if p.is_file()}
+    assert on_disk == listed and len(index) == len(on_disk)  # each file once
+    tier = index.set_index(["area", "file"])["tier"]
+    assert tier["released", "ctgan__rep1.csv"] == SYNTHETIC_ROWS
+    assert tier["released", "ctgan__rep1_recorded_values.csv"] == REAL_DETAIL
+    assert tier["generation", "ctgan__rep1.csv"] == SYNTHETIC_ROWS
+    assert tier["experiment", "report.md"] == AGGREGATE
+    assert tier["experiment", "manifest.json"] == AGGREGATE
+    assert tier["config", "config_snapshot.json"] == AGGREGATE
+    assert tier["cache", "generation/gpu_slots/slot0.json"] == NO_DATA
+    # An archive is of unknown age and can hold replaced synthetic sets: never
+    # below synthetic rows in an experiment, real rows in the data folder.
+    assert set(index.loc[index["area"] == "superseded", "tier"]) == {SYNTHETIC_ROWS}
+    assert set(index.loc[index["area"] == "dataset_superseded", "tier"]) == {REAL_DETAIL}
+    assert tier["data", "superseded/20260101T000000Z/train.csv"] == REAL_ROWS
+    assert tier["experiments", "latest.json"] == NO_DATA
+
+
+def test_one_folder_layout_export_keeps_links_and_leaves_archives_and_caches(folder_tree):
+    run = folder_tree
+    dest = run.tmp / "export"
+    for max_tier in (AGGREGATE, REAL_DETAIL):
+        target = dest / max_tier
+        sensitivity.export(run.cfg, run.experiment, target, max_tier, run.data)
+        exported = {p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()}
+        assert {"experiment/report.md", "evaluation/model_cards/ctgan.md"} <= exported
+        assert not [n for n in exported if n.startswith(("superseded/", "cache/", "data/train"))]
+        assert not [n for n in exported if "superseded" in n]
+        assert not [n for n in exported if n.endswith("ctgan__rep1.csv")]  # rows never travel
+    report = (dest / AGGREGATE / "experiment" / "report.md").read_text()
+    assert "![utility](../plots/evaluation/metrics_utility.png)" in report
+    assert "[combined](../evaluation/combined_evaluation.csv)" in report
+    assert "_Figure not exported: columns_" in report
+    assert "set (not exported)" in report and "split (not exported)" in report
+    card = dest / AGGREGATE / "evaluation" / "model_cards" / "ctgan.md"
+    assert "[report](../../experiment/report.md)" in card.read_text()
 
 
 def test_index_lists_every_file_most_sensitive_first(run_tree):

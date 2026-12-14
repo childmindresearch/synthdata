@@ -20,6 +20,13 @@ Written by synthdata {version} on {date}, from this run's outputs. The evidence 
   versions [the experiment's manifest.json]
 - The tuned hyperparameters, as JSON (tuned models only)
 
+For a dataset made outside the experiment (`evaluation.external_datasets`), or one read
+from a generation folder without a verified generation record, the first three lines say that
+instead: where the dataset came from, that its generator and settings are not recorded,
+and that the pipeline could not check which rows it was made from. When the rows
+supplied differ from the reference size, the rows read "{supplied} supplied, {scored}
+scored (reference {n}; ...)" [dataset_sizes.csv].
+
 ## Intended use
 
 What the synthetic data is for (comparing generators, developing analysis code,

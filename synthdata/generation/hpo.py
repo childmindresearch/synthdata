@@ -20,7 +20,6 @@ Provides:
 
 import dataclasses
 import os
-import re
 import time
 import warnings
 from collections.abc import Callable, Sequence
@@ -42,7 +41,7 @@ from synthdata.evaluation.tstr import (
     tstr_scores,
 )
 from synthdata.generation.record import StaleOutputsError
-from synthdata.utils import ensure_dir, get_logger, load_json, save_json
+from synthdata.utils import archive_superseded, ensure_dir, get_logger, load_json, save_json
 
 logger = get_logger(__name__)
 
@@ -1020,123 +1019,6 @@ def untuned_fallbacks(best_params_path: str | Path) -> dict[str, str]:
     return {f"{name}_hpo": name for name, params in data.get("synthcity", {}).items() if not params}
 
 
-def cleanup_hpo_generator_checkpoints(
-    workspace: str | Path,
-    study: optuna.Study,
-    plugin_name: str,
-    best_trial_number: int | None = None,
-) -> int:
-    """Compact completed synthcity HPO generator caches.
-
-    Synthcity stores a fully serialized generator for every benchmark trial.
-    Keep the best trial and the highest-numbered trial with a saved generator
-    as conservative recovery artifacts once no trial is running; remove the
-    other generator caches even when a time-limited study finished below its
-    configured target. Metric and synthetic-data caches are intentionally left
-    untouched.
-    """
-    if not plugin_name:
-        raise ValueError("plugin_name must not be empty")
-
-    running = [trial for trial in study.trials if trial.state == optuna.trial.TrialState.RUNNING]
-    completed = [trial for trial in study.trials if trial.state == optuna.trial.TrialState.COMPLETE]
-    if running:
-        logger.info(
-            "[%s] HPO still has %d running trial(s); retaining generator checkpoints in %s",
-            study.study_name,
-            len(running),
-            workspace,
-        )
-        return 0
-    if not completed:
-        logger.info(
-            "[%s] HPO has no completed trials; retaining generator checkpoints in %s",
-            study.study_name,
-            workspace,
-        )
-        return 0
-
-    workspace_path = Path(workspace)
-    if not workspace_path.is_dir():
-        logger.info(
-            "[%s] no synthcity checkpoint workspace found at %s",
-            study.study_name,
-            workspace_path,
-        )
-        return 0
-
-    trial_numbers = {trial.number for trial in study.trials}
-    pattern = re.compile(rf"_trial_(?P<trial>\d+)_{re.escape(plugin_name)}_.*_generator_\d+\.bkp$")
-    checkpoints_by_trial: dict[int, list[Path]] = {}
-    for path in workspace_path.iterdir():
-        if not path.is_file():
-            continue
-        match = pattern.search(path.name)
-        if match is None:
-            continue
-        trial_number = int(match.group("trial"))
-        if trial_number not in trial_numbers:
-            continue
-        checkpoints_by_trial.setdefault(trial_number, []).append(path)
-
-    if not checkpoints_by_trial:
-        logger.info(
-            "[%s] no generator checkpoints found for plugin=%s in %s",
-            study.study_name,
-            plugin_name,
-            workspace_path,
-        )
-        return 0
-
-    if best_trial_number is None:
-        best_trial_number = study.best_trial.number
-    keep_trial_numbers = {best_trial_number, max(checkpoints_by_trial)}
-    to_delete = [
-        path
-        for trial_number, paths in checkpoints_by_trial.items()
-        if trial_number not in keep_trial_numbers
-        for path in paths
-    ]
-
-    failures: list[tuple[Path, OSError]] = []
-    for path in to_delete:
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            failures.append((path, exc))
-
-    if failures:
-        details = "; ".join(f"{path}: {exc}" for path, exc in failures)
-        logger.error(
-            "[%s] failed to delete %d HPO generator checkpoint(s): %s",
-            study.study_name,
-            len(failures),
-            details,
-        )
-        raise RuntimeError(
-            f"Failed to delete {len(failures)} HPO generator checkpoint(s)"
-        ) from failures[0][1]
-
-    kept_count = sum(
-        len(paths)
-        for trial_number, paths in checkpoints_by_trial.items()
-        if trial_number in keep_trial_numbers
-    )
-    logger.info(
-        "[%s] HPO checkpoint cleanup complete for plugin=%s: kept %d checkpoint(s) "
-        "for trial(s) %s; deleted %d from %s",
-        study.study_name,
-        plugin_name,
-        kept_count,
-        sorted(keep_trial_numbers),
-        len(to_delete),
-        workspace_path,
-    )
-    return len(to_delete)
-
-
 def model_budget(hpo_cfg: HPOConfig, model: str) -> tuple[int, int | None]:
     """``(n_trials, timeout_seconds)`` for ``model``'s study, per-model values first."""
     return (
@@ -1616,8 +1498,6 @@ def run_study(
     output_dir: str | Path,
     seed: int,
     drop_keys: tuple = (),
-    checkpoint_workspace: str | Path | None = None,
-    checkpoint_plugin: str | None = None,
     model: str | None = None,
     reserve_seconds: float = 0.0,
     default_params: dict | None = None,
@@ -1652,14 +1532,7 @@ def run_study(
     model's final fits need), and a trial is not started when it and the
     refits of the top trials, each as long as the longest trial so far, would
     run past that point.
-
-    When both checkpoint arguments are provided, synthcity HPO studies with no
-    running trial retain only their best and latest generator caches. Studies
-    with a running trial or no completed trial retain every cache so an active
-    or unsuccessful run remains recoverable.
     """
-    if (checkpoint_workspace is None) != (checkpoint_plugin is None):
-        raise ValueError("checkpoint_workspace and checkpoint_plugin must be provided together")
 
     n_trials, timeout = model_budget(hpo_cfg, model or study_name.removeprefix("hpo_"))
     if n_trials == 0:
@@ -1910,13 +1783,6 @@ def run_study(
         len(completed),
         best,
     )
-    if checkpoint_workspace is not None and checkpoint_plugin is not None:
-        cleanup_hpo_generator_checkpoints(
-            checkpoint_workspace,
-            study,
-            checkpoint_plugin,
-            best_trial_number=best_trial.number,
-        )
     return best
 
 
@@ -1955,10 +1821,25 @@ class BestParamsCache:
     def has(self, family: str, model_name: str) -> bool:
         return model_name in self._data.get(family, {})
 
+    def _keep_as_it_was(self, family: str, model_name: str, change: str) -> None:
+        """Copy the file to ``superseded/`` before an entry it holds is changed or dropped.
+
+        A first entry for a model only adds to the file, so nothing is lost
+        and nothing is copied.
+        """
+        archive_superseded(
+            [self.path],
+            self.path.parent,
+            f"as it was before the best params of {model_name} ({family}) were {change} (copy)",
+            copy=True,
+        )
+
     def remove(self, family: str, model_name: str) -> None:
         """Drop ``model_name``'s entry (one that does not stand for a finished search)."""
         with FileLock(f"{self.path}.lock"):
             self._data = load_json(self.path, default={})
+            if model_name in self._data.get(family, {}):
+                self._keep_as_it_was(family, model_name, "dropped")
             self._data.get(family, {}).pop(model_name, None)
             save_json(self.path, self._data)
 
@@ -1968,5 +1849,8 @@ class BestParamsCache:
         ensure_dir(self.path.parent)
         with FileLock(f"{self.path}.lock"):
             self._data = load_json(self.path, default={})
+            previous = self._data.get(family, {}).get(model_name)
+            if model_name in self._data.get(family, {}) and previous != params:
+                self._keep_as_it_was(family, model_name, "replaced")
             self._data.setdefault(family, {})[model_name] = params
             save_json(self.path, self._data)

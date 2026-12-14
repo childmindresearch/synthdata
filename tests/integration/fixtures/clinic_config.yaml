@@ -6,6 +6,8 @@
 name: clinic
 seed: 7
 device: cpu
+# One folder per experiment below it (see synthdata/layout.py).
+output_dir: "{root}/output/clinic"
 
 experiment:
   tag: integration
@@ -69,7 +71,6 @@ imputation:
     catboost_warmup_iterations: 20
 
 generation:
-  output_dir: "{root}/output/clinic/synthetic_data"
   n_samples: 120
   force_retrain: false
 
@@ -128,7 +129,6 @@ generation:
     final_n_iter_override: 20
 
 evaluation:
-  output_dir: "{root}/output/clinic/evaluation"
   models: null
   positive_class: 1
   ranking_strategy: linear
@@ -170,7 +170,6 @@ compute:
   memory_per_worker_gib: 1
 
 plots:
-  output_dir: "{root}/output/clinic/plots"
   sections: [data, imputation, generation, hpo, evaluation]
   dpi: 60
   formats: [png]

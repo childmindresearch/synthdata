@@ -10,8 +10,8 @@ and also written to
 
     <output root>/logs/<UTC time>_run.log
 
-where ``<output root>`` is the parent of ``generation.output_dir`` (for
-example ``output/sim/logs/``). Next to it, ``<UTC time>_resources.csv``
+where ``<output root>`` is the config's ``output_dir`` (for example
+``output/sim/logs/``). Next to it, ``<UTC time>_resources.csv``
 records the run's RAM, CPU and GPU use once a minute, and
 ``<UTC time>_resources_by_task.csv`` splits it by model (see
 ``synthdata.resources``); the log gets each stage's peak use and its
@@ -54,6 +54,7 @@ from filelock import BaseFileLock, FileLock, Timeout
 
 from synthdata.config import NO_GENERATOR_MESSAGE, load_config
 from synthdata.dashboard import DashboardWriter, dashboard_path
+from synthdata.experiment import output_root
 from synthdata.generation.env_preflight import EnvPreflightError, run_preflight
 from synthdata.resources import ResourceMonitor
 
@@ -100,7 +101,7 @@ def acquire_run_lock(logs: Path) -> BaseFileLock:
 
 def log_dir(cfg) -> Path:
     """``<output root>/logs``: next to the stage folders, outside every experiment."""
-    return Path(cfg.generation.output_dir).parent / "logs"
+    return output_root(cfg) / "logs"
 
 
 def stage_command(stage: str, args) -> list[str]:
@@ -163,6 +164,13 @@ def _run_with_monitors(args, log_path: Path, echo: bool) -> int:
             cfg = None
             with contextlib.suppress(Exception):  # the dashboard never stops a run
                 cfg = load_config(args.config)
+                # The experiment this run works on, not the latest one
+                # generated: an evaluate-only run never logs a generate
+                # stage's "Experiment '...'" line.
+                if args.experiment_id:
+                    cfg.experiment.id = args.experiment_id
+                if args.dataset_version:
+                    cfg.data.version = args.dataset_version
             dashboard = DashboardWriter(log_path, cfg, args.dashboard_interval)
         return _run_stages(args, log_path, echo, env, monitor, dashboard)
     finally:

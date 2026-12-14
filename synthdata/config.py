@@ -15,6 +15,7 @@ or pass absolute paths).
 """
 
 import dataclasses
+import re
 from pathlib import Path
 from typing import Any
 
@@ -826,11 +827,14 @@ class GenerationConfig:
     #: evaluation reports each score as a mean with a 95% confidence interval
     #: and flags models it cannot tell apart from the best. HPO runs once.
     n_replicates: int = 1
-    #: Base artifact root. Runtime stage paths are versioned under
-    #: ``<output_dir>/<data.version or 'unversioned'>/<experiment-id>/``.
+    #: Only locates experiments written before 0.46.0, whose generation tree is
+    #: ``<output_dir>/data_v_<data.version>/exp_v_<experiment-id>/``. New
+    #: experiments use the top-level ``output_dir`` (see :class:`Config`);
+    #: setting that key derives this one.
     output_dir: str = "output/dataset/synthetic_data"
-    #: Retrain and overwrite models whose synthetic CSV already exists in this
-    #: experiment (False reuses them, so a rerun only fills in what is missing).
+    #: Retrain models whose synthetic CSV already exists in this experiment
+    #: (False reuses them, so a rerun only fills in what is missing). The
+    #: earlier CSV is moved to ``superseded/<UTC time>/`` first, never deleted.
     #: Either way a rerun stops when the experiment's outputs were made from
     #: other data or settings (``generation_record.json``, see
     #: ``synthdata.generation.record``); this option does not override that.
@@ -1083,8 +1087,9 @@ DEFAULT_PRIMARY_METRICS = (
 
 @dataclasses.dataclass
 class EvaluationConfig:
-    #: Base artifact root. Runtime stage paths are versioned under
-    #: ``<output_dir>/<data.version or 'unversioned'>/<experiment-id>/``.
+    #: Only locates experiments written before 0.46.0, whose evaluation tree is
+    #: ``<output_dir>/data_v_<data.version>/exp_v_<experiment-id>/``. New
+    #: experiments use the top-level ``output_dir`` (see :class:`Config`).
     output_dir: str = "output/dataset/evaluation"
     #: Restrict evaluation to a subset of generated model names (None = all found on disk).
     models: list | None = None
@@ -1094,6 +1099,30 @@ class EvaluationConfig:
     #: "marginals" (each column sampled independently: no joint structure).
     #: They are never recommended. Empty list = no baselines.
     baselines: list = dataclasses.field(default_factory=lambda: ["train_copy", "marginals"])
+    #: Synthetic datasets made outside this experiment's generate stage, to
+    #: score next to its own: ``{name: path}`` or ``{name: [path, path, ...]}``
+    #: (several files = seed replicates of one model). Each file is a CSV with
+    #: the columns of the training data, made from this experiment's train
+    #: split (the pipeline cannot check that: a file made from other rows, or
+    #: from the holdout, gives wrong scores). Use it for a dataset merged from
+    #: several models' sets, or one produced by another tool. Such a dataset is
+    #: labelled "external" in the report, its model card and
+    #: ``dataset_sizes.csv``, and its SHA-256 is written to ``manifest.json``.
+    #: A name must not repeat a generated model's or start with ``baseline_``.
+    external_datasets: dict = dataclasses.field(default_factory=dict)
+    #: Score every dataset on the reference number of rows
+    #: (``generation.n_samples``, the train size by default): a dataset with
+    #: more rows is replaced by a seeded random subsample of that size, drawn
+    #: within each target class, before any metric runs. Many metrics move
+    #: with the number of synthetic rows alone (docs/verification.md,
+    #: "Synthetic sample size"), so without this a larger dataset is ranked on
+    #: its size as much as on its quality. The scores then describe the
+    #: subsample, not the full file. A smaller dataset made outside the
+    #: pipeline cannot be brought to size: it is scored as supplied, left
+    #: out of the ranking and written to ``unranked_datasets.csv`` (a short
+    #: set the generate stage wrote stays ranked and is flagged). false scores every dataset as supplied
+    #: and leaves the larger ones out of the ranking too.
+    equalize_size: bool = True
     #: Target value SynthEval's fairness metrics treat as the positive outcome.
     #: Used only when the target itself has two classes.
     positive_class: Any = 1
@@ -1210,9 +1239,10 @@ class EvaluationConfig:
 
 @dataclasses.dataclass
 class PlotsConfig:
-    #: Base artifact root. Dataset QA figures use
-    #: ``<output_dir>/<data.version or 'unversioned'>/dataset/``; experiment
-    #: figures add ``<experiment-id>/`` beneath the version scope.
+    #: Only locates figures written before 0.46.0: dataset figures in
+    #: ``<output_dir>/data_v_<data.version>/dataset/`` and experiment figures in
+    #: ``<output_dir>/data_v_<data.version>/exp_v_<experiment-id>/``. New
+    #: experiments use the top-level ``output_dir`` (see :class:`Config`).
     output_dir: str = "output/dataset/plots"
     #: Which figure groups to (re)generate: "data", "imputation", "generation", "hpo", "evaluation".
     sections: list = dataclasses.field(
@@ -1265,11 +1295,13 @@ class ExperimentConfig:
     """Identifies and tags this pipeline run for artifact versioning.
 
     Every invocation of the CLI scripts is treated as an "experiment": its
-    generation/evaluation/plot artifacts are nested under
-    `<stage_output_dir>/data_v_<data.version>/exp_v_<experiment_id>/`,
-    and a manifest.json log at
-    `<generation_output_dir>/../experiments/data_v_<data.version>/exp_v_<experiment_id>/manifest.json`
-    records what each stage produced (see :mod:`synthdata.experiment`).
+    artifacts live in one folder,
+    `<output_dir>/data_v_<data.version>/exp_v_<experiment_id>/`, with
+    `generation/`, `evaluation/` and `plots/` inside it, and its
+    `manifest.json` records what each stage produced (see
+    :mod:`synthdata.experiment` and :mod:`synthdata.layout`). Experiments
+    written before 0.46.0 keep their per-stage trees until
+    `synthdata-migrate-layout` moves them.
     """
 
     #: Freeform label (e.g. "baseline", "hpo-v2"). Included in the auto-generated
@@ -1297,6 +1329,15 @@ class Config:
     seed: int = 42
     #: "auto" | "cpu" | "cuda" | "mps"
     device: str = "auto"
+    #: Folder for everything the pipeline writes about this dataset except the
+    #: data itself (``data.data_dir``), e.g. ``output/<name>``. Each experiment
+    #: is one folder below it,
+    #: ``<output_dir>/data_v_<data.version>/exp_v_<experiment-id>/``, with the
+    #: data-level reports and figures next to them in ``dataset/`` (the whole
+    #: tree is in :mod:`synthdata.layout`). When not given it is the parent of
+    #: ``generation.output_dir``, as configs from before 0.46.0 imply
+    #: (:func:`synthdata.experiment.output_root`; ``load_config`` fills it in).
+    output_dir: str | None = None
 
     #: One section per pipeline stage; see each class for its options.
     data: DataConfig = dataclasses.field(default_factory=DataConfig)
@@ -1312,6 +1353,25 @@ class Config:
 
     #: Populated by load_config(); not read from YAML.
     config_path: Path | None = None
+    #: The stage folders as the config gave them (``generation``, ``evaluation``,
+    #: ``plots``), kept by :func:`pin_output_dirs` because the commands later
+    #: point the stage keys at one experiment. Not read from YAML.
+    legacy_stage_dirs: dict[str, str] | None = None
+
+    def __post_init__(self) -> None:
+        # One output root. The per-stage ``output_dir`` keys only say where an
+        # experiment from before 0.46.0 has its stage trees; with ``output_dir``
+        # given and those keys left alone, that is the trees' usual names.
+        if self.output_dir is None:
+            return
+        for section, legacy_name in (
+            (self.generation, "synthetic_data"),
+            (self.evaluation, "evaluation"),
+            (self.plots, "plots"),
+        ):
+            default = next(f.default for f in dataclasses.fields(section) if f.name == "output_dir")
+            if section.output_dir == default:
+                section.output_dir = str(Path(self.output_dir) / legacy_name)
 
 
 def _from_dict(cls, data: dict | None):
@@ -1345,6 +1405,9 @@ def _from_dict(cls, data: dict | None):
                 f"Unknown config key '{key}' for {cls.__name__}. Valid keys: {sorted(field_types)}"
             )
         nested_cls = _NESTED_DATACLASSES.get((cls, key))
+        if nested_cls is not None and value is None:
+            # A section header with nothing under it (``plots:``) means defaults.
+            continue
         if nested_cls is not None and isinstance(value, dict):
             kwargs[key] = _from_dict(nested_cls, value)
         else:
@@ -1398,8 +1461,27 @@ def load_config(path: str | Path) -> Config:
 
     cfg = _from_dict(Config, raw)
     cfg.config_path = config_path
+    pin_output_dirs(cfg)
     _validate(cfg)
     return cfg
+
+
+def pin_output_dirs(cfg: Config) -> None:
+    """Fix the output root and the earlier layout's stage folders of ``cfg``, once.
+
+    The commands point ``generation.output_dir``, ``evaluation.output_dir`` and
+    ``plots.output_dir`` at one experiment's folders while they run; where
+    outputs of the layout before 0.46.0 are, and the output root of a config
+    without ``output_dir``, must not follow them.
+    """
+    if cfg.legacy_stage_dirs is None:
+        cfg.legacy_stage_dirs = {
+            "generation": cfg.generation.output_dir,
+            "evaluation": cfg.evaluation.output_dir,
+            "plots": cfg.plots.output_dir,
+        }
+    if cfg.output_dir is None:
+        cfg.output_dir = str(Path(cfg.legacy_stage_dirs["generation"]).parent)
 
 
 #: Split keys removed in favour of the three-way ``*_fraction`` keys.
@@ -1414,6 +1496,39 @@ _REMOVED_HPO_KEYS = {
     key: "generation.hpo.epoch_ranges (training length searched per model) and generation.hpo.pruner"
     for key in ("n_iter_cap", "model_iter_caps", "sgld_step_cap")
 }
+
+
+def _validate_external_datasets(external) -> None:
+    """Check the shape of ``evaluation.external_datasets`` (files are read at evaluation)."""
+    if external is None:
+        return
+    if not isinstance(external, dict):
+        raise ValueError(
+            "evaluation.external_datasets must map a name to a CSV path or a list of paths, "
+            f"got {external!r}"
+        )
+    for name, paths in external.items():
+        # The name becomes a file name (model card, per-model folders) and a
+        # word in the run log the dashboard parses; `_hpo` marks a tuned model.
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
+            or "__rep" in name
+            or name.startswith("baseline_")
+            or name.endswith("_hpo")
+        ):
+            raise ValueError(
+                f"evaluation.external_datasets: {name!r} is not a usable name (letters, "
+                "digits, '_', '-' and '.', starting with a letter or digit, not starting with "
+                "'baseline_', not ending in '_hpo' and without '__rep'; list several files "
+                "under one name to give replicates)"
+            )
+        files = paths if isinstance(paths, list) else [paths]
+        if not files or not all(isinstance(path, str) and path for path in files):
+            raise ValueError(
+                f"evaluation.external_datasets.{name} must be a CSV path or a non-empty list "
+                f"of paths, got {paths!r}"
+            )
 
 
 def split_fold_count(fractions: tuple[float, ...]) -> int:
@@ -1773,6 +1888,11 @@ def _validate(cfg: Config) -> None:
     if not isinstance(cfg.generation.n_replicates, int) or cfg.generation.n_replicates < 1:
         raise ValueError(
             f"generation.n_replicates must be a positive integer, got {cfg.generation.n_replicates!r}"
+        )
+    _validate_external_datasets(cfg.evaluation.external_datasets)
+    if not isinstance(cfg.evaluation.equalize_size, bool):
+        raise ValueError(
+            f"evaluation.equalize_size must be true or false, got {cfg.evaluation.equalize_size!r}"
         )
     if cfg.evaluation.ranking_strategy not in ("linear", "summation"):
         raise ValueError(

@@ -210,7 +210,7 @@ def _write_run(tmp_path, finished: bool = False, host: str | None = None):
         (eval_dir / "checks.csv").write_text(
             "check,model,status,value,limit,detail\nrows,ctgan,pass,1,1,\nclass_share,ctgan,warn,0.4,0.3,off\n"
         )
-        (eval_dir / "report.md").write_text("# Report\n")
+        (eval_dir.parent / "report.md").write_text("# Report\n")
         (eval_dir / "model_cards").mkdir()
         (eval_dir / "model_cards" / "ctgan.md").write_text("# Model card\n")
         (gen_dir / "hpo_best_params.json").write_text('{"synthcity": {"ctgan": {}}}')
@@ -317,9 +317,9 @@ def test_finished_run_shows_results_and_page_renders(tmp_path):
     # Its search found no passing trial: the tuned row repeats the untuned model.
     assert [x["untuned"] for x in d["results"]["ranking"]] == [False, True, False]
     assert d["results"]["checks"]["warn"] == 1
-    assert d["results"]["report_rel"] == "../evaluation/data_v_1.2/exp_v_1.2/report.md"
+    assert d["results"]["report_rel"] == "../data_v_1.2/exp_v_1.2/report.md"
     assert d["results"]["model_cards"] == [
-        {"model": "ctgan", "rel": "../evaluation/data_v_1.2/exp_v_1.2/model_cards/ctgan.md"}
+        {"model": "ctgan", "rel": "../data_v_1.2/exp_v_1.2/evaluation/model_cards/ctgan.md"}
     ]
 
     path = dashboard.write_dashboard(log, cfg)
@@ -810,3 +810,105 @@ def test_a_finished_search_keeps_its_median_trial_and_gives_its_total(tmp_path):
     (study,), _ = dashboard.read_hpo(db, {}, datetime.now(UTC))
     assert study["median_trial_s"] == 60
     assert study["total_s"] == 6 * 60
+
+
+def test_evaluate_only_run_names_its_experiment_and_lists_what_it_scores(tmp_path):
+    """No generate stage logs "Experiment '...'": the id comes from "Loaded experiment"."""
+    cfg, _ = _write_run(tmp_path)
+    log = tmp_path / "out" / "logs" / "20261011T000000Z_run.log"
+    log.write_text(
+        "".join(
+            [
+                _runner(T0, "synthdata-run: stages evaluate, pid 1, host elsewhere"),
+                _runner(T0, "=== evaluate: -m scripts.run_evaluation"),
+                _logline(
+                    _minutes(1),
+                    "synthdata.experiment",
+                    "INFO",
+                    "Loaded experiment 'ens' (tag=-, dataset=toy@unversioned)",
+                ),
+                _logline(
+                    _minutes(1),
+                    "synthdata.evaluation",
+                    "INFO",
+                    "Evaluating 3 models: ['baseline_marginals__rep1', 'ctgan__rep1', "
+                    "'ensemble__rep1']",
+                ),
+            ]
+        )
+    )
+    d = dashboard.collect(log, cfg, now=_minutes(2))
+
+    assert d["experiment"] == "ens"
+    planned = [p["model"] for p in d["planned"]]
+    # Listed before any of its steps starts, once, after the config's models.
+    assert planned.count("ensemble") == 1 and planned.count("ctgan") == 1
+    assert planned.count("baseline_marginals") == 1
+    assert planned.index("ensemble") > planned.index("ctgan")
+    from synthdata import dashboard_page
+
+    assert "ensemble" in dashboard_page.render(d)
+
+
+def test_reused_syntheval_results_count_as_done():
+    lines = [
+        _runner(T0, "=== evaluate: -m scripts.run_evaluation"),
+        _logline(
+            _minutes(1),
+            "synthdata.evaluation",
+            "INFO",
+            "Evaluating 3 models: ['a__rep1', 'b__rep1', 'c__rep1']",
+        ),
+        # One pass loaded whole, the next reuses two models and computes one.
+        _logline(
+            _minutes(2),
+            "synthdata.evaluation.syntheval_eval",
+            "INFO",
+            "[syntheval] loaded ovr_0 benchmark results from cache (key=abc…, 3 models, 4 metrics)",
+        ),
+    ]
+    whole = dashboard.parse_log(lines)
+    assert sorted((t["model"], t["status"], t["reused"]) for t in whole["tasks"]) == [
+        ("a__rep1", "done", True),
+        ("b__rep1", "done", True),
+        ("c__rep1", "done", True),
+    ]
+
+    lines = lines[:2] + [
+        _logline(
+            _minutes(2),
+            "synthdata.evaluation.syntheval_eval",
+            "INFO",
+            f"[syntheval] main checkpoint hit for model {model}",
+        )
+        for model in ("a__rep1", "b__rep1")
+    ]
+    lines += [
+        _logline(
+            _minutes(3),
+            "synthdata.compute",
+            "INFO",
+            "[syntheval main] 1 models, 1 at a time with 4 CPU threads each",
+        ),
+        _logline(
+            _minutes(3),
+            "synthdata.compute",
+            "INFO",
+            "[syntheval main] started c__rep1 (pid 9; 1 of 1)",
+        ),
+        _logline(
+            _minutes(8),
+            "synthdata.compute",
+            "INFO",
+            "[syntheval main] c__rep1 finished after 5 min; 1 of 1 done",
+        ),
+    ]
+    parsed = dashboard.parse_log(lines)
+    tasks = {t["model"]: t for t in parsed["tasks"]}
+    assert {m: (t["status"], bool(t.get("reused"))) for m, t in tasks.items()} == {
+        "a__rep1": ("done", True),
+        "b__rep1": ("done", True),
+        "c__rep1": ("done", False),
+    }
+    # The pool counted one model; the step has three.
+    assert parsed["pools"][dashboard.SYNTHEVAL_STEP]["total"] == 1

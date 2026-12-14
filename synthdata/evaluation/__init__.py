@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from synthdata import layout
 from synthdata.config import Config
 from synthdata.data import Dataset, in_reference_dtypes, in_reference_order
 from synthdata.evaluation import (
@@ -18,21 +19,36 @@ from synthdata.evaluation import (
     fairness_gaps,
     primary,
     report,
+    sizes,
     synthcity_eval,
     syntheval_eval,
 )
-from synthdata.utils import ensure_dir, get_logger, replicate_name
+from synthdata.utils import (
+    SUPERSEDED_DIRNAME,
+    archive_superseded,
+    ensure_dir,
+    get_logger,
+    replicate_name,
+    split_replicate_name,
+    start_archive_run,
+)
 
 logger = get_logger(__name__)
 
 
 def select_models(
-    cfg: Config, synthetic_datasets: dict[str, pd.DataFrame]
+    cfg: Config, synthetic_datasets: dict[str, pd.DataFrame], known=()
 ) -> dict[str, pd.DataFrame]:
-    """Restrict to cfg.evaluation.models if set, else evaluate everything generated."""
+    """Restrict to cfg.evaluation.models if set, else evaluate everything generated.
+
+    ``known`` names datasets that are scored whatever the filter says
+    (external ones): listing one in ``evaluation.models`` is not an error.
+    """
     if not cfg.evaluation.models:
         return synthetic_datasets
-    missing = [m for m in cfg.evaluation.models if m not in synthetic_datasets]
+    missing = [
+        m for m in cfg.evaluation.models if m not in synthetic_datasets and m not in set(known)
+    ]
     if missing:
         logger.warning(
             "Requested evaluation models not found among generated datasets: %s", missing
@@ -40,19 +56,91 @@ def select_models(
     return {k: v for k, v in synthetic_datasets.items() if k in cfg.evaluation.models}
 
 
-def _write_or_remove(table: pd.DataFrame | None, path: Path, **to_csv) -> None:
-    """Write ``table`` to ``path``, or delete the file when there is nothing to write.
+#: Caches in the evaluation folder that a rerun reads again (SynthEval's
+#: per-model checkpoints, valid only for the same data, preset and seed): the
+#: archive gets a copy, the originals stay usable.
+_REUSED_FOLDERS = ("syntheval_benchmark",)
+#: Scratch of the evaluators, never read as a result.
+_SCRATCH_FOLDERS = ("synthcity_workspace",)
+#: SynthEval's own figures, drawn only when a model's checkpoint is computed.
+_REUSED_PLOT_FOLDERS = ("syntheval_plots",)
 
-    The report and the model cards read these tables back from the folder.
-    A table an earlier evaluation of the same experiment wrote, and this one
-    did not (its evaluator is now off, or failed for every model), would
-    otherwise be shown next to the new results as if it belonged to them.
+
+def archive_previous_evaluation(
+    output_dir: Path, plots_dir: Path | None = None, evaluated: set[str] | None = None
+) -> list[Path]:
+    """Move what an earlier evaluation left in ``output_dir`` to ``superseded/<UTC time>/``.
+
+    An evaluation writes its report, tables, model cards and plot artifacts
+    into one folder per experiment, so a second evaluation of the experiment
+    (after more models were generated, a setting changed, or a new synthdata
+    version) would overwrite the first one's files, and a table it no longer
+    writes would be read next to the new results as if it belonged to them.
+    The earlier outputs are evidence of what was reported then: they are
+    moved, whole, before this evaluation writes anything, so the folder holds
+    this evaluation's files only. The figures under ``plots_dir/evaluation``
+    go the same way. Checkpoints this run may still read are copied
+    (:data:`_REUSED_FOLDERS`), and so are SynthEval's own figures of the sets
+    in ``evaluated`` (all of them when not given); those of a set this
+    evaluation does not score are moved. Returns the archive folders (empty
+    on a first evaluation).
+    """
+    reason = "outputs of an earlier evaluation of this experiment; evaluation ran again"
+    kept_in_place = {SUPERSEDED_DIRNAME, *_REUSED_FOLDERS, *_SCRATCH_FOLDERS}
+    moved = [
+        path
+        for path in sorted(output_dir.glob("*"))
+        if path.name not in kept_in_place and not path.name.endswith((".lock", ".tmp"))
+    ]
+    # The report of that evaluation: next to the tables, or on top of the experiment folder.
+    report = layout.report_path(output_dir)
+    if report.exists() and report not in moved:
+        moved.append(report)
+    folders = []
+    if moved:
+        folders.append(archive_superseded(moved, output_dir, reason))
+        archive_superseded(
+            [layout.cache_dir(output_dir) / name for name in _REUSED_FOLDERS],
+            output_dir,
+            reason + " (copy: this run reuses the checkpoints that are still valid)",
+            copy=True,
+        )
+    figures = plots_dir / "evaluation" if plots_dir is not None else None
+    if figures is not None and figures.is_dir():
+        redrawn = [p for p in sorted(figures.glob("*")) if p.name not in _REUSED_PLOT_FOLDERS]
+        if redrawn or moved:
+            folders.append(archive_superseded(redrawn, plots_dir, reason))
+            # One folder per synthetic dataset inside each of these.
+            native = [
+                p for name in _REUSED_PLOT_FOLDERS for p in sorted((figures / name).glob("*"))
+            ]
+            dropped = [p for p in native if evaluated is not None and p.name not in evaluated]
+            folders.append(
+                archive_superseded(
+                    dropped, plots_dir, reason + "; this evaluation does not score that set"
+                )
+            )
+            folders.append(
+                archive_superseded(
+                    [p for p in native if p not in dropped],
+                    plots_dir,
+                    reason + " (copy: drawn again only for a model whose checkpoint is not reused)",
+                    copy=True,
+                )
+            )
+    return list(dict.fromkeys(folder for folder in folders if folder is not None))
+
+
+def _write_table(table: pd.DataFrame | None, path: Path, **to_csv) -> None:
+    """Write ``table`` to ``path`` unless there is nothing to write.
+
+    The folder was cleared of an earlier evaluation's files before this one
+    started (:func:`archive_previous_evaluation`), so a table this evaluation
+    does not produce (its evaluator is off, or failed for every model) is
+    simply not there for the report and the model cards to read back.
     """
     if table is not None and not table.empty:
         table.to_csv(path, **to_csv)
-    elif path.exists():
-        logger.info("[evaluation] removing %s, left by an earlier evaluation", path.name)
-        path.unlink()
 
 
 def run_evaluation(
@@ -60,6 +148,7 @@ def run_evaluation(
     dataset: Dataset,
     synthetic_datasets: dict[str, pd.DataFrame],
     experiment=None,
+    sources: dict[str, str] | None = None,
 ) -> tuple[pd.DataFrame, dict]:
     """Run the full evaluation stage.
 
@@ -75,14 +164,37 @@ def run_evaluation(
     ``experiment`` (optional :class:`synthdata.experiment.Experiment`) is only used to
     include the experiment id in the generated Markdown report (see
     ``cfg.evaluation.generate_report``); it has no effect on any other stage output.
+
+    ``sources`` maps a dataset name to where it came from (``sizes.GENERATED``,
+    ``EXTERNAL`` or ``UNRECORDED``; a name left out counts as generated). It
+    only labels the dataset in ``dataset_sizes.csv``, the report and the
+    model cards. Every dataset with more rows than the reference
+    (``generation.n_samples``) is scored on a subsample of that size
+    (``evaluation.equalize_size``, see :mod:`synthdata.evaluation.sizes`).
     """
     eval_cfg = cfg.evaluation
     output_dir = ensure_dir(eval_cfg.output_dir)
-
     train_df = dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df")
     test_df = dataset.require_imputed(dataset.test_imputed_df, "test_imputed_df")
-    selected_datasets = select_models(cfg, synthetic_datasets)
+    # A dataset named under evaluation.external_datasets was asked for by
+    # name already: evaluation.models (a filter on the experiment's own sets)
+    # must not drop it without a word.
+    named = {
+        name: frame
+        for name, frame in synthetic_datasets.items()
+        if (sources or {}).get(name) == sizes.EXTERNAL
+    }
+    selected_datasets = {
+        **select_models(
+            cfg, {k: v for k, v in synthetic_datasets.items() if k not in named}, known=named
+        ),
+        **named,
+    }
     n_samples = cfg.generation.rows_for(len(train_df))
+    # What the generate stage draws per dataset. It differs from the baselines'
+    # ``n_samples`` only with imputation disabled, where the imputed frames are
+    # the complete cases while generation counts every train row.
+    reference_rows = cfg.generation.rows_for(len(dataset.train_df))
     # Baselines are replicated like the generators so their scores carry the
     # same seed-to-seed spread.
     # Each is logged like a generator's fit, so the run dashboard shows the
@@ -112,8 +224,39 @@ def run_evaluation(
         name: in_reference_dtypes(in_reference_order(frame, train_df), train_df, name)
         for name, frame in {**selected_datasets, **built}.items()
     }
+    # Every metric below sees the same number of synthetic rows per dataset,
+    # or the report says which dataset differs.
+    selected_datasets, dataset_sizes = sizes.equalize(
+        selected_datasets,
+        reference_rows,
+        cfg.seed,
+        sources=sources,
+        stratify_column=dataset.target_column if dataset.target_is_categorical else None,
+        enabled=eval_cfg.equalize_size,
+    )
     model_names = sorted(selected_datasets)
+    # A dataset not scored on the reference number of rows is scored like the
+    # others but kept out of the ranked table: its size alone moves many
+    # metrics, and in the composite its presence would move the other models'
+    # scores.
+    left_out = set(sizes.unranked_models(dataset_sizes))
+    unranked_names = [m for m in model_names if split_replicate_name(m)[0] in left_out]
+    ranked_names = [m for m in model_names if m not in unranked_names]
+    if not ranked_names:
+        # Said before hours of metrics, not after them.
+        raise ValueError(
+            "No dataset can be ranked: none of "
+            f"{model_names} is scored on the reference number of rows ({reference_rows}, "
+            "generation.n_samples) and evaluation.baselines is empty. Supply datasets with at "
+            "least that many rows, or enable the baselines."
+        )
     logger.info("Evaluating %d models: %s", len(model_names), model_names)
+    # Before anything is written, and after the checks above that can stop the
+    # run: an earlier evaluation's outputs are kept, not overwritten.
+    start_archive_run()
+    superseded = archive_previous_evaluation(
+        output_dir, Path(cfg.plots.output_dir), set(model_names)
+    )
 
     synthcity_results = synthcity_eval.run_synthcity_evaluation(
         selected_datasets,
@@ -123,7 +266,7 @@ def run_evaluation(
         dataset.sensitive_columns,
         eval_cfg.synthcity,
         seed=cfg.seed,
-        workspace=output_dir / "synthcity_workspace",
+        workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
         discrete_columns=dataset.all_categorical_columns,
         compute_cfg=cfg.compute,
     )
@@ -147,7 +290,7 @@ def run_evaluation(
         eval_cfg.syntheval,
         preset_dir=output_dir,
         ranking_strategy=eval_cfg.ranking_strategy,
-        output_folder=output_dir / "syntheval_benchmark",
+        output_folder=layout.cache_dir(output_dir) / "syntheval_benchmark",
         plots_output_dir=plots_output_dir,
         positive_class=eval_cfg.positive_class,
         execution_cfg=cfg.compute,
@@ -163,14 +306,14 @@ def run_evaluation(
             eval_cfg.syntheval,
             preset_dir=output_dir,
             ranking_strategy=eval_cfg.ranking_strategy,
-            output_folder=output_dir / "syntheval_benchmark",
+            output_folder=layout.cache_dir(output_dir) / "syntheval_benchmark",
             execution_cfg=cfg.compute,
             seed=cfg.seed,
         )
         benchmark_results, benchmark_ranks = syntheval_eval.merge_binary_target_results(
             benchmark_results, benchmark_ranks, ovr_results, ovr_ranks
         )
-    _write_or_remove(ovr_per_class, output_dir / "ovr_per_class.csv")
+    _write_table(ovr_per_class, output_dir / "ovr_per_class.csv")
 
     if eval_cfg.class_averaging == "binary" and eval_cfg.binary_target.enabled:
         binary_results, binary_ranks = syntheval_eval.run_binary_target_syntheval_evaluation(
@@ -180,7 +323,7 @@ def run_evaluation(
             eval_cfg.binary_target,
             preset_dir=output_dir,
             ranking_strategy=eval_cfg.ranking_strategy,
-            output_folder=output_dir / "syntheval_benchmark",
+            output_folder=layout.cache_dir(output_dir) / "syntheval_benchmark",
             execution_cfg=cfg.compute,
             seed=cfg.seed,
         )
@@ -205,7 +348,7 @@ def run_evaluation(
         xgb_params=eval_cfg.xgboost_params,
     )
     tstr_table = custom_eval.build_tstr_table(tstr_result)
-    _write_or_remove(tstr_table, output_dir / "tstr_holdout.csv")
+    _write_table(tstr_table, output_dir / "tstr_holdout.csv")
 
     correlation_result = custom_eval.run_holdout_correlation_evaluation(
         selected_datasets, dataset, eval_cfg.custom
@@ -220,7 +363,7 @@ def run_evaluation(
         compute_cfg=cfg.compute,
     )
     privacy_attacks_table = (privacy_result or {}).get("attacks")
-    _write_or_remove(privacy_attacks_table, output_dir / "privacy_attacks.csv", index=False)
+    _write_table(privacy_attacks_table, output_dir / "privacy_attacks.csv", index=False)
     privacy_subgroups_table = (privacy_result or {}).get("subgroups")
     if privacy_subgroups_table is not None and not privacy_subgroups_table.empty:
         # Every group with its exact patient counts stays inside the data
@@ -238,7 +381,7 @@ def run_evaluation(
             cfg.disclosure.min_cell_count,
         )
         privacy_result["subgroups"] = privacy_subgroups_table
-    _write_or_remove(privacy_subgroups_table, output_dir / "privacy_subgroups.csv", index=False)
+    _write_table(privacy_subgroups_table, output_dir / "privacy_subgroups.csv", index=False)
 
     fairness_gap_result = custom_eval.run_fairness_gap_evaluation(
         selected_datasets,
@@ -249,8 +392,8 @@ def run_evaluation(
         xgb_params=eval_cfg.xgboost_params,
     )
     fairness_gap_table = fairness_gaps.build_fairness_gap_table(fairness_gap_result)
-    _write_or_remove(fairness_gap_table, output_dir / "fairness_gaps.csv")
-    _write_or_remove(
+    _write_table(fairness_gap_table, output_dir / "fairness_gaps.csv")
+    _write_table(
         fairness_gaps.build_fairness_gap_detail(fairness_gap_result)
         if not fairness_gap_table.empty
         else None,
@@ -258,19 +401,22 @@ def run_evaluation(
         index=False,
     )
 
-    combined = combine.build_combined_table(
-        synthcity_results,
-        benchmark_results,
-        benchmark_ranks,
-        log_disparity_reports,
-        model_names,
-        rank_weights=eval_cfg.rank_weights,
-        tstr_result=tstr_result,
-        privacy_result=privacy_result,
-        fairness_gap_table=fairness_gap_table,
-        primary_metrics=eval_cfg.primary_metrics,
-        correlation_result=correlation_result,
-    )
+    def combined_table(names, primary_metrics):
+        return combine.build_combined_table(
+            synthcity_results,
+            benchmark_results,
+            benchmark_ranks,
+            log_disparity_reports,
+            names,
+            rank_weights=eval_cfg.rank_weights,
+            tstr_result=tstr_result,
+            privacy_result=privacy_result,
+            fairness_gap_table=fairness_gap_table,
+            primary_metrics=primary_metrics,
+            correlation_result=correlation_result,
+        )
+
+    combined = combined_table(ranked_names, eval_cfg.primary_metrics)
 
     draws = None
     spec = combined.attrs.get("primary_spec")
@@ -325,11 +471,30 @@ def run_evaluation(
                     "baselines' order alone",
                     untested,
                 )
-    _write_or_remove(
+    _write_table(
         primary.primary_table(combined) if "primary_spec" in combined.attrs else None,
         output_dir / primary.PRIMARY_FILENAME,
     )
     combined.to_csv(output_dir / "combined_evaluation.csv")
+    # Written with the tables it describes, not before the metrics: an
+    # evaluation that stops midway must not leave its sizes next to the
+    # previous evaluation's results.
+    dataset_sizes.to_csv(output_dir / sizes.SIZES_FILENAME, index=False)
+    unranked_table = None
+    if unranked_names:
+        logger.warning(
+            "[ranking] left out of the ranking (not scored on the reference %d rows): %s. "
+            "Their scores are in %s",
+            reference_rows,
+            unranked_names,
+            combine.UNRANKED_FILENAME,
+        )
+        unranked_table = combine.build_unranked_table(
+            combined_table(unranked_names, None), combined, eval_cfg.rank_weights
+        )
+        unranked_table.to_csv(output_dir / combine.UNRANKED_FILENAME)
+    # (A table of an earlier evaluation is not there to be read as this run's:
+    # archive_previous_evaluation moved that evaluation's files before this one wrote.)
     directions = combined.attrs.get("metric_directions")
     if directions is not None:
         directions.to_csv(output_dir / combine.METRIC_DIRECTIONS_FILENAME)
@@ -346,6 +511,7 @@ def run_evaluation(
             screens=cfg.generation.hpo.constraints,
             seed=cfg.seed,
             baselines=list(eval_cfg.baselines),
+            sizes=dataset_sizes,
         )
         if eval_cfg.dependency_rules:
             from synthdata.dependencies import evaluate_rules
@@ -358,7 +524,7 @@ def run_evaluation(
                 )
             except Exception as exc:  # noqa: BLE001 -- a check must never stop the evaluation
                 logger.warning("[checks] dependency rules could not be scored: %s", exc)
-    _write_or_remove(checks_table, output_dir / "checks.csv", index=False)
+    _write_table(checks_table, output_dir / "checks.csv", index=False)
 
     artifact_manifest = artifacts.persist_evaluation_artifacts(
         output_dir,
@@ -379,7 +545,10 @@ def run_evaluation(
         "ovr_per_class": ovr_per_class,
         "ranking_summary": ranking_summary,
         "checks": checks_table,
+        "dataset_sizes": dataset_sizes,
+        "unranked": unranked_table,
         "artifact_manifest": str(artifact_manifest),
+        "superseded": [str(folder) for folder in superseded],
     }
 
     if eval_cfg.generate_report:

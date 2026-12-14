@@ -10,6 +10,7 @@ two in step).
 """
 
 import json
+import re
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -17,9 +18,16 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from synthdata import layout
+from synthdata.evaluation import sizes
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.primary import BEST_ANCHOR, COPY, MARGINALS
-from synthdata.utils import get_logger, split_replicate_name
+from synthdata.utils import (
+    archive_superseded,
+    get_logger,
+    split_replicate_name,
+    versioned_write,
+)
 
 logger = get_logger(__name__)
 
@@ -128,18 +136,72 @@ def _hyperparameters(best_params: dict, model: str) -> tuple[str, dict | None]:
     return "tuned; the search result is not in the best-params file", None
 
 
-def _details(model, cfg, dataset, experiment, summary_row, best_params, provenance, rows) -> list:
+def _source(dataset_sizes: pd.DataFrame | None, model: str) -> str:
+    """Where the model's datasets came from (``sizes.GENERATED`` when not stated)."""
+    if dataset_sizes is None or dataset_sizes.empty:
+        return sizes.GENERATED
+    own = dataset_sizes[dataset_sizes["model"].map(_base) == model]
+    return str(own["source"].iloc[0]) if len(own) else sizes.GENERATED
+
+
+def _rows_text(dataset_sizes: pd.DataFrame | None, model: str, reference: int) -> str:
+    """Rows per replicate: the reference, or what was supplied and what was scored."""
+    if dataset_sizes is None or dataset_sizes.empty:
+        return str(reference)
+    own = dataset_sizes[dataset_sizes["model"].map(_base) == model]
+    if own.empty or (own["rows_supplied"] == own["reference_rows"]).all():
+        return str(reference)
+
+    def spread(column: str) -> str:
+        low, high = int(own[column].min()), int(own[column].max())
+        return str(low) if low == high else f"{low} to {high}"
+
+    return (
+        f"{spread('rows_supplied')} supplied, {spread('rows_scored')} scored (reference "
+        f"{reference}; "
+        + "; ".join(sorted({str(n) for n in own["note"] if isinstance(n, str) and n}))
+        + ")"
+    )
+
+
+def _details(
+    model, cfg, dataset, experiment, summary_row, best_params, provenance, rows, source
+) -> list:
     how, params = _hyperparameters(best_params, model)
     replicates = summary_row.get("n_replicates") if summary_row is not None else None
     commit = provenance.get("git_commit")
-    lines = [
-        f"- **Generator**: `{model.removesuffix('_hpo')}`; {how}.",
-        f"- **Seed replicates**: {_fmt(replicates, 0)} (base seed `{cfg.seed}`); "
-        f"**synthetic rows per replicate**: {rows}.",
-        f"- **Trained on**: the train split of `{dataset.name}`"
-        + (f" (version `{dataset.version}`)" if dataset.version else "")
-        + f", target `{dataset.target_column}`.",
-    ]
+    data = f"the train split of `{dataset.name}`" + (
+        f" (version `{dataset.version}`)" if dataset.version else ""
+    )
+    if source == sizes.EXTERNAL:
+        params = None
+        lines = [
+            "- **Dataset**: made outside this experiment and supplied through "
+            "`evaluation.external_datasets` (file and SHA-256 in the experiment's "
+            "`manifest.json`). How it was generated and with which settings is not recorded "
+            "here.",
+            f"- **Replicates**: {_fmt(replicates, 0)}; **synthetic rows per replicate**: {rows}.",
+            f"- **Trained on**: stated by whoever supplied it to come from {data}, target "
+            f"`{dataset.target_column}`. The pipeline cannot check this: if the file was made "
+            "from other rows, or from rows of the holdout, every score below is wrong.",
+        ]
+        provenance = {}
+    elif source == sizes.UNRECORDED:
+        lines = [
+            f"- **Dataset**: `{model}`, a CSV found in a generation folder that has no "
+            "verified `generation_record.json`. The pipeline cannot tell which run or tool wrote it, "
+            "nor with which data and settings.",
+            f"- **Replicates**: {_fmt(replicates, 0)}; **synthetic rows per replicate**: {rows}.",
+            f"- **Trained on**: assumed to be {data}, target `{dataset.target_column}`; "
+            "not checked.",
+        ]
+    else:
+        lines = [
+            f"- **Generator**: `{model.removesuffix('_hpo')}`; {how}.",
+            f"- **Seed replicates**: {_fmt(replicates, 0)} (base seed `{cfg.seed}`); "
+            f"**synthetic rows per replicate**: {rows}.",
+            f"- **Trained on**: {data}, target `{dataset.target_column}`.",
+        ]
     if experiment is not None:
         lines.append(f"- **Experiment**: `{experiment.id}`.")
     if provenance:
@@ -354,13 +416,24 @@ def _issues(checks: pd.DataFrame | None, combined: pd.DataFrame, model: str, how
 
 
 def build_model_card(
-    model: str, cfg, dataset, combined: pd.DataFrame, tables: dict, experiment=None
+    model: str,
+    cfg,
+    dataset,
+    combined: pd.DataFrame,
+    tables: dict,
+    experiment=None,
+    report_link: str = "../report.md",
 ) -> str:
-    """The Markdown card of one candidate model; ``tables`` holds the run's outputs."""
+    """The Markdown card of one candidate model; ``tables`` holds the run's outputs.
+
+    ``report_link`` is the report's path relative to the folder the card is written to.
+    """
     summary = tables.get("ranking_summary")
     summary_row = summary.loc[model] if summary is not None and model in summary.index else None
     how, _ = _hyperparameters(tables.get("best_params", {}), model)
-    rows = cfg.generation.rows_for(len(dataset.train_df))
+    reference = cfg.generation.rows_for(len(dataset.train_df))
+    rows = _rows_text(tables.get("dataset_sizes"), model, reference)
+    source = _source(tables.get("dataset_sizes"), model)
     body = {
         "Model details": _details(
             model,
@@ -371,6 +444,7 @@ def build_model_card(
             tables.get("best_params", {}),
             tables.get("provenance", {}),
             rows,
+            source,
         ),
         "Intended use": _INTENDED_USE,
         "Ranking": _ranking(summary_row),
@@ -386,11 +460,20 @@ def build_model_card(
         "",
         f"Written by synthdata {_package_version()} on "
         f"{datetime.now(UTC).strftime('%Y-%m-%d')}, from this run's outputs. "
-        "The evidence behind every number is in [report.md](../report.md).",
+        f"The evidence behind every number is in [report.md]({report_link}).",
     ]
     for heading in SECTIONS:
         lines += ["", f"## {heading}", "", *body[heading]]
     return "\n".join(lines) + "\n"
+
+
+#: Why a report or card went to ``superseded/``: it was written again and came out different.
+_REWRITTEN = "written again from the same evaluation tables with other content"
+
+
+def _undated(card: str) -> str:
+    """``card`` without the day in its "Written by synthdata <version> on <day>" line."""
+    return re.sub(r"(Written by synthdata \S+ on )\d{4}-\d{2}-\d{2}", r"\1", card, count=1)
 
 
 def write_model_cards(
@@ -401,8 +484,13 @@ def write_model_cards(
     generation_dir: Path,
     manifest_path: Path | None = None,
     experiment=None,
+    report_path: Path | None = None,
 ) -> list[Path]:
-    """Write ``model_cards/<model>.md`` for every candidate model; returns the paths."""
+    """Write ``model_cards/<model>.md`` for every candidate model; returns the paths.
+
+    ``report_path`` is the report the cards point to (default: the one of
+    ``evaluation_dir``, see :func:`synthdata.layout.report_path`).
+    """
     from synthdata.generation.hpo import default_best_params_path
     from synthdata.utils import load_json
 
@@ -416,16 +504,34 @@ def write_model_cards(
         "attacks": _read(evaluation_dir / "privacy_attacks.csv"),
         "fairness_gaps": _read(evaluation_dir / "fairness_gaps.csv"),
         "checks": _read(evaluation_dir / "checks.csv"),
+        "dataset_sizes": _read(evaluation_dir / sizes.SIZES_FILENAME),
         "best_params": load_json(Path(best_path), default={}),
         "provenance": _generation_provenance(manifest_path),
     }
     models = sorted({_base(m) for m in combined.index if not is_baseline(_base(m))})
     folder = evaluation_dir / CARDS_DIRNAME
     folder.mkdir(parents=True, exist_ok=True)
+    report_link = layout.link_target(report_path or layout.report_path(evaluation_dir), folder)
     paths = []
     for model in models:
         path = folder / f"{model}.md"
-        path.write_text(build_model_card(model, cfg, dataset, combined, tables, experiment))
+        # Redrawing the report (synthdata-plot) writes the cards again: one that
+        # comes out different from the one on disk does not overwrite it.
+        card = build_model_card(model, cfg, dataset, combined, tables, experiment, report_link)
         paths.append(path)
+        # The same card but for the day it was written is the same card: it
+        # keeps the date of the run that first wrote it.
+        if path.exists() and _undated(path.read_text()) == _undated(card):
+            continue
+        with versioned_write(path, evaluation_dir, _REWRITTEN) as draft:
+            draft.write_text(card)
+    # A card describes this evaluation: one left for a model that is no longer
+    # ranked would show scores this run does not stand behind. It is evidence
+    # of that earlier evaluation, so it is archived, not deleted.
+    archive_superseded(
+        sorted(set(folder.glob("*.md")) - set(paths)),
+        evaluation_dir,
+        "the model is not ranked in this evaluation",
+    )
     logger.info("[model cards] wrote %d model cards to %s", len(paths), folder)
     return paths

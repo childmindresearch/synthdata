@@ -71,3 +71,58 @@ def test_card_says_when_the_search_found_no_passing_trial():
     card = build_model_card("ctgan_hpo", Config(), dataset, _combined(models), tables)
     assert "no search trial passed the screens" in card
     assert "The search found no trial passing the screens" in card
+
+
+def test_card_of_a_dataset_made_elsewhere_says_so_and_gives_both_row_counts():
+    from synthdata.evaluation import sizes
+
+    models = ["ensemble__rep1", "baseline_marginals", "baseline_train_copy"]
+    dataset = SimpleNamespace(
+        name="toy", version=None, target_column="y", train_df=pd.DataFrame({"a": range(10)})
+    )
+    table = pd.DataFrame(
+        [["ensemble__rep1", sizes.EXTERNAL, 40, 10, 10, sizes.NOTE_SUBSAMPLED + " (random rows)"]],
+        columns=sizes.COLUMNS,
+    )
+    tables = {"dataset_sizes": table, "provenance": {"git_commit": "abc123"}}
+    card = build_model_card("ensemble", Config(), dataset, _combined(models), tables)
+
+    assert "made outside this experiment" in card
+    assert "40 supplied, 10 scored (reference 10; subsampled to the reference size" in card
+    assert "The pipeline cannot check this" in card
+    # Nothing that describes a generator this experiment did not run.
+    assert "library defaults" not in card and "abc123" not in card
+
+    table["source"] = sizes.UNRECORDED
+    card = build_model_card("ensemble", Config(), dataset, _combined(models), tables)
+    assert "no verified `generation_record.json`" in card and "library defaults" not in card
+
+    # A generated model at the reference size reads as before.
+    table = pd.DataFrame(
+        [["ensemble__rep1", sizes.GENERATED, 10, 10, 10, ""]], columns=sizes.COLUMNS
+    )
+    card = build_model_card(
+        "ensemble", Config(), dataset, _combined(models), {"dataset_sizes": table}
+    )
+    assert "**synthetic rows per replicate**: 10." in card and "library defaults" in card
+
+
+def test_cards_of_models_no_longer_ranked_are_archived_not_deleted(tmp_path):
+    from synthdata.evaluation.model_cards import CARDS_DIRNAME, write_model_cards
+    from synthdata.utils import SUPERSEDED_DIRNAME
+
+    dataset = SimpleNamespace(
+        name="toy", version="1", target_column="y", train_df=pd.DataFrame({"a": range(10)})
+    )
+    cards = tmp_path / CARDS_DIRNAME
+    cards.mkdir()
+    (cards / "dropped.md").write_text("card of an earlier evaluation")
+
+    models = ["ctgan__rep1", "baseline_marginals", "baseline_train_copy"]
+    paths = write_model_cards(Config(), dataset, _combined(models), tmp_path, tmp_path / "gen")
+
+    assert [p.name for p in paths] == ["ctgan.md"]
+    assert sorted(p.name for p in cards.glob("*.md")) == ["ctgan.md"]
+    (archived,) = (tmp_path / SUPERSEDED_DIRNAME).glob(f"*/{CARDS_DIRNAME}/dropped.md")
+    assert archived.read_text() == "card of an earlier evaluation"
+    assert "not ranked" in (archived.parents[1] / "README.txt").read_text()

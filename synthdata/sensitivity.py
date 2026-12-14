@@ -45,10 +45,12 @@ import re
 import shutil
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import pandas as pd
 
-from synthdata.utils import ensure_dir, get_logger
+from synthdata import layout
+from synthdata.utils import SUPERSEDED_DIRNAME, ensure_dir, get_logger
 
 logger = get_logger(__name__)
 
@@ -189,22 +191,35 @@ class Rule:
 
 
 #: Area -> what its folder is, for the manual and the index.
+#: The folders are those of the one-folder-per-experiment layout
+#: (:mod:`synthdata.layout`); an experiment from before 0.46.0 has the same
+#: areas in its per-stage trees, with ``released/``, the caches and each
+#: ``superseded/`` inside the stage folders (the rules cover both).
 AREAS = {
     "data": "data.data_dir/data_v_<version>",
-    "imputation": "<output root>/imputation/data_v_<version>",
-    "dataset_plots": "plots.output_dir/data_v_<version>/dataset",
-    "generation": "generation.output_dir/data_v_<version>/exp_v_<id>",
-    "evaluation": "evaluation.output_dir/data_v_<version>/exp_v_<id>",
-    "plots": "plots.output_dir/data_v_<version>/exp_v_<id>",
-    "experiment": "<output root>/experiments/data_v_<version>/exp_v_<id>",
-    "experiments": "<output root>/experiments/data_v_<version> (its own files only)",
-    "logs": "<output root>/logs",
-    "profile": "<output root>/profile",
+    "imputation": "<output_dir>/data_v_<version>/dataset/reports",
+    "dataset_plots": "<output_dir>/data_v_<version>/dataset/plots",
+    "dataset": "<output_dir>/data_v_<version>/dataset (its own files only)",
+    "dataset_superseded": "<output_dir>/data_v_<version>/dataset/superseded",
+    "generation": "<experiment folder>/generation",
+    "released": "<experiment folder>/released",
+    "evaluation": "<experiment folder>/evaluation",
+    "plots": "<experiment folder>/plots",
+    "cache": "<experiment folder>/cache",
+    "config": "<experiment folder>/config",
+    "superseded": "<experiment folder>/superseded",
+    "experiment": "<experiment folder> (its own files only: report, manifest, this index)",
+    "experiments": "<output_dir>/data_v_<version> (its own files only)",
+    "logs": "<output_dir>/logs",
+    "profile": "<output_dir>/profile",
 }
 
 #: Areas whose subfolders belong to other areas (or other experiments): only
 #: the files directly in the folder are listed.
-_TOP_LEVEL_ONLY = frozenset({"experiments"})
+_TOP_LEVEL_ONLY = frozenset({"experiments", "experiment", "dataset"})
+
+_ARCHIVED = "Outputs of earlier runs that a later run replaced, kept as evidence"
+_REPORT_HOLDS = "The report text; its figures are separate files"
 
 _FIGURES = ("png", "pdf", "svg", "jpg", "jpeg", "html")
 
@@ -272,7 +287,15 @@ RULES: tuple[Rule, ...] = (
         "Skip-logic candidates with real values",
     ),
     Rule("imputation", INDEX_FILENAME, AGGREGATE, "This index"),
+    # The archive of the earlier layout is inside the reports folder.
+    Rule("imputation", "superseded/*", REAL_DETAIL, _ARCHIVED, export=False),
+    # -- what is around the data-level reports and figures (0.46.0 layout) ------
+    Rule("dataset", "layout_migration*.json", NO_DATA, "Paths moved by synthdata-migrate-layout"),
+    # Of unknown age, so it can predate the suppression of small counts.
+    Rule("dataset_superseded", "*", REAL_DETAIL, _ARCHIVED, export=False),
     # -- dataset plots ----------------------------------------------------------
+    # The archive of the earlier layout is inside the figures folder.
+    Rule("dataset_plots", "superseded/*", REAL_DETAIL, _ARCHIVED, export=False),
     Rule(
         "dataset_plots",
         "*",
@@ -280,6 +303,9 @@ RULES: tuple[Rule, ...] = (
         "Figures of the real columns: every level and extreme value is drawn",
     ),
     # -- generation -----------------------------------------------------------
+    # First: an archive of the earlier layout is inside the stage folder, and
+    # holds the synthetic sets a refit replaced.
+    Rule("generation", "superseded/*", SYNTHETIC_ROWS, _ARCHIVED, export=False),
     Rule(
         "generation",
         "released/*_recorded_values.csv",
@@ -329,11 +355,26 @@ RULES: tuple[Rule, ...] = (
     Rule("generation", "*.lock", NO_DATA, "Lock file", export=False),
     Rule("generation", "*.csv", SYNTHETIC_ROWS, "Synthetic rows, imputed (what evaluation scores)"),
     # -- evaluation -----------------------------------------------------------
+    # First: whatever an earlier evaluation left is of unknown age, so it can
+    # predate the suppression of small counts.
+    Rule(
+        "evaluation",
+        "superseded/*",
+        REAL_DETAIL,
+        "Files of earlier evaluations that the current one no longer produces, kept as evidence",
+        export=False,
+    ),
+    Rule(
+        "evaluation",
+        "dataset_sizes.csv",
+        AGGREGATE,
+        "Each scored dataset's origin, rows supplied, rows scored and the reference row count",
+    ),
     Rule(
         "evaluation",
         "report.md",
         AGGREGATE,
-        "The report text; its figures are separate files",
+        _REPORT_HOLDS,
         contains=REPORT_INDEX_HEADER,
     ),
     Rule("evaluation", "model_cards/*.md", AGGREGATE, "One model card per candidate model"),
@@ -399,6 +440,7 @@ RULES: tuple[Rule, ...] = (
             "privacy_attacks.csv",
             "ranking_summary.csv",
             "tstr_holdout.csv",
+            "unranked_datasets.csv",
         )
     ),
     # -- experiment plots -------------------------------------------------------
@@ -408,6 +450,7 @@ RULES: tuple[Rule, ...] = (
         AGGREGATE,
         "Distance between real and synthetic, per column and model",
     ),
+    Rule("plots", "superseded/*", REAL_DETAIL, _ARCHIVED, export=False),
     Rule("plots", "*.lock", NO_DATA, "Lock file", export=False),
     Rule(
         "plots",
@@ -444,6 +487,59 @@ RULES: tuple[Rule, ...] = (
         "The configuration: column names and the levels it lists",
     ),
     Rule("experiment", INDEX_FILENAME, AGGREGATE, "This index"),
+    Rule("experiment", "report.md", AGGREGATE, _REPORT_HOLDS, contains=REPORT_INDEX_HEADER),
+    # -- the folders of an experiment outside its stage folders (0.46.0 layout) --
+    Rule(
+        "released",
+        "*_recorded_values.csv",
+        REAL_DETAIL,
+        "Per column: exact share of real rows with a value, which can be a few rows",
+    ),
+    Rule(
+        "released",
+        "*.csv",
+        SYNTHETIC_ROWS,
+        "Synthetic rows with missing values put back: the release candidate",
+    ),
+    Rule(
+        "config",
+        "config_snapshot*.json",
+        AGGREGATE,
+        "The configuration: column names and the levels it lists",
+    ),
+    Rule("config", "layout_migration*.json", NO_DATA, "Paths moved by synthdata-migrate-layout"),
+    Rule(
+        "cache",
+        "generation/gpu_slots/*",
+        NO_DATA,
+        "Which fit ran on which GPU and for how long",
+        export=False,
+    ),
+    Rule(
+        "cache",
+        "generation/synthcity_workspace/*",
+        AGGREGATE,
+        "Cached metric scores of HPO trials",
+        export=False,
+    ),
+    Rule(
+        "cache",
+        "evaluation/syntheval_benchmark/*",
+        AGGREGATE,
+        "SynthEval's raw results per model",
+        export=False,
+    ),
+    Rule(
+        "cache",
+        "evaluation/synthcity_workspace/*",
+        AGGREGATE,
+        "Cached synthcity metric scores",
+        export=False,
+    ),
+    Rule("cache", "*.lock", NO_DATA, "Lock file", export=False),
+    # The whole experiment's archive: it can hold the synthetic sets a refit
+    # replaced, and reports and tables of unknown age.
+    Rule("superseded", "*", SYNTHETIC_ROWS, _ARCHIVED, export=False),
     Rule("experiments", "latest.json", NO_DATA, "Id of the latest experiment", export=False),
     # -- logs -------------------------------------------------------------------
     Rule("logs", "*_resources.csv", NO_DATA, "Memory, CPU and GPU use over time"),
@@ -477,6 +573,7 @@ RULES: tuple[Rule, ...] = (
         REAL_DETAIL,
         "One row per trial; a failed trial's error message can quote data values",
     ),
+    Rule("profile", "superseded/*", REAL_DETAIL, _ARCHIVED, export=False),
     Rule("profile", "system.json", AGGREGATE, "Machine, library versions and split sizes"),
     Rule("profile", "summary.csv", NO_DATA, "Fit time and peak memory per model"),
     Rule("profile", "gpu.csv", NO_DATA, "GPU use over time"),
@@ -545,29 +642,69 @@ def area_folders(cfg, experiment=None, data_dir: str | Path | None = None) -> di
     Call it before a script nests the output folders under the experiment, or
     pass the experiment: its folders are used for the three stage areas.
     """
-    from synthdata.experiment import dataset_version_scope, imputation_output_path
+    from synthdata.experiment import dataset_dirs, output_root
 
-    scope = dataset_version_scope(cfg)
     folders: dict[str, Path] = {}
     if data_dir is not None:
         folders["data"] = Path(data_dir)
+    reports, figures = dataset_dirs(cfg)
     if experiment is not None:
-        output_root = Path(experiment.manifest_path).parents[3]
-        folders["imputation"] = Path(
-            experiment.imputation_dir or output_root / "imputation" / scope
+        reports = Path(experiment.imputation_dir or reports)
+        figures = Path(getattr(experiment, "dataset_plots_dir", None) or figures)
+    folders |= dataset_area_folders(reports, figures)
+    if experiment is not None:
+        folders |= experiment_area_folders(
+            experiment.generation_dir,
+            experiment.evaluation_dir,
+            experiment.plots_dir,
+            experiment.manifest_path,
         )
-        folders["dataset_plots"] = Path(experiment.plots_dir).parent / "dataset"
-        folders["generation"] = Path(experiment.generation_dir)
-        folders["evaluation"] = Path(experiment.evaluation_dir)
-        folders["plots"] = Path(experiment.plots_dir)
-        folders["experiment"] = Path(experiment.manifest_path).parent
-        folders["experiments"] = Path(experiment.manifest_path).parents[1]
-    else:
-        output_root = Path(cfg.generation.output_dir).parent
-        folders["imputation"] = imputation_output_path(cfg)
-        folders["dataset_plots"] = Path(cfg.plots.output_dir) / scope / "dataset"
-    folders["logs"] = output_root / "logs"
-    folders["profile"] = output_root / "profile"
+    folders["logs"] = output_root(cfg) / "logs"
+    folders["profile"] = output_root(cfg) / "profile"
+    return folders
+
+
+def dataset_area_folders(reports: str | Path, figures: str | Path) -> dict[str, Path]:
+    """The areas of the data-level outputs, given their reports and figures folders."""
+    folders = {"imputation": Path(reports), "dataset_plots": Path(figures)}
+    dataset = layout.dataset_root(reports)
+    if dataset is not None:
+        folders["dataset"] = dataset
+        folders["dataset_superseded"] = dataset / SUPERSEDED_DIRNAME
+    return folders
+
+
+def experiment_area_folders(
+    generation_dir: str | Path,
+    evaluation_dir: str | Path,
+    plots_dir: str | Path,
+    manifest_path: str | Path | None = None,
+) -> dict[str, Path]:
+    """The areas of one experiment, in the layout its stage folders are in.
+
+    In the one-folder-per-experiment layout the shareable sets, the caches,
+    the config snapshots and the archive are folders of their own next to the
+    stage folders; before 0.46.0 they were inside the stage folders, where the
+    stage areas' rules cover them.
+    """
+    folders = {
+        "generation": Path(generation_dir),
+        "evaluation": Path(evaluation_dir),
+        "plots": Path(plots_dir),
+    }
+    root = layout.experiment_root(evaluation_dir)
+    if root is not None:
+        folders |= {
+            "released": root / layout.RELEASED_DIRNAME,
+            "cache": root / layout.CACHE_DIRNAME,
+            "config": root / layout.CONFIG_DIRNAME,
+            "superseded": root / SUPERSEDED_DIRNAME,
+            "experiment": root,
+            "experiments": root.parent,
+        }
+    elif manifest_path is not None:
+        folders["experiment"] = Path(manifest_path).parent
+        folders["experiments"] = Path(manifest_path).parents[1]
     return folders
 
 
@@ -702,14 +839,14 @@ def _rewrite_markdown(text: str, source: Path, destination: Path, exported: dict
     def resolve(target: str) -> Path | None:
         if re.match(r"^[a-z][a-z0-9+.-]*:", target) or target.startswith("#"):
             return None
-        return Path(os.path.abspath(source.parent / target.split("#", 1)[0]))
+        return Path(os.path.abspath(source.parent / unquote(target.split("#", 1)[0])))
 
     def relink(target: str) -> str | None:
         original = resolve(target)
         if original is None:
             return target
         if original in exported:
-            return Path(os.path.relpath(exported[original], destination.parent)).as_posix()
+            return layout.link_target(exported[original], destination.parent)
         return None
 
     def image(match: re.Match) -> str:
