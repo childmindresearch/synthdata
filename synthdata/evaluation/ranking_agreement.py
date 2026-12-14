@@ -310,7 +310,10 @@ def panel_proba(
                     for proba, x in zip(outputs, inputs, strict=True):
                         proba[:, columns] = model.predict_proba(x)
             except Exception as err:  # noqa: BLE001 -- one model must not cost the rest of the panel
-                errors[name] = f"{type(err).__name__}: {err}"
+                # The message goes to the log only: it can quote data values,
+                # and the error lands in a table meant for sharing.
+                logger.warning("[ranking agreement] %s could not be fitted: %s", name, err)
+                errors[name] = type(err).__name__
                 continue
             if not all(np.isfinite(proba).all() for proba in outputs):
                 errors[name] = "non-finite probabilities"
@@ -670,6 +673,7 @@ def agreement_table(
     draws: dict | None = None,
     reference_rows: int | None = None,
     confidence: float = CONFIDENCE,
+    real_rows_available: int | None = None,
 ) -> pd.DataFrame:
     """One row per dataset and comparison: the measures against the real
     ranking fitted on as large a share of its rows, their bootstrap
@@ -684,7 +688,8 @@ def agreement_table(
     are on real data. ``fit_rows`` and ``reference_fit_rows``: rows of the
     dataset and of the real reference. ``size_matched``: the dataset has
     ``reference_rows`` rows, the size the real reference was cut to (None:
-    compared with the reference's own row count).
+    the reference's own row count), and there were that many real rows to
+    fit the reference on (``real_rows_available``; None: there were).
     """
     wide = scores.set_index(["dataset", "panel_model"])
     if REAL not in wide.index.get_level_values(0):
@@ -692,6 +697,7 @@ def agreement_table(
     real = wide.loc[REAL]
     real_rows = int(real["fit_rows"].iloc[0])
     target_rows = real_rows if reference_rows is None else reference_rows
+    available = target_rows if real_rows_available is None else real_rows_available
     tail = (1 - confidence) / 2
     rows = []
     for name in scores["dataset"].unique():
@@ -713,7 +719,7 @@ def agreement_table(
                 else float("nan")
             )
             row["fit_rows"], row["reference_fit_rows"] = fit_rows, real_rows
-            row["size_matched"] = bool(fit_rows == target_rows and target_rows >= real_rows)
+            row["size_matched"] = bool(fit_rows == target_rows and target_rows <= available)
             for measure in MEASURES:
                 values = (draws or {}).get((name, comparison), {}).get(measure)
                 finite = values[np.isfinite(values)] if values is not None else np.array([])
@@ -863,6 +869,14 @@ def run_ranking_agreement(
     if REAL not in runs or not runs[REAL].holdout_proba:
         logger.warning("[ranking agreement] the panel could not be fitted on the real rows")
         return {}
+    dropped = drop_failed_models(runs)
+    if dropped:
+        logger.warning(
+            "[ranking agreement] left out of every comparison, because they could not be "
+            "fitted on at least one dataset: %s (see the error column of %s)",
+            dropped,
+            MODELS_FILENAME,
+        )
     holdout_labels = _label_codes(test_df[target], classes).astype(int).to_numpy()
     holdout_units = (
         patient_ids.loc[test_df.index].to_numpy()
@@ -870,22 +884,35 @@ def run_ranking_agreement(
         else np.arange(len(test_df))
     )
     scores = point_scores(runs, holdout_labels)
-    failed = scores[scores["error"] != ""]
-    if not failed.empty:
-        logger.warning(
-            "[ranking agreement] %d panel fits failed (see the error column of %s): %s",
-            len(failed),
-            MODELS_FILENAME,
-            sorted(failed["panel_model"].unique()),
-        )
     draws = bootstrap_agreement(runs, holdout_labels, holdout_units, n_bootstrap, seed)
-    table = agreement_table(scores, draws, reference_rows)
+    table = agreement_table(scores, draws, reference_rows, real_rows_available=len(train_df))
+    if table.empty:
+        logger.warning("[ranking agreement] no dataset could be compared with the real ranking")
+        return {"agreement": table, "models": scores, "ceiling": pd.DataFrame()}
     # A ceiling run is made from the reference rows and has their size by
     # construction (a resample's row count moves with which patients were drawn).
     table.loc[table["dataset"].str.startswith(CEILING_PREFIXES), "size_matched"] = (
         reference_rows <= len(train_df)
     )
     return {"agreement": table, "models": scores, "ceiling": ceiling_table(table)}
+
+
+def drop_failed_models(runs: dict) -> list:
+    """Take a panel model that failed on any dataset out of every run.
+
+    Every dataset is then compared on the same models: a ranking over 15
+    models and one over 16 are different rulers. The model's error stays in
+    each run's ``errors`` (and so in the models table), its predictions are
+    removed. Returns the names removed.
+    """
+    failed = sorted(
+        {model for run in runs.values() for errors in run.errors.values() for model in errors}
+    )
+    for run in runs.values():
+        for proba in (run.holdout_proba, run.part_holdout_proba, run.own_proba):
+            for model in failed:
+                proba.pop(model, None)
+    return failed
 
 
 def _run_panel_task(
@@ -922,8 +949,13 @@ def baseline_checks(result: dict) -> list:
     A copy of the training rows must rank the panel as real rows do: its
     TSTR Kendall tau must reach the lowest tau of the ceiling resamples.
     Independent marginals hold no relation between the features and the
-    target, so their tau must stay below that same value. Empty without a
-    ceiling (``ceiling_resamples: 0``) or without the baselines.
+    target, so their tau must stay below that same value. Both are judged
+    with the baseline's own bootstrap interval where there is one (the copy
+    warns only when its whole interval is below the limit, the marginals
+    only when their whole interval reaches it): on data where the panel
+    models score alike every tau is noisy, and a point value alone would
+    warn by chance. Empty without a ceiling (``ceiling_resamples: 0``) or
+    without the baselines.
     """
     from synthdata.evaluation.baselines import baseline_name
     from synthdata.evaluation.checks import _row
@@ -936,33 +968,38 @@ def baseline_checks(result: dict) -> list:
         return []
     limit = float(floor["min"].iloc[0])
     rows = []
-    tstr = table[table["comparison"] == TSTR]
-    for row in tstr.itertuples():
-        kind = split_replicate_name(row.dataset)[0]
-        if np.isnan(row.kendall_tau):
+    for row in table[table["comparison"] == TSTR].to_dict("records"):
+        kind = split_replicate_name(row["dataset"])[0]
+        tau = row["kendall_tau"]
+        if np.isnan(tau):
             continue
+        low, high = row.get("kendall_tau_low", np.nan), row.get("kendall_tau_high", np.nan)
+        interval = (
+            "" if np.isnan(low) or np.isnan(high) else f" (95% interval {low:.2f} to {high:.2f})"
+        )
         if kind == baseline_name("train_copy"):
             rows.append(
                 _row(
                     "ranking_agreement_copy_at_ceiling",
-                    row.dataset,
-                    row.kendall_tau >= limit,
-                    row.kendall_tau,
+                    row["dataset"],
+                    (tau if np.isnan(high) else high) >= limit,
+                    tau,
                     limit,
                     "Kendall tau of the train copy's model ranking against the real ranking "
-                    "should reach the lowest value among resamples of the real training rows",
+                    "should reach the lowest value among resamples of the real training rows"
+                    + interval,
                 )
             )
         elif kind == baseline_name("marginals"):
             rows.append(
                 _row(
                     "ranking_agreement_marginals_below_ceiling",
-                    row.dataset,
-                    row.kendall_tau < limit,
-                    row.kendall_tau,
+                    row["dataset"],
+                    (tau if np.isnan(low) else low) < limit,
+                    tau,
                     limit,
                     "Kendall tau of the independent marginals' model ranking should stay "
-                    "below the lowest value among resamples of the real training rows",
+                    "below the lowest value among resamples of the real training rows" + interval,
                 )
             )
     return rows

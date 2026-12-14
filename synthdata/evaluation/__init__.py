@@ -401,15 +401,19 @@ def run_evaluation(
 
     # Reported next to the ranking, never part of it: the combined table
     # does not read this result.
-    agreement_result = ranking_agreement.run_ranking_agreement(
-        selected_datasets,
-        dataset,
-        eval_cfg.ranking_agreement,
-        eval_cfg.ranking_bootstrap,
-        cfg.seed,
-        compute_cfg=cfg.compute,
-        reference_rows=reference_rows,
-    )
+    try:
+        agreement_result = ranking_agreement.run_ranking_agreement(
+            selected_datasets,
+            dataset,
+            eval_cfg.ranking_agreement,
+            eval_cfg.ranking_bootstrap,
+            cfg.seed,
+            compute_cfg=cfg.compute,
+            reference_rows=reference_rows,
+        )
+    except Exception as exc:  # noqa: BLE001 -- a reported step must not cost the ranked results
+        logger.exception("[ranking agreement] failed and is left out of this evaluation: %s", exc)
+        agreement_result = {}
     _write_table(
         agreement_result.get("agreement"),
         output_dir / ranking_agreement.AGREEMENT_FILENAME,

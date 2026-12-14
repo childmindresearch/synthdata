@@ -1025,8 +1025,12 @@ def _ranking_agreement_lines(extras, paths: _Paths, links: _Links) -> list:
         "interval over the scored rows. Reported, not part of the generator ranking.",
         "",
     ]
-    if "size_matched" in table.columns and not table["size_matched"].astype(bool).all():
-        off = sorted(set(table.loc[~table["size_matched"].astype(bool), "dataset"].astype(str)))
+    is_ceiling = table["dataset"].astype(str).str.startswith(ranking_agreement.CEILING_PREFIXES)
+    datasets = table[~is_ceiling]
+    if "size_matched" in datasets.columns and not datasets["size_matched"].astype(bool).all():
+        off = sorted(
+            set(datasets.loc[~datasets["size_matched"].astype(bool), "dataset"].astype(str))
+        )
         lines += [
             f"**Not size-matched:** {', '.join(f'`{name}`' for name in off)}. These have another "
             "number of rows than the real rows their ranking is compared with, so part of any "

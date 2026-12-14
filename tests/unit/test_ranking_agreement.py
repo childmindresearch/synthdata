@@ -174,7 +174,8 @@ class TestPanel:
         models = {"broken": Broken(), "tree": DecisionTreeClassifier(max_depth=2)}
         _, proba, errors = ra.panel_proba(train, holdout, "target", [], [0, 1, 2], 0, models)
         assert list(proba) == ["tree"]
-        assert errors == {"broken": "RuntimeError: no fit"}
+        # The type only: a message can quote data values, and the table is shareable.
+        assert errors == {"broken": "RuntimeError"}
 
     def test_run_panel_scores_the_holdout_and_its_own_held_back_rows(self, frames, monkeypatch):
         monkeypatch.setattr(ra, "panel", _fast_panel)
@@ -396,8 +397,15 @@ class TestTables:
         table = ra.agreement_table(scores).set_index(["dataset", "comparison"])
         assert not table.loc[("shuffled", ra.TSTR), "size_matched"]
         assert table.loc[("same", ra.TSTR), "size_matched"]
-        # Datasets larger than the real rows there are can never be matched.
         assert not ra.agreement_table(scores, reference_rows=500)["size_matched"].any()
+        # Datasets with more rows than there are real rows can never be matched,
+        # even though they have the reference number of rows.
+        scores["fit_rows"] = scores["fit_rows"].where(scores["dataset"] == ra.REAL, 500)
+        larger = ra.agreement_table(scores, reference_rows=500, real_rows_available=400)
+        assert not larger["size_matched"].any()
+        assert ra.agreement_table(scores, reference_rows=500, real_rows_available=500)[
+            "size_matched"
+        ].all()
 
     def test_bootstrap_is_reproducible_and_shares_the_holdout_resamples(self, runs):
         runs, labels = runs
@@ -451,6 +459,36 @@ class TestTables:
         assert (checks["limit"] == 0.6).all()
         assert ra.baseline_checks({"agreement": table, "ceiling": pd.DataFrame()}) == []
         assert ra.baseline_checks({}) == []
+        # With intervals, a baseline warns only when its whole interval is on the wrong side.
+        table["kendall_tau_low"], table["kendall_tau_high"] = 0.3, 0.75
+        table.loc[table["dataset"] == "baseline_train_copy", "kendall_tau"] = 0.5
+        noisy = pd.DataFrame(ra.baseline_checks({"agreement": table, "ceiling": ceiling}))
+        assert set(noisy["status"]) == {"pass"}
+        table["kendall_tau_low"], table["kendall_tau_high"] = 0.65, 0.75
+        table.loc[table["dataset"] == "baseline_train_copy", "kendall_tau_high"] = 0.55
+        clear = pd.DataFrame(ra.baseline_checks({"agreement": table, "ceiling": ceiling}))
+        assert set(clear["status"]) == {"warn"}
+        assert "95% interval" in clear["detail"].iloc[0]
+
+    def test_a_model_that_failed_anywhere_is_left_out_everywhere(self, runs):
+        runs, labels = runs
+        del runs["shuffled"].own_proba["tree"]
+        runs["shuffled"].errors = {ra.SYNTHETIC_ONLY: {"tree": "ValueError"}}
+        assert ra.drop_failed_models(runs) == ["tree"]
+        for run in runs.values():
+            for proba in (run.holdout_proba, run.part_holdout_proba, run.own_proba):
+                assert "tree" not in proba and len(proba) == 3
+        scores = ra.point_scores(runs, labels)
+        tree = scores[scores["panel_model"] == "tree"]
+        assert tree[["holdout_auprc", "own_auprc"]].isna().all().all()
+        assert tree.set_index("dataset")["error"].to_dict() == {
+            ra.REAL: "",
+            "same": "",
+            "shuffled": "synthetic_only: ValueError",
+        }
+        # Every dataset is compared on the same three models.
+        assert (ra.agreement_table(scores)["n_models"] == 3).all()
+        assert ra.drop_failed_models({"same": runs["same"]}) == []
 
 
 class TestRun:
@@ -513,6 +551,15 @@ class TestRun:
         assert table.loc[("half", ra.TSTR), "size_matched"]
         assert not table.loc[("full", ra.TSTR), "size_matched"]
         assert table.loc[(f"{ra.RESAMPLE_PREFIX}0", ra.TSTR), "size_matched"]
+
+    def test_nothing_to_compare_gives_empty_tables_not_an_error(self, dataset, monkeypatch):
+        monkeypatch.setattr(ra, "panel", _fast_panel)
+        result = ra.run_ranking_agreement(
+            {}, dataset, RankingAgreementConfig(ceiling_resamples=0), 10, 0
+        )
+        assert result["agreement"].empty and result["ceiling"].empty
+        assert set(result["models"]["dataset"]) == {ra.REAL}
+        assert ra.baseline_checks(result) == []
 
     def test_off_or_without_what_it_needs(self, dataset):
         off = RankingAgreementConfig(enabled=False)

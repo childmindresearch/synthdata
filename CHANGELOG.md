@@ -19,7 +19,7 @@ Evaluation now checks whether predictive models rank on each synthetic dataset a
 ### Changed
 
 - **Real-trained references are fitted on as many rows as the synthetic datasets have.** Only configs with `generation.n_samples` below the train size are affected; with `n_samples: null` nothing changes. In those configs the real classifier behind the holdout fairness gap errors and the HPO real-data ceiling (and its headroom gate) were fitted on every real row while the synthetic-trained models had fewer, so part of each gap was the row count. Both now use a stratified subsample of `n_samples` real rows. For such a config the fairness gap errors and HPO ceiling values move: use a new experiment id. The integration fixture is such a config, so **the golden reference needs re-recording**.
-- **New warning in `checks.csv`** (`library_real_reference_rows`) when `n_samples` is below the train size: SynthEval's and synthcity's utility metrics that train on real rows still use the whole training split, which their privacy metrics need.
+- **New warning in `checks.csv`** (`library_real_reference_rows`) when `n_samples` is below the train size: SynthEval's and synthcity's utility metrics that train on real rows still use the whole training split, which their privacy metrics need. `--strict-checks` stops on it, as on any warning.
 
 ### Notes
 
