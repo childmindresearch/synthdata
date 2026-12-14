@@ -131,10 +131,13 @@ class TestMetric:
         gappy.loc[:5, "y"] = np.nan
         datasets = {"baseline_train_copy": gappy, "m": _frame(100, seed=1)}
         result = self._run(datasets, holdout, train)
-        assert result["rows"] is None and len(result["scores"]) == 2
-        assert "no matrix for baseline_train_copy" in caplog.text
-        result = self._run({"m": gappy, "other": _frame(100, seed=4)}, holdout, train)
-        assert result["rows"] is None and "no matrix for m" in caplog.text
+        assert len(result["scores"]) == 2
+        # resampling is off for a bootstrap that includes the dataset without
+        # a matrix, on for one that does not (a dataset kept out of the ranking)
+        assert result["rows"].frozen(["baseline_train_copy", "m"]) == ["baseline_train_copy"]
+        assert result["rows"].frozen(["m", "not scored"]) == []
+        assert self._run({"m": gappy}, holdout, train)["rows"] is None
+        assert "no dataset has a matrix" in caplog.text
         # the scores survive a reference that cannot be computed
         result = self._run({"m": _frame(100, seed=1)}, holdout, train.drop(columns=["z"]))
         assert result["rows"] is None and np.isfinite(result["scores"]["m"])
@@ -200,8 +203,8 @@ class TestMetric:
         result = self._run({"complete": synthetic, "gappy": gappy}, holdout)
         expected = np.linalg.norm(_reference(holdout) - matrix, ord="fro")
         assert result["scores"]["gappy"] == pytest.approx(expected, abs=1e-9)
-        # one scored dataset without a matrix: no holdout resampling for the run
-        assert result["rows"] is None
+        assert set(result["rows"].synthetic) == {"complete"}
+        assert result["rows"].frozen(["complete", "gappy"]) == ["gappy"]
         holdout.loc[0, "y"] = np.nan
         result = self._run({"complete": synthetic}, holdout)
         assert result["rows"] is None and np.isfinite(result["scores"]["complete"])
@@ -224,6 +227,21 @@ class TestMetric:
         holdout.loc[0, "x"] = "not a number"
         assert self._run({"m": _frame(100, seed=1)}, holdout) == {}
         assert "must be listed as categorical" in caplog.text
+
+    def test_text_levels_that_read_as_numbers_are_not_missing_values(self):
+        holdout, synthetic = _frame(200, seed=14), _frame(200, seed=15)
+        for frame in (holdout, synthetic):
+            frame["text"] = np.where(frame["text"] == "high", "nan", "inf")
+        result = self._run({"m": synthetic}, holdout)
+        assert set(result["rows"].synthetic) == {"m"}
+
+    def test_a_missing_marker_in_an_object_numeric_column_is_scored(self):
+        holdout, synthetic = _frame(300, seed=16), _frame(300, seed=17)
+        clean = self._run({"m": synthetic}, holdout)["scores"]["m"]
+        damaged = synthetic.copy()
+        damaged["x"] = damaged["x"].astype(object)
+        damaged.loc[0, "x"] = pd.NA
+        assert abs(self._run({"m": damaged}, holdout)["scores"]["m"] - clean) < 0.05
 
     def test_an_infinite_value_in_an_object_column_counts_as_missing(self):
         holdout, synthetic = _frame(300, seed=16), _frame(300, seed=17)
@@ -433,8 +451,20 @@ class TestBootstrap:
         # second metric moves the type score
         assert not np.allclose(together["utility"]["good"], alone["utility"]["good"])
 
-    def test_a_replicate_without_a_matrix_keeps_its_table_value(self):
+    def test_a_ranked_dataset_without_a_matrix_turns_the_resampling_off(self, caplog):
         raw, spec, rows, _, _ = self._setup(replicates=2)
+        names = list(raw.index)
+        assert primary.noise_models(spec, rows, names)[HOLDOUT_CORRELATION_METRIC] == (
+            primary.NOISE_HOLDOUT
+        )
         del rows.association.synthetic["weak__rep1"]
+        assert primary.noise_models(spec, rows, names)[HOLDOUT_CORRELATION_METRIC] == (
+            primary.NOISE_SEEDS
+        )
         draws = primary.bootstrap_draws(raw, spec, {}, rows, 20, seed=0)
         assert np.isfinite(draws["utility"].to_numpy()).all()
+        assert not rows.association.cache and "no matrix for weak__rep1" in caplog.text
+        # left out of the table (not ranked), it no longer matters
+        kept = raw.drop(index=[n for n in names if n.startswith("weak")])
+        primary.bootstrap_draws(kept, spec, {}, rows, 20, seed=0)
+        assert len(rows.association.cache) == 20

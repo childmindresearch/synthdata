@@ -372,7 +372,8 @@ def run_holdout_correlation_evaluation(
     the holdout as the real side (see synthdata.evaluation.association).
 
     Runs in this process, one matrix per dataset. Returns ``{}`` when the
-    evaluator is not selected or there is no test split.
+    evaluator is not selected, there is no test split, or a numeric column
+    of the holdout cannot be read as numbers (logged).
     """
     if not _selected(selection_cfg, HOLDOUT_CORRELATION_NAME):
         return {}

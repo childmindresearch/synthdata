@@ -504,7 +504,7 @@ def noise_models(spec: PrimarySpec, rows: "HoldoutRows | None", names: list) -> 
         metric = column[2]
         if rows is None:
             label = NOISE_OFF
-        elif metric in RESAMPLED_METRICS and _has_rows(rows, metric):
+        elif metric in RESAMPLED_METRICS and _has_rows(rows, metric, names):
             label = NOISE_HOLDOUT
         elif metric in ATTACK_METRICS and any(metric in a for a in rows.attacks.values()):
             label = NOISE_ATTACK
@@ -514,13 +514,17 @@ def noise_models(spec: PrimarySpec, rows: "HoldoutRows | None", names: list) -> 
     return out
 
 
-def _has_rows(rows: "HoldoutRows", metric: str) -> bool:
+def _has_rows(rows: "HoldoutRows", metric: str, names: list | None = None) -> bool:
     if metric in ("tstr_macro_auprc", "tstr_kappa"):
         return bool(rows.proba)
     if metric == "demographic_parity_gap_error":
         return bool(rows.syn_pred) and rows.real_pred is not None
     if metric == HOLDOUT_CORRELATION_METRIC:
-        return rows.association is not None and bool(rows.association.synthetic)
+        return (
+            rows.association is not None
+            and bool(rows.association.synthetic)
+            and not rows.association.frozen(names or [])
+        )
     return bool(rows.distances)
 
 
@@ -717,8 +721,15 @@ def bootstrap_draws(
         for k in resampled
         if spec.columns[k][2] == HOLDOUT_CORRELATION_METRIC
         and rows is not None
-        and _has_rows(rows, HOLDOUT_CORRELATION_METRIC)
+        and _has_rows(rows, HOLDOUT_CORRELATION_METRIC, names)
     ]
+    if rows is not None and rows.association is not None and rows.association.frozen(names):
+        logger.warning(
+            "[ranking] %s has no holdout resampling in this run: no matrix for %s "
+            "(missing or infinite values)",
+            HOLDOUT_CORRELATION_METRIC,
+            ", ".join(rows.association.frozen(names)),
+        )
     correlation_draws = np.full((n_draws if correlation else 0, 1 + len(names)), np.nan)
     chunks: list = []
     for start in range(0, n_draws, _CHUNK):

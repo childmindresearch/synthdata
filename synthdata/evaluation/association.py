@@ -66,24 +66,20 @@ class EncodedFrame:
         return len(self.cat_cols) + len(self.num_cols)
 
 
-def has_missing(frame: pd.DataFrame, columns: list) -> bool:
-    """True when any of ``columns`` holds a missing or non-finite value."""
-    return bool(_incomplete(frame[columns]).any())
-
-
-def _incomplete(frame: pd.DataFrame) -> np.ndarray:
-    """Per column: does it hold a missing or infinite value (a number stored
-    as an object counts; text does not convert and is left to the caller)."""
-    flags = frame.isna().to_numpy().any(axis=0)
-    for position, column in enumerate(frame.columns):
+def has_missing(frame: pd.DataFrame, columns: list, num_cols: list | None = None) -> bool:
+    """True when any of ``columns`` holds a missing value, or any of
+    ``num_cols`` (default: all of them) an infinite one."""
+    frame = frame[columns]
+    if frame.isna().to_numpy().any():
+        return True
+    for column in columns if num_cols is None else num_cols:
         values = frame[column]
-        if flags[position] or not (
-            pd.api.types.is_float_dtype(values.dtype) or values.dtype == object
-        ):
-            continue
-        with contextlib.suppress(TypeError, ValueError):
-            flags[position] = not np.isfinite(values.to_numpy(dtype=np.float64)).all()
-    return flags
+        if pd.api.types.is_float_dtype(values.dtype) or values.dtype == object:
+            # Text does not convert: that is the caller's error to report.
+            with contextlib.suppress(TypeError, ValueError):
+                if not np.isfinite(values.to_numpy(dtype=np.float64)).all():
+                    return True
+    return False
 
 
 def _block_sum(values: np.ndarray, starts: np.ndarray) -> np.ndarray:
@@ -213,6 +209,8 @@ class AssociationRows:
     holdout: EncodedFrame
     synthetic: dict
     reference: np.ndarray
+    #: Names of every dataset that has a score (with or without a matrix).
+    scored: frozenset = frozenset()
     #: Terms of an earlier call with the same resamples (see primary.bootstrap_draws).
     cache: dict = dataclasses.field(default_factory=dict)
     _point: np.ndarray | None = dataclasses.field(default=None, repr=False)
@@ -223,6 +221,16 @@ class AssociationRows:
         if self._point is None:
             self._point = upper_triangle(mixed_association(self.holdout))
         return self._point
+
+    def frozen(self, names: list) -> list:
+        """The datasets in ``names`` that are scored but have no matrix (they
+        had missing or infinite values). In a bootstrap over ``names`` such a
+        dataset would keep its table value in every draw while the others
+        move with the holdout, which leaves the shared holdout noise in its
+        anchored score, and in every model's when it is a baseline; the
+        ranking then does not resample this metric on the holdout at all.
+        """
+        return [n for n in names if n in self.scored and n not in self.synthetic]
 
     def draw(self, weights: np.ndarray, names: list) -> np.ndarray:
         """The metric itself of every dataset in ``names`` on one holdout
@@ -282,7 +290,7 @@ def second_order_draws(quadratic: np.ndarray, linear: np.ndarray, point: np.ndar
 
 def _matrix(frame: pd.DataFrame, cat_cols: list, num_cols: list) -> np.ndarray:
     """Upper triangle of a frame's matrix, by the one-pass code when it is complete."""
-    if has_missing(frame, cat_cols + num_cols):
+    if has_missing(frame, cat_cols + num_cols, num_cols):
         return upper_triangle(pairwise_complete_association(frame, cat_cols, num_cols))
     return upper_triangle(mixed_association(EncodedFrame(frame, cat_cols, num_cols)))
 
@@ -306,7 +314,7 @@ def pairwise_complete_association(
     cats = set(cat_cols)
     frame = frame[order].copy()
     for column in num_cols:
-        values = frame[column].to_numpy(dtype=np.float64)
+        values = pd.to_numeric(frame[column]).to_numpy(dtype=np.float64, na_value=np.nan)
         frame[column] = pd.Series(values, index=frame.index).where(np.isfinite(values))
     present = frame.notna().to_numpy()
     gaps = [c for c, full in zip(order, present.all(axis=0), strict=True) if not full]
@@ -350,7 +358,8 @@ def run_holdout_correlation_evaluation(
 
     Columns are typed as for SynthEval: ``cat_cols`` categorical, every other
     column of the holdout numeric. Returns ``{"scores": {name: value},
-    "rows": AssociationRows or None}``; ``{}`` without a holdout. With
+    "rows": AssociationRows or None}``; ``{}`` without a holdout, or when a
+    numeric column of the holdout cannot be read as numbers (logged). With
     missing or infinite values in the holdout the matrices come from
     :func:`pairwise_complete_association` and ``rows`` is None, so the
     metric has no holdout resampling; a synthetic dataset with missing
@@ -365,7 +374,7 @@ def run_holdout_correlation_evaluation(
     cat_cols = [c for c in columns if c in set(cat_cols)]
     num_cols = [c for c in columns if c not in set(cat_cols)]
     try:
-        if has_missing(holdout, columns):
+        if has_missing(holdout, columns, num_cols):
             logger.warning(
                 "[custom] the holdout has missing or infinite values: %s uses each column "
                 "pair's complete rows and has no holdout resampling in the ranking",
@@ -376,7 +385,8 @@ def run_holdout_correlation_evaluation(
         else:
             encoded_holdout = EncodedFrame(holdout, cat_cols, num_cols)
             reference = mixed_association(encoded_holdout)
-    except Exception as exc:  # noqa: BLE001 -- the other metrics of the run stand without this one
+    except (TypeError, ValueError) as exc:
+        # A column that cannot be read as numbers: the other metrics stand.
         logger.warning(
             "[custom] %s is not computed: the holdout's matrix failed (%s). A column that "
             "holds text must be listed as categorical.",
@@ -389,7 +399,7 @@ def run_holdout_correlation_evaluation(
     for name, frame in synthetic_datasets.items():
         try:
             frame = frame[columns]
-            if has_missing(frame, columns):
+            if has_missing(frame, columns, num_cols):
                 logger.warning(
                     "[custom] %s has missing or infinite values: its %s uses each column "
                     "pair's complete rows",
@@ -418,15 +428,11 @@ def _resampling_rows(
 ) -> AssociationRows | None:
     """The bootstrap's inputs, or None (with the reason logged) when the
     metric cannot be resampled on the holdout for this run."""
-    if encoded_holdout is None or not matrices:
-        return None
+    if encoded_holdout is None:
+        return None  # the caller logged why (missing values in the holdout)
     reason = None
-    # A scored dataset without a matrix would keep its table value in every
-    # draw while the others move with the holdout: the shared holdout noise
-    # then stays in its anchored score (and, for a baseline, in everyone's).
-    frozen = [n for n in scores if n not in matrices]
-    if frozen:
-        reason = f"no matrix for {', '.join(frozen)} (missing or infinite values)"
+    if not matrices:
+        reason = "no dataset has a matrix without missing or infinite values"
     elif train is None or train.empty:
         reason = "no training data to take the population reference from"
     else:
@@ -435,7 +441,10 @@ def _resampling_rows(
             reference = _matrix(train[cat_cols + num_cols], cat_cols, num_cols)
             # _matrix orders categorical columns first, as every other matrix here.
             return AssociationRows(
-                holdout=encoded_holdout, synthetic=matrices, reference=reference.astype(np.float32)
+                holdout=encoded_holdout,
+                synthetic=matrices,
+                reference=reference.astype(np.float32),
+                scored=frozenset(scores),
             )
         except Exception as exc:  # noqa: BLE001 -- the scores stand without the noise model
             reason = f"the training data's matrix failed: {exc}"

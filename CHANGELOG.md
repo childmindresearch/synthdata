@@ -23,12 +23,12 @@ The correlation metric in the ranking is now compared with the holdout and has a
 
 - Against independent holdouts of simulated data the bootstrap spread of the anchored score was within 7% (1.07 times the truth for a perfect generator, 0.97 to 1.00 for degraded ones; 16 holdouts). The spread of the raw metric itself is up to 1.75 times too wide near the noise floor. Its noise is about 1% of its scale.
 - The anchored scale is compressed near the top (a generator at a true relative distance of 0.81 scored 0.88); the order of models is unaffected.
-- With missing or infinite values in the holdout or a synthetic dataset (imputation off), every column pair is computed on the rows where both have a value (SynthEval does this for Pearson and Cramér's V but gives no correlation ratio for a numeric column with a missing value, which would count as an association of 0 on one side only). The metric then has no holdout resampling in that run (logged): one dataset frozen at its table value would keep the shared holdout noise in its score.
+- With missing or infinite values in the holdout or a synthetic dataset (imputation off), every column pair is computed on the rows where both have a value (SynthEval does this for Pearson and Cramér's V but gives no correlation ratio for a numeric column with a missing value, which would count as an association of 0 on one side only). When such a dataset is in the ranking, the metric has no holdout resampling in that run (logged): one dataset frozen at its table value would keep the shared holdout noise in its score.
 - A holdout column that holds text and is not listed as categorical makes the metric skip itself with a warning.
 - Cost grows with the total number of category levels: a column with thousands of levels makes the bootstrap slow (about 4 s per draw at 4,450 levels) and memory-hungry. Nothing caps this.
 - On a very small holdout (a few dozen rows, as in the hepatitis example) the metric may be dropped as not separated beyond noise, which leaves utility on TSTR alone; the report says when that happens. Not checked on that example's real data.
 - A config that lists `evaluation.custom.metrics` explicitly without `holdout_correlation` and keeps the default `primary_metrics` ranks utility without a correlation metric (logged, and shown as not computed in `primary_metrics.csv`), as for any other primary metric whose evaluator is switched off. Add `holdout_correlation` to the list, or name `corr_mat_diff` in `primary_metrics`.
-- Not measured on small data or on real clinical data.
+- Not measured on real clinical data; on small data only the simulation named above.
 
 ## 0.46.0 (2026-12-13)
 
