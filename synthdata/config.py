@@ -831,6 +831,96 @@ class HPOConfig:
 
 
 @dataclasses.dataclass
+class DPConfig:
+    """Differentially private generators AIM and MST (private-pgm), in their own environment.
+
+    Both measure noisy marginals of a discretised table and fit a graphical
+    model to them (McKenna, Miklau & Sheldon 2021 for MST; McKenna, Mullins,
+    Sheldon & Miklau, VLDB 2022 for AIM). The code is the authors'
+    ``mechanisms/mst.py`` and ``mechanisms/aim.py``, pinned as the submodule
+    ``submodules/private-pgm``, run in ``envs/privatepgm``
+    (``uv sync --project envs/privatepgm``); see
+    ``synthdata/generation/dp_backend.py``. One dataset is made per mechanism
+    and epsilon, named ``<mechanism>_eps<epsilon>`` (``mst_eps1``, ``aim_eps0p5``).
+
+    Unlike every other generator these fit on the train rows before
+    imputation, with "missing" as a level of each column (an imputer fitted
+    on the private rows would break the guarantee), draw their classes from
+    the noisy model instead of the real class shares, and are never tuned
+    (a search on the private rows would spend privacy budget). What the
+    guarantee covers and what it assumes is in docs/verification.md.
+    """
+
+    #: Off by default: the generators need the public domain in the schema.
+    enabled: bool = False
+    #: Which mechanisms to run: "mst", "aim" or both.
+    mechanisms: list = dataclasses.field(default_factory=lambda: ["mst", "aim"])
+    #: Privacy budgets; each gives its own dataset. Every dataset released
+    #: from the same rows adds its epsilon to the total spent.
+    epsilons: list = dataclasses.field(default_factory=lambda: [1.0])
+    #: The delta of (epsilon, delta)-DP. 1e-9 is the authors' default; NIST SP
+    #: 800-226 asks for well below 1 / (number of records) squared, and a run
+    #: warns when it is not.
+    delta: float = 1e-9
+    #: Whose presence the guarantee hides. "patient": all rows of one patient
+    #: (needs ``data.patient_id_column``; at most ``max_rows_per_patient`` of a
+    #: patient's rows are used, drawn at random). "row": one row; with several
+    #: rows per patient that protects a patient less than epsilon says.
+    privacy_unit: str = "patient"
+    #: Rows kept per patient under ``privacy_unit: patient``. With k rows the
+    #: mechanism runs at 1/k-squared of the zCDP budget (group privacy), so 1
+    #: gives the least noise per row and larger values use more rows at more
+    #: noise.
+    max_rows_per_patient: int = 1
+    #: "schema": levels and ranges come from the variable schema CSV (fields
+    #: ``levels``, ``min``, ``max``, ``decimals``, ``nullable``; see
+    #: ``synthdata/generation/dp_domain.py``). "data": read them from the train
+    #: rows, which voids the guarantee and is recorded as such; for trying the
+    #: generators out only.
+    domain: str = "schema"
+    #: Equal-width bins of a continuous column over its declared range. A
+    #: modelling choice, not from the papers (they take discretised data):
+    #: more bins keep more detail and spread the noise over more cells.
+    n_bins: int = 16
+    #: Arguments of the authors' AIM: ``max_model_size`` (megabytes of the
+    #: graphical model, default 80; the authors suggest 1 for a quick trial),
+    #: ``max_iters`` (1000), ``rounds`` (16 times the columns), and of the
+    #: workload ``degree`` (2), ``max_cells`` (10000) and ``num_marginals`` (all).
+    aim_params: dict = dataclasses.field(default_factory=dict)
+    #: The environment's folder (relative paths are from the repo root).
+    env_dir: str = "envs/privatepgm"
+    #: The private-pgm checkout.
+    source_dir: str = "submodules/private-pgm"
+
+    def model_names(self) -> list[str]:
+        """``<mechanism>_eps<epsilon>`` for every mechanism and epsilon, in config order."""
+        return [
+            f"{mechanism}_eps{format(float(eps), 'g').replace('.', 'p')}"
+            for mechanism in self.mechanisms
+            for eps in self.epsilons
+        ]
+
+    def validate(self) -> None:
+        unknown = sorted(set(self.mechanisms) - {"mst", "aim"})
+        if unknown:
+            raise ValueError(f"generation.dp.mechanisms: unknown {unknown}; use mst and/or aim")
+        if not self.epsilons or any(not float(e) > 0 for e in self.epsilons):
+            raise ValueError("generation.dp.epsilons must be positive numbers")
+        if len(set(self.model_names())) != len(self.model_names()):
+            raise ValueError("generation.dp.epsilons or mechanisms hold a value twice")
+        if not 0 < float(self.delta) < 1:
+            raise ValueError("generation.dp.delta must be between 0 and 1")
+        if self.privacy_unit not in ("patient", "row"):
+            raise ValueError("generation.dp.privacy_unit must be patient or row")
+        if int(self.max_rows_per_patient) < 1:
+            raise ValueError("generation.dp.max_rows_per_patient must be at least 1")
+        if self.domain not in ("schema", "data"):
+            raise ValueError("generation.dp.domain must be schema or data")
+        if int(self.n_bins) < 2:
+            raise ValueError("generation.dp.n_bins must be at least 2")
+
+
+@dataclasses.dataclass
 class GenerationConfig:
     """Which generators run, how many rows they produce, and their HPO."""
 
@@ -877,6 +967,8 @@ class GenerationConfig:
     tabularargn: TabularARGNConfig = dataclasses.field(default_factory=TabularARGNConfig)
     #: CDTD generator (see CDTDConfig).
     cdtd: CDTDConfig = dataclasses.field(default_factory=CDTDConfig)
+    #: Differentially private generators AIM and MST (see DPConfig).
+    dp: DPConfig = dataclasses.field(default_factory=DPConfig)
     #: Hyperparameter search (see HPOConfig).
     hpo: HPOConfig = dataclasses.field(default_factory=HPOConfig)
     #: Draw every synthetic dataset (and every HPO candidate) to the real train
@@ -901,6 +993,7 @@ class GenerationConfig:
             "tabpfgen": self.tabpfgen.enabled,
             "tabularargn": self.tabularargn.enabled,
             "cdtd": self.cdtd.enabled,
+            "dp": self.dp.enabled and bool(self.dp.mechanisms),
         }
         return [name for name, on in families.items() if on]
 
@@ -910,7 +1003,8 @@ NO_GENERATOR_MESSAGE = (
     "No generator is enabled in {path}, so generation would produce 0 synthetic datasets "
     "and evaluation would have nothing to score. Turn at least one on: "
     "generation.synthcity.enabled (with generation.synthcity.names), generation.tabpfn.enabled, "
-    "generation.tabpfgen.enabled, generation.tabularargn.enabled or generation.cdtd.enabled."
+    "generation.tabpfgen.enabled, generation.tabularargn.enabled, generation.cdtd.enabled or "
+    "generation.dp.enabled."
 )
 
 
@@ -1493,6 +1587,7 @@ _NESTED_DATACLASSES = {
     (GenerationConfig, "tabpfgen"): TabPFGenConfig,
     (GenerationConfig, "tabularargn"): TabularARGNConfig,
     (GenerationConfig, "cdtd"): CDTDConfig,
+    (GenerationConfig, "dp"): DPConfig,
     (GenerationConfig, "hpo"): HPOConfig,
     (HPOConfig, "constraints"): HPOConstraintsConfig,
     (EvaluationConfig, "synthcity"): FrameworkSelectionConfig,
@@ -1815,6 +1910,8 @@ def _validate(cfg: Config) -> None:
         raise ValueError("data.patient_id_column must not be the target column")
     _validate_column_roles(cfg.data)
     _validate_split(cfg)
+    if cfg.generation.dp.enabled:
+        cfg.generation.dp.validate()
     if cfg.device not in ("auto", "cpu", "cuda", "mps"):
         raise ValueError(f"device must be one of auto/cpu/cuda/mps, got {cfg.device!r}")
     min_cell = cfg.disclosure.min_cell_count

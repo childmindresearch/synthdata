@@ -308,6 +308,12 @@ RULES: tuple[Rule, ...] = (
     Rule("generation", "superseded/*", SYNTHETIC_ROWS, _ARCHIVED, export=False),
     Rule(
         "generation",
+        "released/*_privacy.json",
+        AGGREGATE,
+        "Privacy record of a differentially private release: budget, unit, caveats",
+    ),
+    Rule(
+        "generation",
         "released/*_recorded_values.csv",
         REAL_DETAIL,
         "Per column: exact share of real rows with a value, which can be a few rows",
@@ -492,6 +498,12 @@ RULES: tuple[Rule, ...] = (
     Rule("experiment", INDEX_FILENAME, AGGREGATE, "This index"),
     Rule("experiment", "report.md", AGGREGATE, _REPORT_HOLDS, contains=REPORT_INDEX_HEADER),
     # -- the folders of an experiment outside its stage folders (0.46.0 layout) --
+    Rule(
+        "released",
+        "*_privacy.json",
+        AGGREGATE,
+        "Privacy record of a differentially private release: budget, unit, caveats",
+    ),
     Rule(
         "released",
         "*_recorded_values.csv",

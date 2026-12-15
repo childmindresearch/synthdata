@@ -1,0 +1,210 @@
+"""AIM and MST, the differentially private generators, run in their own environment.
+
+The mechanisms are the authors' ``mechanisms/aim.py`` and ``mechanisms/mst.py``
+of private-pgm (the submodule ``submodules/private-pgm``), run by
+``envs/privatepgm/run_privatepgm.py`` (plumbing in
+:mod:`synthdata.generation.sidecar`). This module only prepares what they
+read and turns what they return into the pipeline's frames:
+
+1. The model frame is the train split *before imputation*, with the columns
+   the pipeline derived from it taken out (the ``__missing`` flags) and the
+   columns it set aside put back (those that keep only their flag), so every
+   original column is modelled once, with "missing" as one of its levels.
+2. Under ``privacy_unit: patient`` at most ``max_rows_per_patient`` rows of a
+   patient are kept, drawn at random by a rule that reads only that patient's
+   rows, so two tables that differ in one patient differ in at most that many
+   rows.
+3. Rows become integer codes over the public domain
+   (:mod:`synthdata.generation.dp_domain`), one row at a time.
+4. The runner fits the mechanism once and draws two samples from the fitted
+   model: the *release* (as many rows as the model's own noisy estimate of
+   the row count) and the *scored* set (as many rows as every other model's,
+   so the evaluation compares like with like).
+5. Codes are decoded. The release keeps its missing values. The scored set
+   gets the pipeline's missing flags, computed from its own missing cells,
+   and each missing cell is then filled with a random value of the same
+   synthetic column, because the metrics need complete rows.
+
+Steps 3 to 5 read nothing but the mechanism's output and the public domain,
+so the release is covered by the mechanism's guarantee (post-processing). The
+scored set is too, except for its row count, which is the real train row
+count; it is an evaluation input and is not released.
+"""
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from synthdata.data import Dataset
+from synthdata.generation import dp_domain, sidecar
+from synthdata.utils import get_logger
+
+logger = get_logger(__name__)
+
+RUNNER = "run_privatepgm.py"
+#: Written by the runner next to its output: what the mechanism did.
+REPORT_FILENAME = "report.json"
+#: Column of the runner's output that tells the two samples apart.
+SET_COLUMN = "__set"
+RELEASE, SCORED = 0, 1
+
+
+def model_frame(dataset: Dataset) -> pd.DataFrame:
+    """The train rows as the mechanisms model them: every original column, no derived flag."""
+    flags = list(dataset.missing_indicator_columns) + list(dataset.missing_block_columns)
+    frame = dataset.train_df.drop(columns=[c for c in flags if c in dataset.train_df.columns])
+    set_aside = dataset.indicator_only_values
+    if not set_aside.empty and len(set_aside.columns):
+        frame = pd.concat([frame, set_aside.loc[frame.index]], axis=1)
+    return frame
+
+
+def bound_contributions(
+    frame: pd.DataFrame, patient_ids: pd.Series | None, max_rows: int, seed: int
+) -> pd.DataFrame:
+    """At most ``max_rows`` rows per patient, chosen at random within each patient.
+
+    Every row gets a random number and a patient keeps its ``max_rows`` rows
+    with the smallest ones. Which of a patient's rows are kept depends on that
+    patient's rows alone, so adding or removing a patient changes at most
+    ``max_rows`` rows of the result. Without patient identifiers every row is
+    its own patient and all rows are kept.
+    """
+    if patient_ids is None:
+        return frame
+    ids = patient_ids.loc[frame.index]
+    draws = pd.Series(np.random.default_rng(seed).random(len(frame)), index=frame.index)
+    rank = draws.groupby(ids.to_numpy()).rank(method="first")
+    return frame.loc[rank <= max_rows]
+
+
+def scored_frame(raw: pd.DataFrame, dataset: Dataset, domain: dict, seed: int) -> pd.DataFrame:
+    """The complete frame evaluation scores, with ``train_df``'s columns, from decoded rows."""
+    out = raw.copy()
+    covered = pd.DataFrame(False, index=out.index, columns=out.columns)
+    flags = {}
+    for name, columns in dataset.missing_block_columns.items():
+        whole = out[columns].isna().all(axis=1)
+        flags[name] = whole.astype(int)
+        covered.loc[whole, columns] = True
+    for name, column in dataset.missing_indicator_columns.items():
+        flags[name] = (out[column].isna() & ~covered[column]).astype(int)
+    out = dp_domain.fill_missing(out, domain, seed)
+    out = pd.concat([out, pd.DataFrame(flags, index=out.index)], axis=1)
+    return out[[c for c in dataset.train_df.columns if c in out.columns]]
+
+
+def release_frame(raw: pd.DataFrame, dataset: Dataset) -> pd.DataFrame:
+    """The frame that is shared: original columns in train order, missing values kept."""
+    first = [c for c in dataset.train_df.columns if c in raw.columns]
+    return raw[first + [c for c in raw.columns if c not in first]]
+
+
+def guarantee_caveats(cfg, dataset: Dataset) -> list[str]:
+    """Settings of this run under which the stated guarantee does not hold end to end."""
+    dp, data = cfg.generation.dp, cfg.data
+    caveats = []
+    if dp.domain == "data":
+        caveats.append(
+            "The domain (levels, ranges, decimals) was read from the private rows "
+            "(generation.dp.domain: data): no end-to-end guarantee."
+        )
+    if dp.privacy_unit == "row" and dataset.patient_ids is not None:
+        caveats.append(
+            "The guarantee is per row; a patient with several rows is protected less "
+            "(k rows: k-squared times the zCDP budget)."
+        )
+    if data.outlier_zscore_threshold is not None and data.outlier_columns:
+        caveats.append(
+            "Outlier masking (data.outlier_zscore_threshold) uses the mean and standard "
+            "deviation of the private rows, so one row can change how others are encoded."
+        )
+    indicators = cfg.imputation.missing_indicators
+    if cfg.imputation.enabled and indicators.enabled and isinstance(indicators.blocks, str):
+        caveats.append(
+            "Missing blocks were found from the private rows (missing_indicators.blocks: "
+            "auto); they only shape the flags of the scored copy, not the release."
+        )
+    if not dataset.indicator_only_values.empty and len(dataset.indicator_only_values.columns):
+        caveats.append(
+            "Which columns keep only a flag in the scored copy was decided from the private "
+            "rows' missing shares; the release holds their values and is not affected."
+        )
+    return caveats
+
+
+def generate_dp(
+    cfg,
+    dataset: Dataset,
+    mechanism: str,
+    epsilon: float,
+    n_scored: int,
+    seed: int,
+    *,
+    scratch_dir: str | Path | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    """Fit ``mechanism`` at ``epsilon`` once; return the scored frame, the release and a report."""
+    dp = cfg.generation.dp
+    source = sidecar.resolve_env_dir(dp.source_dir)
+    if not (source / "mechanisms" / f"{mechanism}.py").exists():
+        raise FileNotFoundError(
+            f"private-pgm source not found at {source}; run `git submodule update --init`"
+        )
+    frame = model_frame(dataset)
+    if dp.domain == "schema":
+        domain = dp_domain.schema_domain(
+            list(frame.columns), dataset.variable_schema, cfg.data.variable_schema_path, dp.n_bins
+        )
+    else:
+        domain = dp_domain.data_domain(frame, dataset.variable_schema, dp.n_bins)
+
+    rows_per_unit = 1
+    if dp.privacy_unit == "patient" and dataset.patient_ids is not None:
+        rows_per_unit = int(dp.max_rows_per_patient)
+        frame = bound_contributions(frame, dataset.patient_ids, rows_per_unit, seed)
+    codes = dp_domain.encode(frame, domain).reset_index(drop=True)
+    codes.columns = [str(i) for i in range(codes.shape[1])]
+    names = list(domain)
+
+    spec = {
+        "source_dir": str(source),
+        "mechanism": mechanism,
+        "epsilon": float(epsilon),
+        "delta": float(dp.delta),
+        "rows_per_unit": rows_per_unit,
+        "domain": {str(i): domain[name].size for i, name in enumerate(names)},
+        "aim_params": dict(dp.aim_params),
+        "seed": int(seed),
+        "n_scored": int(n_scored),
+    }
+    out = sidecar.run_in_env(
+        dp.env_dir,
+        RUNNER,
+        codes,
+        spec,
+        mechanism,
+        scratch_dir=scratch_dir,
+        report_name=REPORT_FILENAME,
+    )
+    report = dict(out.attrs.get("report") or {})
+    sets = {}
+    for which in (RELEASE, SCORED):
+        part = out.loc[out[SET_COLUMN] == which].drop(columns=SET_COLUMN).reset_index(drop=True)
+        part.columns = names
+        sets[which] = dp_domain.decode(part, domain, seed + which)
+    release = release_frame(sets[RELEASE], dataset)
+    scored = scored_frame(sets[SCORED], dataset, domain, seed)
+    report |= {
+        "mechanism": mechanism,
+        "epsilon": float(epsilon),
+        "delta": float(dp.delta),
+        "privacy_unit": dp.privacy_unit if dataset.patient_ids is not None else "row",
+        "max_rows_per_unit": rows_per_unit,
+        "domain_source": dp.domain,
+        "n_bins": int(dp.n_bins),
+        "release_rows": len(release),
+        "end_to_end_guarantee": dp.domain == "schema",
+        "caveats": guarantee_caveats(cfg, dataset),
+    }
+    return scored, release, report

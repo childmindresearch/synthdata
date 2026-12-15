@@ -28,6 +28,14 @@ TORCH_PROBE = (
 )
 
 
+#: The same for an environment without torch (AIM and MST run on JAX, on the CPU).
+JAX_PROBE = (
+    "import json, jax, mbi; "
+    "print(json.dumps({'torch': 'none (jax ' + jax.__version__ + ')', 'cuda': False, "
+    "'devices': 0}))"
+)
+
+
 class EnvPreflightError(RuntimeError):
     """A generator environment is missing, out of date or cannot import torch."""
 
@@ -40,6 +48,8 @@ class SidecarEnv:
     env_dir: str
     #: Checkouts the runner reads (git submodules), relative to the repo root.
     sources: list = field(default_factory=list)
+    #: The import check run in the environment's Python (torch by default).
+    probe: str = TORCH_PROBE
 
 
 def enabled_sidecar_envs(gen_cfg) -> list[SidecarEnv]:
@@ -49,6 +59,8 @@ def enabled_sidecar_envs(gen_cfg) -> list[SidecarEnv]:
         envs.append(SidecarEnv("tabularargn", gen_cfg.tabularargn.env_dir))
     if gen_cfg.cdtd.enabled:
         envs.append(SidecarEnv("cdtd", gen_cfg.cdtd.env_dir, [gen_cfg.cdtd.source_dir]))
+    if gen_cfg.dp.enabled:
+        envs.append(SidecarEnv("dp", gen_cfg.dp.env_dir, [gen_cfg.dp.source_dir], probe=JAX_PROBE))
     return envs
 
 
@@ -91,7 +103,7 @@ def check_env(env: SidecarEnv, *, sync: bool = True, uv: str | None = None) -> s
                 f"(exit {done.returncode}):\n{_tail(done.stderr or done.stdout)}"
             )
     probe = subprocess.run(
-        [uv, "run", "--project", str(env_dir), "--no-sync", "python", "-c", TORCH_PROBE],
+        [uv, "run", "--project", str(env_dir), "--no-sync", "python", "-c", env.probe],
         capture_output=True,
         text=True,
         env=_child_env(),

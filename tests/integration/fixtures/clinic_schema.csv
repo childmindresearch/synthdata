@@ -1,11 +1,11 @@
-column,kind,ordinal_order
-AGE,continuous,
-SEX,categorical,
-SITE,categorical,
-SMOKER,categorical,
-BMI,continuous,
-LAB_A,continuous,
-LAB_B,continuous,
-SEVERITY,categorical,"[0, 1, 2, 3]"
-DIAGNOSIS,categorical,
-target,categorical,
+column,kind,ordinal_order,levels,min,max,decimals,nullable
+AGE,continuous,,,18,79,0,false
+SEX,categorical,,"[""F"", ""M""]",,,,false
+SITE,categorical,,"[""north"", ""south"", ""east""]",,,,
+SMOKER,categorical,,"[0, 1]",,,,false
+BMI,continuous,,,10,40,1,
+LAB_A,continuous,,,0,4,2,
+LAB_B,continuous,,,40,80,1,false
+SEVERITY,categorical,"[0, 1, 2, 3]",,,,,
+DIAGNOSIS,categorical,,"[""anxiety"", ""depression"", ""none""]",,,,false
+target,categorical,,"[0, 1]",,,,false

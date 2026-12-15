@@ -197,6 +197,16 @@ def unit_settings(cfg: Config, unit: str) -> dict:
     elif unit in ("tabularargn", "cdtd"):
         sidecar = dataclasses.asdict(getattr(gen, unit))
         model = {"family": unit} | {k: v for k, v in sidecar.items() if k not in _PATH_KEYS}
+    elif gen.dp.enabled and unit in gen.dp.model_names():
+        # Everything but the lists of mechanisms and budgets, which only
+        # decide which units there are (the unit's name holds its own).
+        settings = dataclasses.asdict(gen.dp)
+        skipped = (*_PATH_KEYS, "mechanisms", "epsilons")
+        model = {"family": "dp", "unit": unit} | {
+            k: v for k, v in settings.items() if k not in skipped
+        }
+        if not unit.startswith("aim_"):
+            model.pop("aim_params")
     else:
         raise ValueError(f"unknown generation unit {unit!r}")
     searched = searched and gen.hpo.enabled and hpo_mod.model_budget(gen.hpo, unit)[0] > 0
