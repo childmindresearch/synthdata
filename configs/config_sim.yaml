@@ -110,6 +110,12 @@ generation:
   cdtd:
     enabled: true
 
+  # MST and AIM, with a differential privacy guarantee (user manual,
+  # "Differentially private generators"). Off: they need the public domain
+  # of every column in the variable schema (levels, min, max, decimals, nullable).
+  dp:
+    enabled: false
+
   # Resample synthetic data to the real train class shares.
   match_class_prior: true
 

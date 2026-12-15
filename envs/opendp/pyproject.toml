@@ -1,0 +1,33 @@
+# Separate environment for the differentially private generators AIM and MST
+# (McKenna, Miklau & Sheldon, "Winning the NIST Contest: A scalable and general
+# approach to differentially private synthetic data", 2021; McKenna, Mullins,
+# Sheldon & Miklau, "AIM: An Adaptive and Iterative Mechanism for
+# Differentially Private Synthetic Data", VLDB 2022).
+#
+# The implementation is the OpenDP Library's (opendp.extras.mbi), which makes
+# the private measurements with OpenDP's own mechanisms and fits the model
+# with the papers' authors' library (mbi, "Private-PGM"). It pins polars and
+# mbi (which runs on JAX) to exact versions this repo does not otherwise use,
+# so the pipeline runs it here, in a subprocess
+# (synthdata/generation/dp_backend.py). Install with
+#   uv sync --project envs/opendp
+#
+# The pin is a pre-release build: the stable releases up to 0.16.0 stop with
+# "insufficient budget for query" on most tables of more than about ten
+# columns (a rounding error in the budget bookkeeping, OpenDP issue 2789; it
+# raises and spends no extra budget). Move the pin to the first stable release
+# that runs tests/integration/test_dp_generators.py, and re-run the
+# checks in docs/verification.md (rows aim and mst) when it moves.
+[project]
+name = "synthdata-opendp"
+version = "0.1.0"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "opendp[mbi]==0.16.0a20261213001",
+    "pandas",
+    "pyarrow",
+]
+
+[tool.uv]
+package = false
+prerelease = "explicit"

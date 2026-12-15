@@ -28,8 +28,16 @@ TORCH_PROBE = (
 )
 
 
+#: The same for the environment without torch (OpenDP's AIM and MST run on JAX, on the CPU).
+OPENDP_PROBE = (
+    "import json, importlib.metadata as m, jax, mbi, opendp; "
+    "print(json.dumps({'torch': 'none (opendp ' + m.version('opendp') + ', jax ' "
+    "+ jax.__version__ + ')', 'cuda': False, 'devices': 0}))"
+)
+
+
 class EnvPreflightError(RuntimeError):
-    """A generator environment is missing, out of date or cannot import torch."""
+    """A generator environment is missing, out of date or cannot import its packages."""
 
 
 @dataclass
@@ -40,6 +48,8 @@ class SidecarEnv:
     env_dir: str
     #: Checkouts the runner reads (git submodules), relative to the repo root.
     sources: list = field(default_factory=list)
+    #: The import check run in the environment's Python (torch by default).
+    probe: str = TORCH_PROBE
 
 
 def enabled_sidecar_envs(gen_cfg) -> list[SidecarEnv]:
@@ -49,6 +59,8 @@ def enabled_sidecar_envs(gen_cfg) -> list[SidecarEnv]:
         envs.append(SidecarEnv("tabularargn", gen_cfg.tabularargn.env_dir))
     if gen_cfg.cdtd.enabled:
         envs.append(SidecarEnv("cdtd", gen_cfg.cdtd.env_dir, [gen_cfg.cdtd.source_dir]))
+    if gen_cfg.dp.enabled:
+        envs.append(SidecarEnv("dp", gen_cfg.dp.env_dir, probe=OPENDP_PROBE))
     return envs
 
 
@@ -91,7 +103,7 @@ def check_env(env: SidecarEnv, *, sync: bool = True, uv: str | None = None) -> s
                 f"(exit {done.returncode}):\n{_tail(done.stderr or done.stdout)}"
             )
     probe = subprocess.run(
-        [uv, "run", "--project", str(env_dir), "--no-sync", "python", "-c", TORCH_PROBE],
+        [uv, "run", "--project", str(env_dir), "--no-sync", "python", "-c", env.probe],
         capture_output=True,
         text=True,
         env=_child_env(),
@@ -103,7 +115,7 @@ def check_env(env: SidecarEnv, *, sync: bool = True, uv: str | None = None) -> s
             else f"; run `uv sync --project {env.env_dir}` or set compute.sync_envs: true"
         )
         raise EnvPreflightError(
-            f"{env.model}: cannot import torch in {env.env_dir}{hint}:\n"
+            f"{env.model}: cannot import its packages in {env.env_dir}{hint}:\n"
             f"{_tail(probe.stderr or probe.stdout)}"
         )
     try:

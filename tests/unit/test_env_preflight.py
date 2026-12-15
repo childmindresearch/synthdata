@@ -109,7 +109,7 @@ def test_torch_that_does_not_import_stops_the_run(tmp_path, monkeypatch):
     monkeypatch.setattr(ep.subprocess, "run", _fake_run([], probe_code=1))
 
     with pytest.raises(
-        ep.EnvPreflightError, match="(?s)cannot import torch.*No module named torch"
+        ep.EnvPreflightError, match="(?s)cannot import its packages.*No module named torch"
     ):
         ep.check_env(env, sync=False, uv="uv")
 
