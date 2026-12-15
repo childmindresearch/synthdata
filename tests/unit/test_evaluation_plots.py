@@ -84,11 +84,17 @@ def test_models_keep_one_order_and_metrics_go_by_importance():
         "tvae__rep1",
         "baseline_marginals__rep1",
     ]
-    utility = ["sanity.data_mismatch.score", "detection.detection_xgb.mean", "tstr_macro_auprc"]
-    assert sorted(utility, key=lambda m: metric_priority("utility", m)) == [
-        "tstr_macro_auprc",
+    fidelity = ["sanity.data_mismatch.score", "detection.detection_xgb.mean", "corr_mat_diff"]
+    assert sorted(fidelity, key=lambda m: metric_priority("fidelity", m)) == [
+        "corr_mat_diff",
         "detection.detection_xgb.mean",
         "sanity.data_mismatch.score",
+    ]
+    utility = ["performance.xgb.gt", "tsts_macro_f1", "tstr_macro_auprc"]
+    assert sorted(utility, key=lambda m: metric_priority("utility", m)) == [
+        "tstr_macro_auprc",
+        "performance.xgb.gt",
+        "tsts_macro_f1",
     ]
     fairness = ["eqo_target_SEX", "equalized_odds", "equalized_odds_gap_error"]
     assert sorted(fairness, key=lambda m: metric_priority("fairness", m))[0] == (

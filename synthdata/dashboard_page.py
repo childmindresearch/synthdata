@@ -785,7 +785,9 @@ def _ranking(ranking: list[dict]) -> str:
     best_row = next((x for x in ranking if not x["baseline"]), None)
     best = best_row["overall"] if best_row else None
     dims = [
-        d for d in ("utility", "privacy", "fairness") if any(x.get(d) is not None for x in ranking)
+        d
+        for d in ("fidelity", "utility", "privacy", "fairness")
+        if any(x.get(d) is not None for x in ranking)
     ]
     rows = []
     for x in ranking:
@@ -820,7 +822,7 @@ def _ranking(ranking: list[dict]) -> str:
         '<h3>Ranking</h3><div class="scroll"><table><thead><tr><th class="num">Rank</th><th>Model</th>'
         f'<th class="num">Overall</th><th>95% CI <span class="muted small">{_num(lo, 2)} to {_num(hi, 2)}</span></th>'
         f'<th></th><th>vs best</th>{head}<th class="num">Replicates</th></tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
-        '<p class="muted small">Scores are anchored to the baselines (utility and fairness: 0 = marginals, '
+        '<p class="muted small">Scores are anchored to the baselines (fidelity, utility and fairness: 0 = marginals, '
         "1 = train copy; privacy the other way round), higher is better; each is the mean over seed "
         "replicates. The bar is the 95% interval of the overall score, from a bootstrap over holdout "
         "patients and seed replicates, and the dashed line the best model's mean. <b>tied</b>: the "

@@ -4,22 +4,21 @@ A plain-language guide to every number in `report.md` and `combined_evaluation.c
 
 ## How to read any metric
 
-- **Compare with the two baselines first.** Every run scores two fixed reference datasets next to the generators. `baseline_train_copy` is the real training rows released as is: the best utility and fairness you can get and the worst privacy. `baseline_marginals` samples each column on its own, so it keeps every column's distribution but no relationship between columns: the utility a generator must beat. A metric is only informative if those two land far apart.
+- **Compare with the two baselines first.** Every run scores two fixed reference datasets next to the generators. `baseline_train_copy` is the real training rows released as is: the best fidelity, utility and fairness you can get and the worst privacy. `baseline_marginals` samples each column on its own, so it keeps every column's distribution but no relationship between columns: the fidelity and utility a generator must beat. A metric is only informative if those two land far apart.
 - **Look at the direction.** Each panel of the `metrics_<type>.png` plots says whether higher, lower or closer to 0 is better, and draws a green dashed line at the ideal value where one exists. `metric_directions.csv` lists the same for every metric.
 - **Look at the interval.** With several seeds (`generation.n_replicates`), each model shows a mean and a 95% interval. Two models whose intervals overlap a lot are not clearly different.
-- **Scores are anchored to the baselines.** The utility, privacy, fairness and overall scores read only the primary metrics (`evaluation.primary_metrics`, marked below), each placed between the two baselines: for utility and fairness 0 = `baseline_marginals` and 1 = `baseline_train_copy`, for privacy the other way round. Every other metric is a diagnostic. The earlier composite, which rescaled every metric between the worst and the best model of the run, is kept as `legacy` columns for comparison.
+- **Scores are anchored to the baselines.** The fidelity, utility, privacy, fairness and overall scores read only the primary metrics (`evaluation.primary_metrics`, marked below), each placed between the two baselines: for fidelity, utility and fairness 0 = `baseline_marginals` and 1 = `baseline_train_copy`, for privacy the other way round. Every other metric is a diagnostic. The earlier composite, which rescaled every metric between the worst and the best model of the run, is kept as `legacy` columns for comparison.
+- **Which type a metric belongs to.** Fidelity metrics compare the synthetic data with the real data directly, as distributions, without a task. Utility metrics fit a model or run an analysis on the synthetic data and compare the result with the same on real data. Privacy metrics measure how close the synthetic rows sit to the training records. Fairness metrics compare how groups are treated. Before 0.50.0 fidelity metrics were filed under utility.
 
-## Utility: is the synthetic data as useful as the real data?
+## Fidelity: does the synthetic data look like the real data?
 
-### Prediction (custom)
+Fidelity is the resemblance itself: column distributions, relationships between columns and the joint distribution. Read it in that order. Most generators keep single columns well, so the marginal metrics sit near their ideal for every model, including `baseline_marginals`; what separates generators is the relationships between columns, which is why the ranked metric is the correlation difference.
+
+### Relationships between columns (custom)
 
 | Metric | What it measures | Read it as |
 | --- | --- | --- |
-| `tstr_macro_auprc` (primary), `tstr_macro_f1`, `tstr_balanced_accuracy` | **Train on synthetic, test on real.** A fixed XGBoost classifier learns the target from the synthetic rows and predicts the real holdout. Macro and balanced scores weigh every class equally. Macro AUPRC asks how well each class's patients are ranked above the rest, at every threshold; macro-F1 and balanced accuracy score one decision (the most likely class), so they move when the threshold moves and are reported, not ranked. | Higher is better. The `baseline_train_copy` row is the ceiling (train on real, test on real). Chance level is the class share for AUPRC and about 1 / number of classes for macro-F1 and balanced accuracy. |
-| `tstr_kappa` | Agreement between predictions and truth beyond chance (Cohen's kappa). | 0 = chance, 1 = perfect. Ranked in the legacy composite. |
-| `f1_<class>` | F1 of one class. | Shows which class the synthetic data gets wrong. |
-| `corr_mat_diff_holdout` (primary) | **Are the relationships between columns kept?** One association value per pair of columns (Pearson correlation, correlation ratio, or Cramér's V for two categorical columns), computed on the synthetic data and on the real holdout; the metric is the overall size of the differences. It is SynthEval's `corr_mat_diff` (below) with the holdout as the real side. | Lower is better, but never 0: two samples of the same population differ by chance, and the `baseline_train_copy` row shows how much (it is a real sample the holdout has not seen). A generator near the copy's value keeps the associations as well as real data does; `baseline_marginals` shows the value when every relationship is lost. Scores below the copy's value are chance, not better data. |
-| `tsts_*` | **Train on synthetic, test on synthetic**: the same classifier fitted and scored inside the synthetic data (80/20 split; the train copy is split by patient). | Not ranked. TSTS far above TSTR means the synthetic data holds a pattern that real rows don't share; TSTS near chance means the generator lost the target. |
+| `corr_mat_diff_holdout` (primary) | **Are the relationships between columns kept?** One association value per pair of columns (Pearson correlation, correlation ratio, or Cramér's V for two categorical columns), computed on the synthetic data and on the real holdout; the metric is the overall size of the differences. It is SynthEval's `corr_mat_diff` (below) with the holdout as the real side, and the one fidelity metric the ranking reads. | Lower is better, but never 0: two samples of the same population differ by chance, and the `baseline_train_copy` row shows how much (it is a real sample the holdout has not seen). A generator near the copy's value keeps the associations as well as real data does; `baseline_marginals` shows the value when every relationship is lost. Scores below the copy's value are chance, not better data. |
 
 ### Distributions (SynthEval)
 
@@ -28,33 +27,56 @@ A plain-language guide to every number in `report.md` and `combined_evaluation.c
 | `avg_dwm_diff` | Dimension-wise means: average difference between real and synthetic column means (scaled). | Lower |
 | `pca_eigval_diff`, `pca_eigvec_ang` | Whether the main directions of variation (principal components) match. | Lower |
 | `avg_cio` | Confidence-interval overlap of column means. | Higher |
-| `corr_mat_diff` | Difference between the train split's and the synthetic correlation matrices (mixed: numeric and categorical). A copy of train scores 0, a perfect generator does not; the ranking uses `corr_mat_diff_holdout` (under Utility, custom) instead. | Lower |
+| `corr_mat_diff` | Difference between the train split's and the synthetic correlation matrices (mixed: numeric and categorical). A copy of train scores 0, a perfect generator does not; the ranking uses `corr_mat_diff_holdout` (above) instead. | Lower |
 | `mutual_inf_diff` | Same, with mutual information instead of correlation. | Lower |
 | `ks_tvd_stat`, `frac_ks_sigs` | Kolmogorov-Smirnov distance per column (TVD for categories) and the share of columns that differ significantly. | Lower |
 | `avg_h_dist` | Hellinger distance between column distributions (0 = identical, 1 = no overlap). | Lower |
 | `avg_pMSE` | Propensity score: how well a logistic regression tells real rows from synthetic ones. 0 = indistinguishable. | Lower |
 | `avg_qMSE` | Difference between real and synthetic quantiles (and category shares). | Lower |
-| `avg_F1_diff`, `avg_F1_diff_hout` | Classifiers (random forest, AdaBoost, SVM, logistic regression) trained on real vs on synthetic: difference in macro-F1, on cross-validation folds and on the holdout. | Lower |
-| `auroc` | Difference in AUROC of a model trained on real vs on synthetic data. Run per class against the rest for 3+ classes. | Lower |
+| `nnaa` | Nearest-neighbour adversarial accuracy: can nearest neighbours tell real rows from synthetic ones? Its privacy-loss version is under Privacy. | Near 0.5 |
 
 ### Distributions and detection (synthcity)
 
 | Metric | What it measures | Better |
 | --- | --- | --- |
 | `sanity.data_mismatch` | Share of columns whose data type differs. | Lower |
-| `sanity.common_rows_proportion` | Share of synthetic rows that are exact copies of real rows. A privacy warning sign; unranked (the holdout DCR measures it with a reference). | Lower |
 | `sanity.nearest_syn_neighbor_distance` | Typical distance from a real row to its nearest synthetic row, rescaled within each model, so it cannot tell near from far. Unranked. | - |
 | `sanity.close_values_probability`, `distant_values_probability` | Share of synthetic rows very close to / very far from any real row, on the same per-model rescaling. Unranked. | - |
 | `stats.jensenshannon_dist`, `inv_kl_divergence`, `chi_squared_test`, `ks_test` | Column-by-column distribution similarity (Jensen-Shannon distance, inverse KL divergence, chi-squared and KS p-values). synthcity's `ks_test` is unranked: it also runs on category codes; SynthEval's `ks_test` covers the same. | Distance: lower; inverse KL and p-values: higher |
 | `stats.max_mean_discrepancy` | Kernel distance between the whole real and synthetic distributions. | Lower |
 | `stats.wasserstein_dist` | Sinkhorn divergence (about half the squared earth mover's distance) on min-max scaled columns. Runs in plain PyTorch, without KeOps. | Lower |
 | `stats.prdc.precision`, `recall`, `density`, `coverage` | Precision: synthetic rows look like real ones. Recall and coverage: the synthetic data covers all kinds of real rows. Density: like precision, counting how many real neighbours each synthetic row has. | Higher |
-| `stats.alpha_precision.*` | Alpha-precision (realistic rows), beta-recall (diversity) and authenticity (rows not copied from train). | Higher |
+| `stats.alpha_precision.*` | Alpha-precision (realistic rows) and beta-recall (diversity). The authenticity score of the same family is under Privacy. | Higher |
+| `detection.detection_xgb`, `mlp`, `linear` | AUC of a classifier trained to tell real rows from synthetic ones. 0.5 = cannot tell them apart. `xgb` and `mlp` are unranked: with hundreds of columns XGBoost tells every generator apart (AUC 1.0) and MLP misses dependence between columns, so neither separates generators. | Lower (towards 0.5) |
+| `detection.detection_gmm` | Not a real detector (it ignores the labels). Off by default; unranked when named. | - |
+
+## Utility: is the synthetic data as useful as the real data?
+
+Utility asks whether work done on the synthetic data gives the answer real data would give: a model is fitted or an analysis is run, and its result is compared with the real one.
+
+### Prediction (custom)
+
+| Metric | What it measures | Read it as |
+| --- | --- | --- |
+| `tstr_macro_auprc` (primary), `tstr_macro_f1`, `tstr_balanced_accuracy` | **Train on synthetic, test on real.** A fixed XGBoost classifier learns the target from the synthetic rows and predicts the real holdout. Macro and balanced scores weigh every class equally. Macro AUPRC asks how well each class's patients are ranked above the rest, at every threshold; macro-F1 and balanced accuracy score one decision (the most likely class), so they move when the threshold moves and are reported, not ranked. | Higher is better. The `baseline_train_copy` row is the ceiling (train on real, test on real). Chance level is the class share for AUPRC and about 1 / number of classes for macro-F1 and balanced accuracy. |
+| `tstr_kappa` | Agreement between predictions and truth beyond chance (Cohen's kappa). | 0 = chance, 1 = perfect. Ranked in the legacy composite. |
+| `f1_<class>` | F1 of one class. | Shows which class the synthetic data gets wrong. |
+| `tsts_*` | **Train on synthetic, test on synthetic**: the same classifier fitted and scored inside the synthetic data (80/20 split; the train copy is split by patient). | Not ranked. TSTS far above TSTR means the synthetic data holds a pattern that real rows don't share; TSTS near chance means the generator lost the target. |
+
+### Models trained on real vs synthetic (SynthEval)
+
+| Metric | What it measures | Better |
+| --- | --- | --- |
+| `avg_F1_diff`, `avg_F1_diff_hout` | Classifiers (random forest, AdaBoost, SVM, logistic regression) trained on real vs on synthetic: difference in macro-F1, on cross-validation folds and on the holdout. | Lower |
+| `auroc` | Difference in AUROC of a model trained on real vs on synthetic data. Run per class against the rest for 3+ classes. | Lower |
+
+### Models trained on synthetic data (synthcity)
+
+| Metric | What it measures | Better |
+| --- | --- | --- |
 | `performance.linear_model`, `mlp`, `xgb` | Train-on-synthetic, test-on-real scores of three model types. | Higher |
 | `performance.feat_rank_distance.corr` | Whether a model trained on synthetic data ranks the features as important in the same order as one trained on real data. | Higher |
 | `performance.*_augmentation` | Gain from adding synthetic rows to the real training rows. Off by default (it barely moves with synthetic quality); runs and stays unranked when named in `evaluation.synthcity.metrics`. | Higher |
-| `detection.detection_xgb`, `mlp`, `linear` | AUC of a classifier trained to tell real rows from synthetic ones. 0.5 = cannot tell them apart. `xgb` and `mlp` are unranked: with hundreds of columns XGBoost tells every generator apart (AUC 1.0) and MLP misses dependence between columns, so neither separates generators. | Lower (towards 0.5) |
-| `detection.detection_gmm` | Not a real detector (it ignores the labels). Off by default; unranked when named. | - |
 
 ## Privacy: could the synthetic data reveal a real patient?
 
@@ -77,7 +99,7 @@ Privacy numbers are evidence from specific attacks, not guarantees. Compare ever
 | Metric | What it measures | Better |
 | --- | --- | --- |
 | `avg_nndr`, `priv_loss_nndr` | Ratio of the distances to the closest and second-closest real row. Near 1 = no single real row stands out as the source. The privacy loss compares it on training vs holdout rows. | Higher; privacy loss lower |
-| `nnaa`, `priv_loss_nnaa` | Nearest-neighbour adversarial accuracy: can nearest neighbours tell real from synthetic? Privacy loss compares it on training vs holdout rows. | NNAA near 0.5 for utility; privacy loss lower |
+| `nnaa`, `priv_loss_nnaa` | Nearest-neighbour adversarial accuracy: can nearest neighbours tell real from synthetic? Privacy loss compares it on training vs holdout rows. | NNAA near 0.5 (a fidelity metric); privacy loss lower |
 | `median_DCR` | Distance to closest record (median, normalised). 0 = copies. | Higher |
 | `hit_rate` | Share of synthetic rows that match a real row within a small tolerance. | Lower |
 | `eps_identif_risk`, `priv_loss_eps` | Epsilon-identifiability: share of real rows whose closest synthetic row is closer than their closest real row; the privacy loss compares training with holdout rows. | Lower |
@@ -89,6 +111,8 @@ Privacy numbers are evidence from specific attacks, not guarantees. Compare ever
 | Metric | What it measures | Better |
 | --- | --- | --- |
 | `privacy.identifiability_score` | Like epsilon-identifiability above. | Lower |
+| `stats.alpha_precision.authenticity_OC` | Authenticity: the share of synthetic rows that are not closer to a training row than that row's own nearest training neighbour, so not copies. Filed under privacy since 0.50.0 (it measures closeness to training records). | Higher |
+| `sanity.common_rows_proportion` | Share of synthetic rows that are exact copies of real rows. Unranked (the holdout DCR measures it with a reference). | Lower |
 | `privacy.k-anonymization`, `k-map`, `distinct l-diversity`, `delta-presence` | Cluster-size proxies named after the classic definitions. They score a collapsed generator as very private, so they are off by default and unranked when named in `evaluation.synthcity.metrics`. | - |
 | `attack.data_leakage_xgb` | Can a classifier trained on synthetic data predict the sensitive columns of real rows? (linear and mlp versions are off by default and unranked when named). | Lower |
 | `privacy.DomiasMIA_prior` | Density-based membership attack. Opt-in only: it fails on wide data. | Lower |

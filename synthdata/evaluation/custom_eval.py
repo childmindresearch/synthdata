@@ -50,7 +50,7 @@ _CUSTOM_EVALUATORS = {
     _LOG_DISPARITY_NAME: "fairness",
     FAIRNESS_GAPS_NAME: "fairness",
     TSTR_NAME: "utility",
-    HOLDOUT_CORRELATION_NAME: "utility",
+    HOLDOUT_CORRELATION_NAME: "fidelity",
     ANONYMETER_NAME: "privacy",
     HOLDOUT_DISTANCE_NAME: "privacy",
     DOMIAS_NAME: "privacy",

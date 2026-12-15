@@ -352,20 +352,20 @@ def test_experiment_manifest_records_each_stage(pipeline_run):
 
 #: Metrics that must be present for every model, with their valid range.
 BOUNDED_METRICS = {
-    ("synthcity", "utility", "stats.ks_test.marginal"): (0, 1),
-    ("synthcity", "utility", "stats.prdc.precision"): (0, 1),
-    ("synthcity", "utility", "stats.prdc.recall"): (0, 1),
-    ("synthcity", "utility", "stats.prdc.coverage"): (0, 1),
-    ("synthcity", "utility", "stats.alpha_precision.authenticity_OC"): (0, 1),
+    ("synthcity", "fidelity", "stats.ks_test.marginal"): (0, 1),
+    ("synthcity", "fidelity", "stats.prdc.precision"): (0, 1),
+    ("synthcity", "fidelity", "stats.prdc.recall"): (0, 1),
+    ("synthcity", "fidelity", "stats.prdc.coverage"): (0, 1),
+    ("synthcity", "privacy", "stats.alpha_precision.authenticity_OC"): (0, 1),
     ("synthcity", "utility", "performance.xgb.gt"): (0, 1),
     ("synthcity", "utility", "performance.xgb.syn_id"): (0, 1),
     ("synthcity", "utility", "performance.xgb.syn_ood"): (0, 1),
-    ("synthcity", "utility", "detection.detection_xgb.mean"): (0, 1),
+    ("synthcity", "fidelity", "detection.detection_xgb.mean"): (0, 1),
     ("synthcity", "privacy", "privacy.identifiability_score.score"): (0, 1),
-    ("syntheval", "utility", "avg_h_dist"): (0, 1),
-    ("syntheval", "utility", "ks_tvd_stat"): (0, 1),
+    ("syntheval", "fidelity", "avg_h_dist"): (0, 1),
+    ("syntheval", "fidelity", "ks_tvd_stat"): (0, 1),
     ("syntheval", "privacy", "hit_rate"): (0, 1),
-    ("syntheval", "utility", "nnaa"): (0, 1),
+    ("syntheval", "fidelity", "nnaa"): (0, 1),
     ("custom", "fairness", "log_disparity_share_significant"): (0, 1),
     ("custom", "fairness", "demographic_parity_gap_error"): (0, 1),
     ("custom", "fairness", "equalized_odds_gap_error"): (0, 1),
@@ -436,14 +436,14 @@ def test_ranks_are_normalised_and_overall_is_their_geometric_mean(pipeline_run):
     combined = pipeline_run.combined()
     weights = pipeline_run.cfg.evaluation.rank_weights
     # The earlier composite, kept as "legacy": min-max scores in [0, 1].
-    dims = ["utility", "privacy", "fairness"]
+    dims = ["fidelity", "utility", "privacy", "fairness"]
     for dim in dims:
         rank = combined[("legacy", dim, "rank")].astype(float)
         assert ((rank >= 0) & (rank <= 1)).all(), dim
     # The ranking: anchored type scores, overall = their weighted geometric
     # mean with each clipped to [0.01, 1].
     present = [d for d in dims if ("__all__", d, "rank") in combined.columns]
-    assert {"utility", "privacy"} <= set(present), present
+    assert {"fidelity", "utility", "privacy"} <= set(present), present
     logs = sum(
         weights[d] * np.log(combined[("__all__", d, "rank")].astype(float).clip(0.01, 1.0))
         for d in present
@@ -455,7 +455,7 @@ def test_ranks_are_normalised_and_overall_is_their_geometric_mean(pipeline_run):
 
 def test_primary_scores_are_anchored_to_the_baselines(pipeline_run):
     combined = pipeline_run.combined()
-    for dim, copy_score in (("utility", 1.0), ("privacy", 0.0)):
+    for dim, copy_score in (("fidelity", 1.0), ("utility", 1.0), ("privacy", 0.0)):
         score = combined[("__all__", dim, "rank")].astype(float)
         copies = score[[m for m in score.index if m.startswith("baseline_train_copy")]]
         marginals = score[[m for m in score.index if m.startswith("baseline_marginals")]]
@@ -666,6 +666,7 @@ def test_output_checks_ran_and_the_baselines_sit_where_they_must(pipeline_run):
     baseline_rows = table[table["model"].isin(BASELINES)]
     assert set(baseline_rows["check"]) == {
         "train_copy_has_the_lowest_privacy",
+        "train_copy_beats_marginals_on_fidelity",
         "train_copy_beats_marginals_on_utility",
         "train_copy_beats_marginals_on_tstr",
     }
@@ -673,18 +674,19 @@ def test_output_checks_ran_and_the_baselines_sit_where_they_must(pipeline_run):
     assert "**Output checks**" in (pipeline_run.report_path).read_text()
 
 
-def test_report_has_its_seven_sections_and_working_links(pipeline_run):
+def test_report_has_its_eight_sections_and_working_links(pipeline_run):
     report_path = pipeline_run.report_path
     report = report_path.read_text()
     headings = [line for line in report.splitlines() if line.startswith("## ")]
     assert headings == [
         "## 1. At a glance",
         "## 2. Ranking",
-        "## 3. Utility",
-        "## 4. Privacy evidence",
-        "## 5. Fairness",
-        "## 6. Data and preparation",
-        "## 7. File index",
+        "## 3. Fidelity",
+        "## 4. Utility",
+        "## 5. Privacy evidence",
+        "## 6. Fairness",
+        "## 7. Data and preparation",
+        "## 8. File index",
     ]
     # Every embedded plot and linked file resolves (no privacy gate left).
     targets = re.findall(r"\]\(([^)#\s]+)\)", report)
@@ -706,6 +708,9 @@ def test_plots_were_written_for_each_section(pipeline_run):
         dataset_plots / "data" / "missingness.png",
         dataset_plots / "imputation" / "observed_vs_imputed.png",
         pipeline_run.plots_dir / "evaluation" / "utility_vs_privacy.png",
+        pipeline_run.plots_dir / "evaluation" / "fidelity_vs_utility.png",
+        pipeline_run.plots_dir / "evaluation" / "fidelity_vs_privacy.png",
+        pipeline_run.plots_dir / "evaluation" / "metrics_fidelity.png",
         *(pipeline_run.plots_dir / "generation" / f"{model}.png" for model in DATASETS),
         *(pipeline_run.plots_dir / "hpo" / f"hpo_{m}_history.html" for m in ("ctgan",)),
     ]
@@ -810,7 +815,7 @@ def test_every_output_file_has_a_sensitivity_tier(pipeline_run):
 
 def test_report_file_index_shows_tiers(pipeline_run):
     report = pipeline_run.report_path.read_text()
-    index = report.split("## 7. File index")[1]
+    index = report.split("## 8. File index")[1]
     assert "| File | Tier | What it holds |" in index
     assert re.search(r"\| \[train.csv\]\([^)]+\) \| `real-rows` \|", index)
     assert (
@@ -835,6 +840,7 @@ def test_export_takes_the_shareable_files_and_a_report_without_plots(pipeline_ru
         "imputation/data_readiness.csv",
         "imputation/missing_blocks_summary.csv",
         "plots/evaluation/metrics_utility.png",
+        "plots/evaluation/metrics_fidelity.png",
         "sensitivity_index.csv",
     } <= exported
     # No rows, no per-level table, no figure of a real column, no cache.

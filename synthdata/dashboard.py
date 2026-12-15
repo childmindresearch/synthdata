@@ -1082,7 +1082,7 @@ def read_results(eval_dir: Path | None, logs_dir: Path, best_params: Path | None
                 "n": row.get("n_replicates", ""),
                 **{
                     dim: _float(row.get(f"{dim}_mean"))
-                    for dim in ("utility", "privacy", "fairness")
+                    for dim in ("fidelity", "utility", "privacy", "fairness")
                 },
             }
             for row in ranking

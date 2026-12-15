@@ -180,8 +180,8 @@ def test_the_folders_in_use_hold_the_current_run_only(rerun):
     # The scored set of the dropped replicate stays as recorded cache, unread.
     assert (run.generation_dir / "bayesian_network__rep2.csv").is_file()
     report = run.report_path.read_text()
-    assert "bayesian_network__rep2" not in report.split("## 7. File index")[0]
-    index = report.split("## 7. File index")[1]
+    assert "bayesian_network__rep2" not in report.split("## 8. File index")[0]
+    index = report.split("## 8. File index")[1]
     assert "Not this run's results" in index
     assert f"{SUPERSEDED_DIRNAME}/ (evaluation, synthetic data, plots)" in index
 

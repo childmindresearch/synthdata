@@ -13,8 +13,8 @@ pool so the scale has fixed ends in every run:
   replacement, from its training values (the empirical marginal, missing
   values included). It keeps every marginal and destroys all joint structure,
   including the feature/target relationship, so it is the floor a generator
-  must beat on utility. synthcity's ``marginal_distributions`` plugin is not
-  used: it samples numeric columns uniformly between their min and max and
+  must beat on fidelity and utility. synthcity's ``marginal_distributions``
+  plugin is not used: it samples numeric columns uniformly between their min and max and
   categories with equal probability, and its per-column generators are
   unseeded, so it neither keeps the marginals nor repeats under a fixed seed.
 

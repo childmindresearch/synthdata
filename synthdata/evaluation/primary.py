@@ -5,8 +5,9 @@ The ranking reads a short, pre-registered list of metrics
 reported as a diagnostic. Each primary metric is placed on the scale the two
 baselines span instead of a min-max over the models of the run:
 
-* utility and fairness: 0 = ``baseline_marginals`` (every column kept, every
-  relationship between columns lost), 1 = ``baseline_train_copy`` (real rows);
+* fidelity, utility and fairness: 0 = ``baseline_marginals`` (every column
+  kept, every relationship between columns lost), 1 = ``baseline_train_copy``
+  (real rows);
 * privacy: 0 = ``baseline_train_copy`` (every row a real record),
   1 = ``baseline_marginals`` (no row tied to a training record).
 
@@ -39,16 +40,25 @@ import pandas as pd
 from scipy.stats import norm
 
 from synthdata.evaluation.association import AssociationRows, second_order_draws
-from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC
+from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC, METRIC_TYPES
 from synthdata.utils import get_logger, split_replicate_name
 
 logger = get_logger(__name__)
 
 COPY = "baseline_train_copy"
 MARGINALS = "baseline_marginals"
-TYPES = ("utility", "privacy", "fairness")
+TYPES = METRIC_TYPES
 #: Baseline scored 1 on each type (the other one scores 0).
-BEST_ANCHOR = {"utility": COPY, "privacy": MARGINALS, "fairness": COPY}
+BEST_ANCHOR = {"fidelity": COPY, "utility": COPY, "privacy": MARGINALS, "fairness": COPY}
+#: Dimensions of the Pareto front. Fidelity and utility pull against privacy
+#: (the train copy is best on the first two and worst on the third), so "not
+#: beaten on all three" picks out the real compromises. Fairness is left out:
+#: it is anchored like utility, so it adds no opposing direction, its score
+#: rests on one metric that is often left out as unseparated (which would
+#: change the front's shape between runs), and every added dimension puts
+#: more models on the front. It still counts in the overall score
+#: (docs/verification.md, "Ranking noise").
+PARETO_DIMS = ("fidelity", "utility", "privacy")
 #: Type scores are floored here inside the geometric mean (as the composite does).
 GEOMETRIC_FLOOR = 0.01
 
@@ -118,7 +128,8 @@ def resolve_primary(names: list, raw: pd.DataFrame, directions: pd.DataFrame) ->
 
     A name is a metric (level 3 of the columns) or ``framework/type/metric``.
     A name matching no column is logged and left out (the metric was not
-    selected or failed for every model); one matching several is an error.
+    selected or failed for every model); one matching several is an error,
+    and so is a full path whose metric is filed under another type.
     """
     columns, signs, absolute, dropped = [], {}, set(), {}
     for name in names:
@@ -129,12 +140,22 @@ def resolve_primary(names: list, raw: pd.DataFrame, directions: pd.DataFrame) ->
                 f"evaluation.primary_metrics: {name!r} matches {matches}; "
                 "write it as framework/type/metric"
             )
+        if not matches and len(parts) == 3:
+            moved = [c for c in raw.columns if (c[0], c[2]) == (parts[0], parts[2])]
+            if moved:
+                # A full path names its type; a metric whose type changed
+                # (0.50.0 moved the distribution metrics from utility to
+                # fidelity) must not drop out of the ranking unnoticed.
+                raise ValueError(
+                    f"evaluation.primary_metrics: {name!r} matches no metric; "
+                    f"{parts[2]!r} is filed as {'/'.join(moved[0])!r}"
+                )
         if not matches:
             dropped[name] = "not computed in this run"
             continue
         column = matches[0]
         if column[1] not in TYPES:
-            dropped[name] = f"type {column[1]!r} is not utility, privacy or fairness"
+            dropped[name] = f"type {column[1]!r} is not one of {', '.join(TYPES)}"
             continue
         direction = directions.loc[column, "direction"] if column in directions.index else None
         if column[2] in KNOWN_SIGNS:
@@ -271,7 +292,7 @@ def point_scores(raw: pd.DataFrame, spec: PrimarySpec, weights: dict) -> dict:
     """Anchored primary scores on the full data.
 
     Returns ``{"anchored": DataFrame (replicates x primary columns),
-    "replicates": DataFrame (replicates x overall/utility/privacy/fairness)}``.
+    "replicates": DataFrame (replicates x overall and each type present)}``.
     Metrics whose baselines are missing or out of order are moved to
     ``spec.dropped``.
     """
@@ -340,20 +361,43 @@ def primary_table(combined: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def pareto_front(utility: pd.Series, privacy: pd.Series) -> pd.Series:
-    """True for the models no other model beats on both utility and privacy.
+def pareto_dims(present) -> list:
+    """The dimensions of :data:`PARETO_DIMS` a run's front is taken over.
 
-    A model is dominated when another is at least as good on both and better
-    on one. Models with a missing score are not on the front.
+    ``present``: the dimensions the run has a score for. The front needs
+    privacy and at least one of fidelity and utility (a run whose fidelity
+    metric lost its scale keeps the utility-privacy front, and the other way
+    round); otherwise there is no trade-off to show and the list is empty.
     """
-    u, p = utility.to_numpy(float), privacy.to_numpy(float)
-    front = np.zeros(len(u), dtype=bool)
-    for i in range(len(u)):
-        if np.isnan(u[i]) or np.isnan(p[i]):
-            continue
-        dominated = (u >= u[i]) & (p >= p[i]) & ((u > u[i]) | (p > p[i]))
-        front[i] = not dominated.any()
-    return pd.Series(front, index=utility.index)
+    present = set(present)
+    dims = [d for d in PARETO_DIMS if d in present]
+    return dims if "privacy" in dims and len(dims) >= 2 else []
+
+
+def _dominated(scores: np.ndarray) -> np.ndarray:
+    """``scores``: ``(..., models, dims)``, higher is better. True where another
+    model is at least as good on every dimension and better on one. A
+    comparison with a missing score is False either way."""
+    a = scores[..., :, None, :]  # the model judged
+    b = scores[..., None, :, :]  # every other model
+    with np.errstate(invalid="ignore"):
+        beaten = (b >= a).all(axis=-1) & (b > a).any(axis=-1)
+    return beaten.any(axis=-1)
+
+
+def pareto_front(scores: pd.DataFrame) -> pd.Series:
+    """True for the models no other model beats on every column of ``scores``.
+
+    ``scores``: models x dimensions, higher is better (the run's
+    :func:`pareto_dims`). A model is dominated when another is at least as
+    good on every dimension and better on one. Models with a missing score
+    are not on the front and dominate no one.
+    """
+    values = scores.to_numpy(float)
+    complete = ~np.isnan(values).any(axis=1)
+    front = np.zeros(len(values), dtype=bool)
+    front[complete] = ~_dominated(values[complete])
+    return pd.Series(front, index=scores.index)
 
 
 # ---------------------------------------------------------------------------
@@ -878,7 +922,9 @@ def summarize_draws(
     every draw resamples the same holdout patients for all models).
     ``tied_with_best`` is True when the one-sided ``confidence`` bound of
     that difference reaches 0. ``pareto_share``: share of draws in which the
-    model is on the utility-privacy front among eligible models.
+    model is on the front (:func:`pareto_dims` of the draws' dimensions,
+    so fidelity, utility and privacy when the run has all three) among
+    eligible models.
     """
     tail = (1 - confidence) / 2
     table = pd.DataFrame(index=point.index)
@@ -900,16 +946,24 @@ def summarize_draws(
         tied[[m for m in point.index if m not in eligible]] = np.nan
         tied[best] = True
         table["tied_with_best"] = tied
-    if {"utility", "privacy"} <= set(draws) and eligible:
-        u = draws["utility"][eligible].to_numpy()
-        p = draws["privacy"][eligible].to_numpy()
-        on_front = np.zeros(u.shape)
-        for i in range(len(eligible)):
-            dominated = (
-                (u >= u[:, [i]]) & (p >= p[:, [i]]) & ((u > u[:, [i]]) | (p > p[:, [i]]))
-            ).any(axis=1)
-            on_front[:, i] = ~dominated
-        table["pareto_share"] = pd.Series(on_front.mean(axis=0), index=eligible)
+    front_dims = pareto_dims(d for d in draws if d in point.columns)
+    if front_dims and eligible:
+        # (draws, eligible models, dimensions)
+        stacked = np.stack([draws[d][eligible].to_numpy(float) for d in front_dims], axis=-1)
+        # As on the point front, a model with a missing score in a draw is not
+        # on that draw's front and dominates no one there (-inf beats nothing).
+        # A draw in which a dimension has no scale (its baselines swapped) has
+        # no front at all; it is left out of the share, not counted as a draw
+        # with every model on the front.
+        complete = ~np.isnan(stacked).any(axis=-1)
+        stacked = np.where(complete[..., None], stacked, -np.inf)
+        on_front = np.concatenate(
+            [~_dominated(stacked[i : i + _CHUNK]) for i in range(0, len(stacked), _CHUNK)]
+        )
+        on_front &= complete
+        usable = complete.any(axis=1)
+        share = on_front[usable].mean(axis=0) if usable.any() else np.full(len(eligible), np.nan)
+        table["pareto_share"] = pd.Series(share, index=eligible)
     return table
 
 

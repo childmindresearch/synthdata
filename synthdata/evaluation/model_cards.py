@@ -2,8 +2,8 @@
 
 The layout follows Model Cards (Mitchell et al., FAT* 2019), cut down to what a
 synthetic-data release needs: what the model is and how it was built, what it
-is for, its primary metrics against the two baselines, privacy and fairness
-evidence, the output checks it warned on, and caveats. Every value is read from
+is for, its primary metrics against the two baselines, fidelity, utility,
+privacy and fairness evidence, the output checks it warned on, and caveats. Every value is read from
 the run's own outputs, so a card says nothing the report does not. The section
 headings are those of ``docs/model-card-template.md`` (a unit test keeps the
 two in step).
@@ -21,7 +21,8 @@ import pandas as pd
 from synthdata import layout
 from synthdata.evaluation import sizes
 from synthdata.evaluation.baselines import is_baseline
-from synthdata.evaluation.primary import BEST_ANCHOR, COPY, MARGINALS
+from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC, METRIC_TYPES
+from synthdata.evaluation.primary import BEST_ANCHOR, COPY, MARGINALS, pareto_dims
 from synthdata.utils import (
     archive_superseded,
     get_logger,
@@ -38,6 +39,7 @@ SECTIONS = (
     "Intended use",
     "Ranking",
     "Primary metrics",
+    "Fidelity",
     "Utility",
     "Privacy",
     "Fairness",
@@ -240,7 +242,7 @@ def _ranking(summary_row) -> list:
     ]
     dims = [
         f"{dim} {_fmt(summary_row.get(f'{dim}_mean'))}"
-        for dim in ("utility", "privacy", "fairness")
+        for dim in METRIC_TYPES
         if pd.notna(summary_row.get(f"{dim}_mean"))
     ]
     if dims:
@@ -256,9 +258,12 @@ def _ranking(summary_row) -> list:
             )
         )
     if "pareto_front" in summary_row.index:
+        front = ", ".join(
+            pareto_dims(d for d in METRIC_TYPES if pd.notna(summary_row.get(f"{d}_mean")))
+        )
         on_front = str(summary_row.get("pareto_front")).lower() == "true"
         lines.append(
-            "- **Utility-privacy Pareto front**: "
+            f"- **Pareto front ({front})**: "
             + ("yes" if on_front else "no")
             + (
                 f" (on the front in {_fmt(summary_row.get('pareto_share'), 2)} of the bootstrap draws)"
@@ -313,6 +318,25 @@ def _comparison(
             + " |"
         )
     return lines
+
+
+def _fidelity(combined: pd.DataFrame, model: str) -> list:
+    # By metric name: a table written before 0.50.0 files both under utility.
+    labels = {
+        HOLDOUT_CORRELATION_METRIC: "Correlation difference against the holdout (lower is "
+        "better; the train copy's value is what two real samples reach by chance)",
+        "corr_mat_diff": "Correlation difference against the train split (a copy of train "
+        "scores 0)",
+    }
+    columns = {
+        c[2]: c for c in combined.columns if c[2] in labels and c[0] in ("custom", "syntheval")
+    }
+    table = pd.DataFrame(
+        {name: pd.to_numeric(combined[columns[name]], errors="coerce") for name in columns}
+    )
+    means = table.groupby([_base(str(m)) for m in table.index]).mean()
+    lines = _comparison(means, model, [n for n in labels if n in means.columns], labels)
+    return lines or ["No correlation difference in this run."]
 
 
 def _utility(tstr: pd.DataFrame | None, model: str) -> list:
@@ -449,6 +473,7 @@ def build_model_card(
         "Intended use": _INTENDED_USE,
         "Ranking": _ranking(summary_row),
         "Primary metrics": _primary(tables.get("primary"), model),
+        "Fidelity": _fidelity(combined, model),
         "Utility": _utility(tables.get("tstr"), model),
         "Privacy": _privacy(tables.get("attacks"), model),
         "Fairness": _fairness(tables.get("fairness_gaps"), model),

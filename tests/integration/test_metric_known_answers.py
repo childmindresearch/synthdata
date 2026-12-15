@@ -144,6 +144,32 @@ def test_ranking_puts_copy_above_shuffle_on_utility(known_answers):
     assert utility["copy"] > utility["shuffle"]
 
 
+def test_ranking_puts_copy_above_shuffle_on_fidelity(known_answers):
+    # Fidelity is its own type score. Its ranked metric is the correlation
+    # difference against the holdout, which the shuffle (no joint structure)
+    # loses although its marginals are the copy's.
+    fidelity = known_answers[("__all__", "fidelity", "rank")].astype(float)
+    assert fidelity["copy"] > fidelity["shuffle"]
+
+
+def test_distribution_comparisons_are_filed_under_fidelity(known_answers):
+    types = {metric: type_ for _, type_, metric in known_answers.columns}
+    for metric in (
+        "corr_mat_diff_holdout",
+        "corr_mat_diff",
+        "ks_tvd_stat",
+        "avg_h_dist",
+        "stats.ks_test.marginal",
+        "detection.detection_xgb.mean",
+    ):
+        assert types[metric] == "fidelity", metric
+    # Fitting a model and scoring it stays utility; closeness to training
+    # records is privacy.
+    for metric in ("performance.xgb.syn_id", "tstr_macro_f1"):
+        assert types[metric] == "utility", metric
+    assert types["hit_rate"] == "privacy"
+
+
 def test_identical_inputs_get_identical_scores(known_answers):
     numeric = known_answers.apply(pd.to_numeric, errors="coerce")
     numeric = numeric.loc[:, numeric.notna().any()]
