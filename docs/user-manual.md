@@ -464,6 +464,7 @@ output/<name>/data_v_<version>/dataset/reports/
 | TabPFGen | Energy-based sampling | Off by default: its output is near-copies of training rows (see [verification](verification.md)) |
 | `tabularargn` | Autoregressive network (MOSTLY AI's TabularARGN) | On by default; among the strongest models on the simulated clinical data. Runs in its own environment; no HPO (see below) |
 | `cdtd` | Diffusion model (CDTD) | On by default; among the strongest models on the simulated clinical data. Runs in its own environment; no HPO (see below) |
+| `mst_eps<e>`, `aim_eps<e>` | Noisy marginals with a graphical model (MST, AIM), with a differential privacy guarantee | Off by default; need the public domain in the variable schema. Run in their own environment; no HPO (see [below](#differentially-private-generators-aim-and-mst)) |
 
 Synthcity models are chosen with `generation.synthcity.names`. TabPFN runs when `generation.tabpfn.enabled` is true; `variants` picks `standard` and/or `custom`, and `data_variants` picks whether it learns from the `raw` data (TabPFN handles missing values itself) or the `imputed` data. Outputs are named by the data they learned from: `tabpfn_custom_raw` (with its missing values) and `tabpfn_custom_imputed`. `model_version` picks the TabPFN weights (default `v3.5`, which did slightly better than `v3` on Hepatitis and runs faster). Each version works only after you accept its non-commercial license on ux.priorlabs.ai with the account behind your `TABPFN_TOKEN`.
 
@@ -492,6 +493,39 @@ You do not have to run these yourself. Whenever the generate stage is selected, 
 Set `compute.sync_envs: false` to skip step 2, for example on a machine without internet whose environments are already installed; steps 1 and 3 still run. `synthdata-generate` on its own does not run these checks. Both models are on by default, so before running `synthdata-generate` on its own, install the two environments with the commands above, or set `enabled: false` for the ones you leave out.
 
 It is on by default (`generation.cdtd.enabled: true`, output `cdtd.csv`). It learns from the imputed data and has no hyperparameter search. `fit_params` sets the training length (`num_steps_train`, default 30000 steps of 4096 rows, the authors' default), `params` the network, and `sample_params` the sampling steps (`num_steps`, default 200). CDTD cannot be told which class to generate, so for class quotas one fit draws `pool_factor` (default 3) times the rows needed and fills each class from that pool; a class the model makes too rarely stays short and is listed in `diagnostics/class_sampling.csv`.
+
+### Differentially private generators (AIM and MST)
+
+MST ([McKenna, Miklau & Sheldon 2021](https://arxiv.org/abs/2108.04978)) and AIM ([McKenna, Mullins, Sheldon & Miklau 2022](https://arxiv.org/abs/2201.12677)) are the only generators here that come with a formal privacy guarantee, (epsilon, delta) differential privacy: whatever a patient's rows hold, the chance of any output changes by at most a factor of e^epsilon (plus delta) when that patient is taken out. They count how often values, and pairs of values, occur, add noise to the counts, and fit a model to the noisy counts. The code is the [OpenDP Library](https://docs.opendp.org)'s, in its own environment:
+
+```bash
+uv sync --project envs/opendp          # optional: synthdata-run does this for you
+```
+
+```yaml
+generation:
+  dp:
+    enabled: true
+    mechanisms: [mst, aim]
+    epsilons: [1.0, 5.0]       # one dataset per mechanism and epsilon: mst_eps1, mst_eps5, aim_eps1, aim_eps5
+    delta: 1.0e-9
+    privacy_unit: patient      # or row
+    max_rows_per_patient: 1
+    domain: schema             # or data (no guarantee, for trying out only)
+    n_bins: 16
+```
+
+The guarantee only holds if nothing else about the private rows reaches the output, so these models are handled differently from every other one:
+
+- **The domain must be public.** The values each column can take come from the variable schema, not from the data. Add these optional fields (columns of the schema CSV) for every feature and the target: `levels` (a JSON list of a categorical column's values, such as `["F", "M"]`; an ordinal column's `ordinal_order` serves), `min` and `max` (a continuous column's range), `decimals` (digits after the point; `0` for whole numbers), and `nullable` (`false` for a column that is never missing; default `true`). Take them from a codebook or from what is plausible for the measure, never from the rows. A value outside the declared range is clipped to it, and a level that is not declared stops the run. The run also stops, naming the columns, when a field is missing. `domain: data` reads all of it from the training rows instead; that voids the guarantee, and the privacy record says so.
+- **A continuous column is cut into `n_bins` equal-width bins** over its declared range (each value its own level when the range holds at most that many). More bins keep more detail but spread the noise over more cells. A generated value is drawn evenly inside its bin.
+- **The privacy unit is the patient.** At most `max_rows_per_patient` rows of each patient are used, picked at random. With more rows per patient the noise grows in proportion, so 1 is usually best unless most of your rows would be dropped. `privacy_unit: row` uses every row and protects a single row; with several rows per patient that protects a patient less than epsilon says.
+- **They learn from the training rows before imputation**, with "missing" as one more value of a column, since an imputer fitted on the rows is outside the guarantee. There is no hyperparameter search, no class quota (`match_class_prior` does not apply: the classes come out in the model's own noisy shares) and no numeric format learned from the training rows.
+- **Two files per model.** `released/<name>.csv` is the dataset to share: original columns, missing values kept, and as many rows as the model's own noisy estimate of the row count (the real count is private too). Next to it, `released/<name>_privacy.json` records epsilon, delta, the privacy unit, the budget the mechanism ran at, the library version and every setting of the run that weakens the guarantee (`end_to_end_guarantee: false` with the reasons in `caveats`). The CSV in the generation folder is a second sample of the same fitted model with as many rows as every other model's, completed the way the metrics need; it is what evaluation scores and it is not for release, because its row count is the real one.
+- **Budgets add up.** Every dataset released from the same rows spends its epsilon: two mechanisms at epsilon 1 and 5 are 12 in total if you release all four, and each replicate (`generation.n_replicates`) is a new fit. Fit several to compare them, then release one.
+- **Runs are not repeatable.** The library draws its noise from the operating system's secure random source, which takes no seed, so a rerun of the same settings gives a different dataset.
+
+What epsilon to choose is a policy question, not a technical one; values from 1 to 10 are common in published releases, and smaller is stronger. `delta` should be far below 1 divided by the square of the number of patients, and a run warns when it is not. `mst_params` and `aim_params` pass arguments to the library's `MST` and `AIM` (the defaults are the papers' budget splits; see [verification](verification.md)). MST takes minutes on tens of columns; AIM takes several times longer, and both score every pair of columns, so the time grows with the square of the number of columns. Time a run on your own table before planning on it; nothing is capped for you.
 
 ### Rows, class balance and replicates
 
@@ -593,6 +627,7 @@ In the experiment folder `output/<name>/data_v_<version>/exp_v_<id>/`:
 
 - `generation/<model>.csv`: synthetic data, imputed (what evaluation scores).
 - `released/<model>.csv`: synthetic data with missing values put back (what you would share).
+- `released/<model>_privacy.json` (AIM and MST only): the privacy guarantee of that file and what it assumes.
 - `generation/hpo_best_params.json`, `generation/optuna_studies.db`: search results. The other files named below are in `generation/` too.
 - `generation_failures.json`: the models whose generation failed in this run, with the error. It is only there when something failed.
 - `generation_record.json`: what the folder's contents were made from (see below), and the SHA-256 of every synthetic CSV. It holds fingerprints and settings only, no column names or data values.
@@ -1026,7 +1061,7 @@ To run the tests after changing code:
 ```bash
 uv run pytest tests/unit                                            # fast
 uv run --with catboost pytest tests/integration -m "integration and not slow and not regression"   # full pipeline on a small fixture, a few minutes
-scripts/scheduled_tests.sh                                          # Linux GPU box: TabularARGN, CDTD and the golden check
+scripts/scheduled_tests.sh                                          # Linux GPU box: TabularARGN, CDTD, AIM, MST and the golden check
 ```
 
 ## 14. Glossary

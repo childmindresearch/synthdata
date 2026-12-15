@@ -830,16 +830,36 @@ class HPOConfig:
     final_n_iter_override: int | None = None
 
 
+#: Arguments the DP mechanisms run with unless ``generation.dp.mst_params`` or
+#: ``aim_params`` say otherwise. They are the papers' budget splits, not
+#: OpenDP's defaults (0.5 / 0.9 for both). MST: a third of the budget each for
+#: the one-way marginals, for choosing the pairs and for measuring them
+#: (arXiv 2108.04978). AIM: with T = 16 d rounds and 90% of each round spent
+#: on measuring, the d one-way marginals take d * 0.9 / (16 d) = 0.05625 of
+#: the budget (arXiv 2201.12677, Algorithm 1); 80 MB is the paper's model
+#: size. ``queries: 2`` (pairs as candidates) is the default of the authors'
+#: script; the paper's experiments also use three-way workloads, which
+#: ``aim_params: {queries: 3}`` gives at a cost that grows with the cube of
+#: the number of columns.
+_DP_PARAM_KEYS = {
+    "mst": {"oneway_split", "measure_split", "num_selections"},
+    "aim": {"oneway_split", "measure_split", "queries", "max_size", "rounds"},
+}
+DP_MECHANISM_DEFAULTS: dict = {
+    "mst": {"oneway_split": 1 / 3, "measure_split": 0.5},
+    "aim": {"oneway_split": 0.05625, "measure_split": 0.9, "queries": 2, "max_size": 80.0},
+}
+
+
 @dataclasses.dataclass
 class DPConfig:
-    """Differentially private generators AIM and MST (private-pgm), in their own environment.
+    """Differentially private generators AIM and MST (OpenDP Library), in their own environment.
 
     Both measure noisy marginals of a discretised table and fit a graphical
     model to them (McKenna, Miklau & Sheldon 2021 for MST; McKenna, Mullins,
-    Sheldon & Miklau, VLDB 2022 for AIM). The code is the authors'
-    ``mechanisms/mst.py`` and ``mechanisms/aim.py``, pinned as the submodule
-    ``submodules/private-pgm``, run in ``envs/privatepgm``
-    (``uv sync --project envs/privatepgm``); see
+    Sheldon & Miklau, VLDB 2022 for AIM). The code is the OpenDP Library's
+    ``opendp.extras.mbi`` (``dp.mbi.MST``, ``dp.mbi.AIM``), run in
+    ``envs/opendp`` (``uv sync --project envs/opendp``); see
     ``synthdata/generation/dp_backend.py``. One dataset is made per mechanism
     and epsilon, named ``<mechanism>_eps<epsilon>`` (``mst_eps1``, ``aim_eps0p5``).
 
@@ -847,7 +867,9 @@ class DPConfig:
     imputation, with "missing" as a level of each column (an imputer fitted
     on the private rows would break the guarantee), draw their classes from
     the noisy model instead of the real class shares, and are never tuned
-    (a search on the private rows would spend privacy budget). What the
+    (a search on the private rows would spend privacy budget). OpenDP draws
+    its noise from the operating system's secure source, which takes no
+    seed, so two runs of the same settings give different datasets. What the
     guarantee covers and what it assumes is in docs/verification.md.
     """
 
@@ -882,15 +904,22 @@ class DPConfig:
     #: modelling choice, not from the papers (they take discretised data):
     #: more bins keep more detail and spread the noise over more cells.
     n_bins: int = 16
-    #: Arguments of the authors' AIM: ``max_model_size`` (megabytes of the
-    #: graphical model, default 80; the authors suggest 1 for a quick trial),
-    #: ``max_iters`` (1000), ``rounds`` (16 times the columns), and of the
-    #: workload ``degree`` (2), ``max_cells`` (10000) and ``num_marginals`` (all).
+    #: Arguments of OpenDP's ``dp.mbi.MST``, laid over ``DP_MECHANISM_DEFAULTS``:
+    #: ``oneway_split`` (share of the budget for the one-way marginals),
+    #: ``measure_split`` (share of the rest that measures the chosen pairs,
+    #: the remainder chooses them) and ``num_selections``.
+    mst_params: dict = dataclasses.field(default_factory=dict)
+    #: Arguments of OpenDP's ``dp.mbi.AIM``, laid over ``DP_MECHANISM_DEFAULTS``:
+    #: ``oneway_split``, ``measure_split``, ``queries`` (largest number of
+    #: columns in a candidate marginal), ``max_size`` (megabytes of the
+    #: graphical model) and ``rounds``.
     aim_params: dict = dataclasses.field(default_factory=dict)
     #: The environment's folder (relative paths are from the repo root).
-    env_dir: str = "envs/privatepgm"
-    #: The private-pgm checkout.
-    source_dir: str = "submodules/private-pgm"
+    env_dir: str = "envs/opendp"
+
+    def params_for(self, mechanism: str) -> dict:
+        """The mechanism's arguments: the defaults with the configured ones laid over."""
+        return {**DP_MECHANISM_DEFAULTS[mechanism], **getattr(self, f"{mechanism}_params")}
 
     def model_names(self) -> list[str]:
         """``<mechanism>_eps<epsilon>`` for every mechanism and epsilon, in config order."""
@@ -918,6 +947,12 @@ class DPConfig:
             raise ValueError("generation.dp.domain must be schema or data")
         if int(self.n_bins) < 2:
             raise ValueError("generation.dp.n_bins must be at least 2")
+        for mechanism, allowed in _DP_PARAM_KEYS.items():
+            unknown = sorted(set(getattr(self, f"{mechanism}_params")) - allowed)
+            if unknown:
+                raise ValueError(
+                    f"generation.dp.{mechanism}_params: unknown {unknown}; use {sorted(allowed)}"
+                )
 
 
 @dataclasses.dataclass

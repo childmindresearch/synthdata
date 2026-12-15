@@ -1,8 +1,9 @@
 """AIM and MST in the pipeline (synthdata.generation.dp_backend), with the mechanism mocked.
 
-The real mechanisms run in envs/privatepgm (tests/integration/test_sidecar_generators.py
+The real mechanisms run in envs/opendp (tests/integration/test_sidecar_generators.py
 and tests/reference). Here the subprocess is replaced by a stand-in that draws
-every column on its own from the codes it is given, which is enough to check
+every column on its own from the codes it is given (or, like OpenDP, from
+all of a column's values and its "missing" cell), which is enough to check
 what goes in, what comes out and what the pipeline does with it.
 """
 
@@ -56,7 +57,7 @@ def fake_runner(mocker):
         for which, rows in enumerate((total, spec["n_scored"])):
             part = pd.DataFrame(
                 {
-                    c: rng.integers(0, spec["domain"][c], rows)
+                    c: rng.integers(0, spec["domain"][c] + 1, rows)
                     if rng.random() < 0.5
                     else rng.choice(train_df[c].to_numpy(), rows)
                     for c in train_df.columns
@@ -69,16 +70,7 @@ def fake_runner(mocker):
         return out
 
     mocker.patch.object(sidecar, "run_in_env", side_effect=run)
-    mocker.patch.object(Path, "exists", autospec=True, side_effect=_exists_with_source)
     return calls
-
-
-_real_exists = Path.exists
-
-
-def _exists_with_source(path):
-    # The private-pgm checkout is not needed when the subprocess is mocked.
-    return True if path.name in ("mst.py", "aim.py") else _real_exists(path)
 
 
 def test_dp_models_are_named_by_mechanism_and_budget(clinic):
@@ -98,8 +90,14 @@ def test_dp_models_are_named_by_mechanism_and_budget(clinic):
 def test_a_changed_budget_setting_makes_the_cached_set_stale(clinic):
     cfg, _ = clinic
     before = record.unit_settings(cfg, "mst_eps1")
-    cfg.generation.dp.aim_params = {"max_model_size": 1}
+    cfg.generation.dp.aim_params = {"max_size": 1}
     assert record.unit_settings(cfg, "mst_eps1") == before
+    assert record.unit_settings(cfg, "aim_eps1")["model"]["params"] == {
+        "oneway_split": 0.05625,
+        "measure_split": 0.9,
+        "queries": 2,
+        "max_size": 1,
+    }
     assert record.unit_settings(cfg, "aim_eps1") != record.unit_settings(cfg, "aim_eps0p5")
     cfg.generation.dp.max_rows_per_patient = 2
     assert record.unit_settings(cfg, "mst_eps1") != before
@@ -151,7 +149,9 @@ def test_generate_dp_hands_over_codes_and_returns_both_sets(clinic, fake_runner)
     train = call["train"]
     assert list(train.columns) == [str(i) for i in range(train.shape[1])]
     assert all(pd.api.types.is_integer_dtype(t) for t in train.dtypes)
-    assert (train.max() < pd.Series(call["spec"]["domain"])).all()
+    # A column's values are 0 .. n-1 and n stands for a missing value.
+    assert (train.max() <= pd.Series(call["spec"]["domain"])).all()
+    assert call["spec"]["params"] == {"oneway_split": 1 / 3, "measure_split": 0.5}
     assert len(train) == dataset.n_patients["train"]
     assert call["spec"]["rows_per_unit"] == 1 and call["spec"]["epsilon"] == 1.0
     assert call["scratch_dir"] == "scratch"
@@ -165,6 +165,9 @@ def test_generate_dp_hands_over_codes_and_returns_both_sets(clinic, fake_runner)
     assert len(release) == len(train) - 3
     assert not set(dataset.missing_indicator_columns) & set(release.columns)
     assert release.isna().any().any()
+    # Columns the schema declares complete stay complete, whatever the model sampled.
+    assert not release[["AGE", "LAB_B"]].isna().any().any()
+    assert report["release_cells_redrawn"] > 0
     assert set(release["SEX"].dropna()) <= {"F", "M"}
     assert release["BMI"].dropna().between(10, 40).all()
     assert report["end_to_end_guarantee"] and report["privacy_unit"] == "patient"
@@ -227,3 +230,27 @@ def test_pipeline_writes_scored_set_release_and_privacy_record(clinic, fake_runn
     fake_runner.clear()
     run_generation(cfg, dataset)
     assert fake_runner == []
+
+
+def test_missing_codes_of_complete_columns_are_redrawn_from_the_sample():
+    domain = {
+        "a": dp_domain.ColumnDomain("a", "levels", levels=["x", "y", "z"], nullable=False),
+        "b": dp_domain.ColumnDomain("b", "levels", levels=["x", "y"], nullable=True),
+        "c": dp_domain.ColumnDomain("c", "levels", levels=["x", "y"], nullable=False),
+    }
+    codes = pd.DataFrame({"a": [3, 1, 1, 3, 2], "b": [2, 0, 2, 1, 0], "c": [2, 2, 2, 2, 2]})
+
+    out, count = dp_backend.redraw_undeclared_missing(codes, domain, seed=0)
+
+    assert count == 2 + 5
+    assert set(out["a"]) <= {1, 2} and list(out["a"][[1, 2, 4]]) == [1, 1, 2]
+    # A column that may hold missing values is left as sampled.
+    assert list(out["b"]) == list(codes["b"])
+    assert list(out["c"]) == [0] * 5
+
+
+def test_unknown_mechanism_arguments_are_refused(clinic):
+    cfg, _ = clinic
+    cfg.generation.dp.aim_params = {"max_model_size": 1}
+    with pytest.raises(ValueError, match="aim_params"):
+        cfg.generation.dp.validate()

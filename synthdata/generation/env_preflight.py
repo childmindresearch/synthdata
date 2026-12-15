@@ -28,11 +28,11 @@ TORCH_PROBE = (
 )
 
 
-#: The same for an environment without torch (AIM and MST run on JAX, on the CPU).
-JAX_PROBE = (
-    "import json, jax, mbi; "
-    "print(json.dumps({'torch': 'none (jax ' + jax.__version__ + ')', 'cuda': False, "
-    "'devices': 0}))"
+#: The same for the environment without torch (OpenDP's AIM and MST run on JAX, on the CPU).
+OPENDP_PROBE = (
+    "import json, importlib.metadata as m, jax, mbi, opendp; "
+    "print(json.dumps({'torch': 'none (opendp ' + m.version('opendp') + ', jax ' "
+    "+ jax.__version__ + ')', 'cuda': False, 'devices': 0}))"
 )
 
 
@@ -60,7 +60,7 @@ def enabled_sidecar_envs(gen_cfg) -> list[SidecarEnv]:
     if gen_cfg.cdtd.enabled:
         envs.append(SidecarEnv("cdtd", gen_cfg.cdtd.env_dir, [gen_cfg.cdtd.source_dir]))
     if gen_cfg.dp.enabled:
-        envs.append(SidecarEnv("dp", gen_cfg.dp.env_dir, [gen_cfg.dp.source_dir], probe=JAX_PROBE))
+        envs.append(SidecarEnv("dp", gen_cfg.dp.env_dir, probe=OPENDP_PROBE))
     return envs
 
 

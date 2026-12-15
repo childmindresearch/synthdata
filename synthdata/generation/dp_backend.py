@@ -1,10 +1,11 @@
 """AIM and MST, the differentially private generators, run in their own environment.
 
-The mechanisms are the authors' ``mechanisms/aim.py`` and ``mechanisms/mst.py``
-of private-pgm (the submodule ``submodules/private-pgm``), run by
-``envs/privatepgm/run_privatepgm.py`` (plumbing in
-:mod:`synthdata.generation.sidecar`). This module only prepares what they
-read and turns what they return into the pipeline's frames:
+The mechanisms are the OpenDP Library's ``dp.mbi.AIM`` and ``dp.mbi.MST``
+(``opendp.extras.mbi``), run by ``envs/opendp/run_opendp.py`` (plumbing in
+:mod:`synthdata.generation.sidecar`). OpenDP makes every private measurement,
+scales the noise to the number of rows a patient may hold and keeps the
+budget's accounts. This module only prepares what it reads and turns what it
+returns into the pipeline's frames:
 
 1. The model frame is the train split *before imputation*, with the columns
    the pipeline derived from it taken out (the ``__missing`` flags) and the
@@ -20,12 +21,16 @@ read and turns what they return into the pipeline's frames:
    model: the *release* (as many rows as the model's own noisy estimate of
    the row count) and the *scored* set (as many rows as every other model's,
    so the evaluation compares like with like).
-5. Codes are decoded. The release keeps its missing values. The scored set
-   gets the pipeline's missing flags, computed from its own missing cells,
-   and each missing cell is then filled with a random value of the same
-   synthetic column, because the metrics need complete rows.
+5. OpenDP gives every column a cell for "missing", also a column the schema
+   declares complete, and noise can put a few rows there. Such a cell is
+   redrawn from the same sample's values of that column.
+6. Codes are decoded. The release keeps the missing values of the columns
+   that may hold them. The scored set gets the pipeline's missing flags,
+   computed from its own missing cells, and each missing cell is then filled
+   with a random value of the same synthetic column, because the metrics
+   need complete rows.
 
-Steps 3 to 5 read nothing but the mechanism's output and the public domain,
+Steps 3 to 6 read nothing but the mechanism's output and the public domain,
 so the release is covered by the mechanism's guarantee (post-processing). The
 scored set is too, except for its row count, which is the real train row
 count; it is an evaluation input and is not released.
@@ -42,7 +47,7 @@ from synthdata.utils import get_logger
 
 logger = get_logger(__name__)
 
-RUNNER = "run_privatepgm.py"
+RUNNER = "run_opendp.py"
 #: Written by the runner next to its output: what the mechanism did.
 REPORT_FILENAME = "report.json"
 #: Column of the runner's output that tells the two samples apart.
@@ -92,7 +97,43 @@ def scored_frame(raw: pd.DataFrame, dataset: Dataset, domain: dict, seed: int) -
         flags[name] = (out[column].isna() & ~covered[column]).astype(int)
     out = dp_domain.fill_missing(out, domain, seed)
     out = pd.concat([out, pd.DataFrame(flags, index=out.index)], axis=1)
-    return out[[c for c in dataset.train_df.columns if c in out.columns]]
+    out = out[[c for c in dataset.train_df.columns if c in out.columns]]
+    # Stored as the train frame stores them (whole numbers as integers where
+    # it does), so the files read back like every other model's.
+    for name in out.columns:
+        kind = dataset.train_df[name].dtype
+        if pd.api.types.is_numeric_dtype(kind) and pd.api.types.is_numeric_dtype(out[name]):
+            whole = pd.api.types.is_float_dtype(kind) or (out[name] % 1 == 0).all()
+            out[name] = out[name].astype(kind) if whole else out[name]
+    return out
+
+
+def redraw_undeclared_missing(
+    codes: pd.DataFrame, domain: dict, seed: int
+) -> tuple[pd.DataFrame, int]:
+    """Redraw the "missing" codes of columns whose domain has no missing value.
+
+    OpenDP's table holds a "missing" cell for every column. In a column the
+    schema declares complete its true count is zero, but the noisy model can
+    still give it a little weight and sample it. Each such cell gets the code
+    of a random other row of the same sample and column (the first code when
+    the whole column came out missing), which reads only the mechanism's
+    output. Returns the codes and how many cells were redrawn.
+    """
+    rng = np.random.default_rng(seed)
+    out, count = codes.copy(), 0
+    for name, column in domain.items():
+        if column.nullable:
+            continue
+        values = out[name].to_numpy(copy=True)
+        missing = values >= column.n_values
+        if not missing.any():
+            continue
+        present = values[~missing]
+        values[missing] = rng.choice(present, size=int(missing.sum())) if present.size else 0
+        out[name] = values
+        count += int(missing.sum())
+    return out, count
 
 
 def release_frame(raw: pd.DataFrame, dataset: Dataset) -> pd.DataFrame:
@@ -146,11 +187,6 @@ def generate_dp(
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     """Fit ``mechanism`` at ``epsilon`` once; return the scored frame, the release and a report."""
     dp = cfg.generation.dp
-    source = sidecar.resolve_env_dir(dp.source_dir)
-    if not (source / "mechanisms" / f"{mechanism}.py").exists():
-        raise FileNotFoundError(
-            f"private-pgm source not found at {source}; run `git submodule update --init`"
-        )
     frame = model_frame(dataset)
     if dp.domain == "schema":
         domain = dp_domain.schema_domain(
@@ -168,13 +204,12 @@ def generate_dp(
     names = list(domain)
 
     spec = {
-        "source_dir": str(source),
         "mechanism": mechanism,
         "epsilon": float(epsilon),
         "delta": float(dp.delta),
         "rows_per_unit": rows_per_unit,
-        "domain": {str(i): domain[name].size for i, name in enumerate(names)},
-        "aim_params": dict(dp.aim_params),
+        "domain": {str(i): domain[name].n_values for i, name in enumerate(names)},
+        "params": dp.params_for(mechanism),
         "seed": int(seed),
         "n_scored": int(n_scored),
     }
@@ -188,10 +223,11 @@ def generate_dp(
         report_name=REPORT_FILENAME,
     )
     report = dict(out.attrs.get("report") or {})
-    sets = {}
+    sets, redrawn = {}, {}
     for which in (RELEASE, SCORED):
         part = out.loc[out[SET_COLUMN] == which].drop(columns=SET_COLUMN).reset_index(drop=True)
         part.columns = names
+        part, redrawn[which] = redraw_undeclared_missing(part, domain, seed + which)
         sets[which] = dp_domain.decode(part, domain, seed + which)
     release = release_frame(sets[RELEASE], dataset)
     scored = scored_frame(sets[SCORED], dataset, domain, seed)
@@ -204,6 +240,7 @@ def generate_dp(
         "domain_source": dp.domain,
         "n_bins": int(dp.n_bins),
         "release_rows": len(release),
+        "release_cells_redrawn": redrawn[RELEASE],
         "end_to_end_guarantee": dp.domain == "schema",
         "caveats": guarantee_caveats(cfg, dataset),
     }
