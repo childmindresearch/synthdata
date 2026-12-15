@@ -201,12 +201,23 @@ def unit_settings(cfg: Config, unit: str) -> dict:
         # Everything but the lists of mechanisms and budgets, which only
         # decide which units there are (the unit's name holds its own).
         settings = dataclasses.asdict(gen.dp)
-        skipped = (*_PATH_KEYS, "mechanisms", "epsilons", "mst_params", "aim_params")
+        skipped = (
+            *_PATH_KEYS,
+            "mechanisms",
+            "epsilons",
+            "mst_params",
+            "aim_params",
+            "domain_path",
+        )
         model = {"family": "dp", "unit": unit} | {
             k: v for k, v in settings.items() if k not in skipped
         }
         # The arguments the unit's own mechanism runs with, defaults included.
         model["params"] = gen.dp.params_for(unit.split("_eps")[0])
+        # A domain file of its own is not part of the schema's fingerprint:
+        # its content, not its path, decides whether a cached set still holds.
+        if gen.dp.domain == "schema" and gen.dp.domain_path:
+            model["domain_file"] = file_fingerprint(gen.dp.domain_path)
     else:
         raise ValueError(f"unknown generation unit {unit!r}")
     searched = searched and gen.hpo.enabled and hpo_mod.model_budget(gen.hpo, unit)[0] > 0

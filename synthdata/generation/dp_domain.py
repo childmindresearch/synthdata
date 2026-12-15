@@ -54,21 +54,19 @@ class DomainError(ValueError):
     """The public domain is incomplete or the data does not fit it."""
 
 
-def _key(value) -> str:
-    """One spelling per value: ``1``, ``1.0`` and ``"1"`` are the same level."""
+def _key(value) -> tuple[str, str]:
+    """One spelling per value: the numbers ``1`` and ``1.0`` are the same level.
+
+    Text is compared as text, so the codes ``"01"`` and ``"1"`` stay apart and
+    a text ``"1"`` is not the number 1: declare levels as the values read
+    after loading.
+    """
     if isinstance(value, bool | np.bool_):
-        return str(bool(value))
+        return "bool", str(bool(value))
     if isinstance(value, int | float | np.integer | np.floating):
         number = float(value)
-        return str(int(number)) if number.is_integer() else repr(number)
-    text = str(value)
-    try:
-        number = float(text)
-    except ValueError:
-        return text
-    if not np.isfinite(number):
-        return text
-    return str(int(number)) if number.is_integer() else repr(number)
+        return "number", str(int(number)) if number.is_integer() else repr(number)
+    return "text", str(value)
 
 
 @dataclasses.dataclass
@@ -88,6 +86,8 @@ class ColumnDomain:
     decimals: int | None = None
     #: Whether the last code stands for a missing value.
     nullable: bool = True
+    #: Levels that are the recordable values of a continuous range, in order.
+    grid: bool = False
     #: Whether the level values are numbers (decoded to a numeric column).
     numeric: bool = False
 
@@ -113,14 +113,25 @@ class ColumnDomain:
             )
         codes = np.full(len(values), self.n_values, dtype=np.int64)
         present = values[~missing]
-        if self.kind == "levels":
+        if self.kind == "levels" and self.grid:
+            # A numeric range short enough for one level per recordable value:
+            # clipped and rounded like any other continuous column.
+            assert self.levels and self.decimals is not None
+            numbers = pd.to_numeric(present, errors="coerce").to_numpy(dtype=float)
+            if np.isnan(numbers).any():
+                raise DomainError(f"column {self.name!r} is continuous but holds text values")
+            low, step = float(self.levels[0]), 10.0 ** (-self.decimals)
+            steps = np.round((np.clip(numbers, low, float(self.levels[-1])) - low) / step)
+            codes[~missing] = np.clip(steps, 0, self.n_values - 1).astype(np.int64)
+        elif self.kind == "levels":
             lookup = {_key(level): code for code, level in enumerate(self.levels or [])}
             mapped = present.map(lambda v: lookup.get(_key(v), -1)).to_numpy(dtype=np.int64)
             if (mapped < 0).any():
                 raise DomainError(
                     f"column {self.name!r} holds {int((mapped < 0).sum())} value(s) that are "
                     "not among its declared levels; list every value the column can take in "
-                    "the schema's levels field"
+                    'the levels field, as it reads after loading (the text "1" and the '
+                    "number 1 are different levels)"
                 )
             codes[~missing] = mapped
         else:
@@ -133,6 +144,13 @@ class ColumnDomain:
             bins = np.floor((clipped - self.low) / width) if width > 0 else np.zeros_like(clipped)
             codes[~missing] = np.clip(bins, 0, self.n_bins - 1).astype(np.int64)
         return codes
+
+    @property
+    def whole_numbers(self) -> bool:
+        """Whether every value the column can take is a whole number, by its declaration."""
+        if self.kind == "bins":
+            return self.decimals is not None and self.decimals <= 0
+        return self.numeric and all(float(v).is_integer() for v in self.levels or [])
 
     def decode(self, codes: np.ndarray, rng: np.random.Generator) -> pd.Series:
         """Values for ``codes``; a "bins" code becomes a uniform draw inside its bin."""
@@ -162,7 +180,8 @@ def _grid_levels(low: float, high: float, decimals: int | None, n_bins: int) -> 
         return None
     step = 10.0 ** (-decimals)
     count = int(round((high - low) / step)) + 1
-    if count > n_bins or not np.isclose(low + (count - 1) * step, high):
+    on_grid = np.isclose(low + (count - 1) * step, high) and np.isclose(round(low, decimals), low)
+    if count > n_bins or not on_grid:
         return None
     values = np.round(low + step * np.arange(count), decimals)
     return [int(v) for v in values] if decimals <= 0 else [float(v) for v in values]
@@ -176,8 +195,9 @@ def _numeric_column(
     grid = _grid_levels(low, high, decimals, n_bins)
     if grid is not None:
         return ColumnDomain(
-            name, "levels", levels=grid, decimals=decimals, nullable=nullable, numeric=True
-        )
+            name, "levels", levels=grid, decimals=decimals, nullable=nullable, numeric=True,
+            grid=True,
+        )  # fmt: skip
     return ColumnDomain(
         name, "bins", low=float(low), high=float(high), n_bins=n_bins, decimals=decimals,
         nullable=nullable,
@@ -220,8 +240,8 @@ def schema_domain(
     """
     if schema_path is None:
         raise DomainError(
-            "generation.dp.domain: schema needs data.variable_schema_path, the CSV that "
-            "declares each column's levels or range"
+            "generation.dp.domain: schema needs generation.dp.domain_path or "
+            "data.variable_schema_path, the CSV that declares each column's levels or range"
         )
     declared = read_schema_fields(schema_path)
     domain, problems = {}, []
@@ -323,6 +343,18 @@ def decode(codes: pd.DataFrame, domain: dict[str, ColumnDomain], seed: int) -> p
     return pd.DataFrame(
         {name: column.decode(codes[name].to_numpy(), rng) for name, column in domain.items()}
     )
+
+
+def as_declared_types(frame: pd.DataFrame, domain: dict[str, ColumnDomain]) -> pd.DataFrame:
+    """Whole-number columns as nullable integers, so 0/1 is not written as 0.0/1.0.
+
+    Reads only the domain's declaration, never a private row.
+    """
+    out = frame.copy()
+    for name, column in domain.items():
+        if name in out.columns and column.whole_numbers:
+            out[name] = out[name].round().astype("Int64")
+    return out
 
 
 def sizes(domain: dict[str, ColumnDomain]) -> dict[str, int]:

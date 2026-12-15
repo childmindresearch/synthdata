@@ -36,6 +36,7 @@ scored set is too, except for its row count, which is the real train row
 count; it is an evaluation input and is not released.
 """
 
+import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -70,18 +71,48 @@ def bound_contributions(
 ) -> pd.DataFrame:
     """At most ``max_rows`` rows per patient, chosen at random within each patient.
 
-    Every row gets a random number and a patient keeps its ``max_rows`` rows
-    with the smallest ones. Which of a patient's rows are kept depends on that
-    patient's rows alone, so adding or removing a patient changes at most
-    ``max_rows`` rows of the result. Without patient identifiers every row is
-    its own patient and all rows are kept.
+    Every row gets a number that depends only on the seed, its patient's
+    identifier and its place among that patient's rows (a keyed hash), and a
+    patient keeps its ``max_rows`` rows with the smallest ones. Which of a
+    patient's rows are kept therefore depends on that patient alone: adding
+    or removing a patient changes at most ``max_rows`` rows of the result and
+    no other patient's rows, which is what the mechanism's noise is scaled
+    to. (One random draw per row of the frame would not do: taking a patient
+    out would shift every later row's draw.) Without patient identifiers
+    every row is its own patient and all rows are kept.
     """
     if patient_ids is None:
         return frame
     ids = patient_ids.loc[frame.index]
-    draws = pd.Series(np.random.default_rng(seed).random(len(frame)), index=frame.index)
+    place = ids.groupby(ids.to_numpy()).cumcount().to_numpy()
+    draws = pd.Series(
+        [
+            int.from_bytes(
+                hashlib.blake2b(f"{seed}|{pid!r}|{k}".encode(), digest_size=8).digest(), "big"
+            )
+            for pid, k in zip(ids.to_numpy().tolist(), place.tolist(), strict=True)
+        ],
+        index=frame.index,
+        dtype="uint64",
+    )
     rank = draws.groupby(ids.to_numpy()).rank(method="first")
     return frame.loc[rank <= max_rows]
+
+
+def domain_path(cfg) -> str | None:
+    """The CSV that declares the public domain: its own file, or the variable schema."""
+    return cfg.generation.dp.domain_path or cfg.data.variable_schema_path
+
+
+def build_domain(cfg, dataset: Dataset, frame: pd.DataFrame | None = None) -> dict:
+    """The domain of the model frame's columns, from the schema or (no guarantee) the rows."""
+    dp = cfg.generation.dp
+    frame = model_frame(dataset) if frame is None else frame
+    if dp.domain == "schema":
+        return dp_domain.schema_domain(
+            list(frame.columns), dataset.variable_schema, domain_path(cfg), int(dp.n_bins)
+        )
+    return dp_domain.data_domain(frame, dataset.variable_schema, int(dp.n_bins))
 
 
 def scored_frame(raw: pd.DataFrame, dataset: Dataset, domain: dict, seed: int) -> pd.DataFrame:
@@ -136,14 +167,20 @@ def redraw_undeclared_missing(
     return out, count
 
 
-def release_frame(raw: pd.DataFrame, dataset: Dataset) -> pd.DataFrame:
+def release_frame(raw: pd.DataFrame, dataset: Dataset, domain: dict) -> pd.DataFrame:
     """The frame that is shared: original columns in train order, missing values kept."""
     first = [c for c in dataset.train_df.columns if c in raw.columns]
-    return raw[first + [c for c in raw.columns if c not in first]]
+    ordered = raw[first + [c for c in raw.columns if c not in first]]
+    return dp_domain.as_declared_types(ordered, domain)
 
 
 def guarantee_caveats(cfg, dataset: Dataset) -> list[str]:
-    """Settings of this run under which the stated guarantee does not hold end to end."""
+    """Settings of this run under which the stated guarantee does not hold end to end.
+
+    Each is a step outside the mechanism in which one private row can change
+    what the mechanism is given for other rows. Any entry here sets
+    ``end_to_end_guarantee`` to false in the privacy record.
+    """
     dp, data = cfg.generation.dp, cfg.data
     caveats = []
     if dp.domain == "data":
@@ -151,28 +188,40 @@ def guarantee_caveats(cfg, dataset: Dataset) -> list[str]:
             "The domain (levels, ranges, decimals) was read from the private rows "
             "(generation.dp.domain: data): no end-to-end guarantee."
         )
-    if dp.privacy_unit == "row" and dataset.patient_ids is not None:
-        caveats.append(
-            "The guarantee is per row; a patient with several rows is protected less "
-            "(k rows: k-squared times the zCDP budget)."
-        )
     if data.outlier_zscore_threshold is not None and data.outlier_columns:
         caveats.append(
             "Outlier masking (data.outlier_zscore_threshold) uses the mean and standard "
             "deviation of the private rows, so one row can change how others are encoded."
         )
+    if data.remap_binary_one_two:
+        caveats.append(
+            "data.remap_binary_one_two shifts a column when all of its values are 1 or 2, "
+            "so one row can change how the whole column is encoded."
+        )
+    return caveats
+
+
+def guarantee_notes(cfg, dataset: Dataset) -> list[str]:
+    """What a reader of the privacy record should know that does not break the guarantee."""
+    dp = cfg.generation.dp
+    notes = []
+    if dp.privacy_unit == "row" and dataset.patient_ids is not None:
+        notes.append(
+            "The guarantee is per row; a patient with several rows is protected less "
+            "(k rows: k-squared times the zCDP budget)."
+        )
     indicators = cfg.imputation.missing_indicators
     if cfg.imputation.enabled and indicators.enabled and isinstance(indicators.blocks, str):
-        caveats.append(
+        notes.append(
             "Missing blocks were found from the private rows (missing_indicators.blocks: "
             "auto); they only shape the flags of the scored copy, not the release."
         )
     if not dataset.indicator_only_values.empty and len(dataset.indicator_only_values.columns):
-        caveats.append(
+        notes.append(
             "Which columns keep only a flag in the scored copy was decided from the private "
             "rows' missing shares; the release holds their values and is not affected."
         )
-    return caveats
+    return notes
 
 
 def generate_dp(
@@ -188,12 +237,7 @@ def generate_dp(
     """Fit ``mechanism`` at ``epsilon`` once; return the scored frame, the release and a report."""
     dp = cfg.generation.dp
     frame = model_frame(dataset)
-    if dp.domain == "schema":
-        domain = dp_domain.schema_domain(
-            list(frame.columns), dataset.variable_schema, cfg.data.variable_schema_path, dp.n_bins
-        )
-    else:
-        domain = dp_domain.data_domain(frame, dataset.variable_schema, dp.n_bins)
+    domain = build_domain(cfg, dataset, frame)
 
     rows_per_unit = 1
     if dp.privacy_unit == "patient" and dataset.patient_ids is not None:
@@ -229,8 +273,9 @@ def generate_dp(
         part.columns = names
         part, redrawn[which] = redraw_undeclared_missing(part, domain, seed + which)
         sets[which] = dp_domain.decode(part, domain, seed + which)
-    release = release_frame(sets[RELEASE], dataset)
+    release = release_frame(sets[RELEASE], dataset, domain)
     scored = scored_frame(sets[SCORED], dataset, domain, seed)
+    caveats = guarantee_caveats(cfg, dataset)
     report |= {
         "mechanism": mechanism,
         "epsilon": float(epsilon),
@@ -241,7 +286,8 @@ def generate_dp(
         "n_bins": int(dp.n_bins),
         "release_rows": len(release),
         "release_cells_redrawn": redrawn[RELEASE],
-        "end_to_end_guarantee": dp.domain == "schema",
-        "caveats": guarantee_caveats(cfg, dataset),
+        "end_to_end_guarantee": not caveats,
+        "caveats": caveats,
+        "notes": guarantee_notes(cfg, dataset),
     }
     return scored, release, report

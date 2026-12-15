@@ -900,6 +900,11 @@ class DPConfig:
     #: rows, which voids the guarantee and is recorded as such; for trying the
     #: generators out only.
     domain: str = "schema"
+    #: The CSV that declares the domain (columns ``column``, ``levels``, ``min``,
+    #: ``max``, ``decimals``, ``nullable``). None reads the fields from the
+    #: variable schema file itself. A file of its own leaves the schema file,
+    #: and with it the imputation cache and earlier experiments, untouched.
+    domain_path: str | None = None
     #: Equal-width bins of a continuous column over its declared range. A
     #: modelling choice, not from the papers (they take discretised data):
     #: more bins keep more detail and spread the noise over more cells.
@@ -930,6 +935,16 @@ class DPConfig:
         ]
 
     def validate(self) -> None:
+        # YAML reads 1e-9 (no dot) as text: store numbers as numbers.
+        try:
+            self.epsilons = [float(e) for e in self.epsilons]
+            self.delta = float(self.delta)
+            self.max_rows_per_patient = int(self.max_rows_per_patient)
+            self.n_bins = int(self.n_bins)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "generation.dp: epsilons, delta, max_rows_per_patient and n_bins must be numbers"
+            ) from exc
         unknown = sorted(set(self.mechanisms) - {"mst", "aim"})
         if unknown:
             raise ValueError(f"generation.dp.mechanisms: unknown {unknown}; use mst and/or aim")

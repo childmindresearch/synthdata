@@ -134,14 +134,61 @@ def test_the_error_for_an_undeclared_level_does_not_quote_the_value():
     assert "rare-value" not in str(error.value)
 
 
-def test_numbers_and_their_text_are_one_level():
+def test_whole_and_decimal_spellings_of_a_number_are_one_level():
     column = ColumnDomain("flag", "levels", levels=[0, 1], nullable=True, numeric=True)
 
-    codes = column.encode(pd.Series([0, 1.0, "1", np.nan], dtype=object))
+    codes = column.encode(pd.Series([0, 1.0, np.int64(1), np.nan], dtype=object))
 
     assert codes.tolist() == [0, 1, 1, 2]
     decoded = column.decode(codes, np.random.default_rng(0))
     assert decoded.iloc[:3].tolist() == [0.0, 1.0, 1.0] and np.isnan(decoded.iloc[3])
+
+
+def test_text_codes_are_compared_as_text():
+    # "01" is not "1", and the text "1" is not the number 1: an undeclared
+    # code must stop the run, not pass as its look-alike.
+    column = ColumnDomain("code", "levels", levels=["01", "1"], nullable=False)
+    assert column.encode(pd.Series(["1", "01"])).tolist() == [1, 0]
+    with pytest.raises(DomainError, match="different levels"):
+        column.encode(pd.Series(["1e0"]))
+    numbers = ColumnDomain("flag", "levels", levels=[0, 1], nullable=False, numeric=True)
+    with pytest.raises(DomainError):
+        numbers.encode(pd.Series(["1"], dtype=object))
+
+
+def test_a_short_numeric_range_clips_and_rounds_like_a_long_one():
+    column = dp_domain._numeric_column("score", 0, 10, 0, nullable=False, n_bins=16)
+    assert column.kind == "levels" and column.grid and column.levels == list(range(11))
+
+    codes = column.encode(pd.Series([11, -1, 3.4, 3.6, 10]))
+
+    assert codes.tolist() == [10, 0, 3, 4, 10]
+    assert column.whole_numbers
+
+
+def test_a_range_that_does_not_start_on_its_grid_is_binned():
+    # min 0.5 with whole-number values has no grid of recordable values.
+    column = dp_domain._numeric_column("x", 0.5, 10.5, 0, nullable=False, n_bins=16)
+    assert column.kind == "bins"
+    tenths = dp_domain._numeric_column("y", 0.5, 1.5, 1, nullable=False, n_bins=16)
+    assert tenths.kind == "levels" and len(set(tenths.levels)) == 11
+
+
+def test_whole_number_columns_are_released_as_integers():
+    domain = {
+        "flag": ColumnDomain("flag", "levels", levels=[0, 1], nullable=True, numeric=True),
+        "age": ColumnDomain("age", "bins", low=18, high=90, n_bins=8, decimals=0),
+        "lab": ColumnDomain("lab", "bins", low=0, high=4, n_bins=8, decimals=2),
+        "sex": ColumnDomain("sex", "levels", levels=["F", "M"]),
+    }
+    codes = pd.DataFrame({"flag": [0, 1, 2], "age": [0, 8, 3], "lab": [1, 2, 8], "sex": [0, 1, 2]})
+
+    out = dp_domain.as_declared_types(dp_domain.decode(codes, domain, seed=0), domain)
+
+    assert str(out["flag"].dtype) == "Int64" and out["flag"].tolist()[:2] == [0, 1]
+    assert out["flag"].isna().tolist() == [False, False, True]
+    assert str(out["age"].dtype) == "Int64" and pd.isna(out["age"][1])
+    assert out["lab"].dtype == float and out["sex"].dtype == object
 
 
 def test_levels_round_trip_exactly():

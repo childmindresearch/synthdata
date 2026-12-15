@@ -346,6 +346,12 @@ def run_generation(
         raise RuntimeError(
             "Dataset must be imputed before generation (run synthdata.imputation.run_imputation first)"
         )
+    if cfg.generation.dp.enabled and not _worker:
+        # An incomplete public domain stops the run here, before any model is
+        # fitted, not hours later as one skipped model. Reads no data.
+        from synthdata.generation import dp_backend
+
+        dp_backend.build_domain(cfg, dataset)
     if cfg.generation.hpo.enabled and dataset.tuning_index.empty:
         raise RuntimeError(
             "generation.hpo.enabled needs a tuning split to score candidates on; set "

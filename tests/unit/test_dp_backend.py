@@ -199,8 +199,81 @@ def test_data_domain_and_row_unit_are_recorded_as_caveats(clinic, fake_runner):
 
     assert len(fake_runner[0]["train"]) == len(dataset.train_df)
     assert report["end_to_end_guarantee"] is False
-    text = " ".join(report["caveats"])
-    assert "read from the private rows" in text and "per row" in text
+    assert "read from the private rows" in " ".join(report["caveats"])
+    # A per-row unit is a weaker statement, not a broken one: a note.
+    assert "per row" in " ".join(report["notes"])
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"remap_binary_one_two": True},
+        {"outlier_zscore_threshold": 4.0, "outlier_columns": ["BMI"]},
+    ],
+)
+def test_preprocessing_that_reads_across_rows_clears_the_guarantee_flag(
+    clinic, fake_runner, setting
+):
+    cfg, dataset = clinic
+    _, _, clean = dp_backend.generate_dp(cfg, dataset, "mst", 1.0, 50, seed=7)
+    assert clean["end_to_end_guarantee"] is True and clean["caveats"] == []
+
+    for key, value in setting.items():
+        setattr(cfg.data, key, value)
+    _, _, report = dp_backend.generate_dp(cfg, dataset, "mst", 1.0, 50, seed=7)
+
+    assert report["end_to_end_guarantee"] is False and len(report["caveats"]) == 1
+
+
+def test_a_patients_kept_rows_do_not_depend_on_other_patients():
+    # The noise is scaled to "one patient changes at most k rows": taking a
+    # patient out must leave every other patient's kept rows as they were.
+    ids = pd.Series(np.repeat(np.arange(10), 4))
+    frame = pd.DataFrame({"x": np.arange(40)})
+
+    kept = dp_backend.bound_contributions(frame, ids, 1, seed=0)
+    assert len(kept) == 10
+    for gone in range(10):
+        rest = frame.loc[ids != gone]
+        without = dp_backend.bound_contributions(rest, ids, 1, seed=0)
+        assert set(kept.index) - set(without.index) == set(kept.index[ids[kept.index] == gone])
+        assert set(without.index) <= set(kept.index)
+    # Not always a patient's first row, and another seed picks other rows.
+    assert (kept.index % 4 != 0).any()
+    assert set(dp_backend.bound_contributions(frame, ids, 1, seed=1).index) != set(kept.index)
+
+
+def test_numbers_written_as_text_in_the_config_are_read_as_numbers(tmp_path):
+    # YAML reads 1e-9 (no dot) as text.
+    overrides = {"generation": {"dp": {"enabled": True, "delta": "1e-9", "epsilons": ["2"]}}}
+    cfg = load_config(render_config(tmp_path, overrides))
+    assert cfg.generation.dp.delta == 1e-9 and cfg.generation.dp.epsilons == [2.0]
+
+
+def test_an_incomplete_domain_stops_the_run_before_any_fit(clinic, fake_runner, tmp_path):
+    cfg, dataset = clinic
+    schema = pd.read_csv(cfg.data.variable_schema_path, dtype=str, keep_default_na=False)
+    schema.loc[schema["column"] == "BMI", ["min", "max"]] = ""
+    partial = tmp_path / "domain.csv"
+    schema.to_csv(partial, index=False)
+    cfg.generation.dp.domain_path = str(partial)
+
+    with pytest.raises(dp_domain.DomainError, match="BMI: continuous, needs min and max"):
+        run_generation(cfg, dataset)
+    assert fake_runner == []
+
+
+def test_a_domain_file_of_its_own_is_fingerprinted_by_content(clinic, tmp_path):
+    cfg, _ = clinic
+    in_schema = record.unit_settings(cfg, "mst_eps1")
+    own = tmp_path / "domain.csv"
+    own.write_bytes(Path(cfg.data.variable_schema_path).read_bytes())
+    cfg.generation.dp.domain_path = str(own)
+    first = record.unit_settings(cfg, "mst_eps1")
+    assert first != in_schema and "domain_path" not in first["model"]
+
+    own.write_text(own.read_text().replace("18,79", "18,90"))
+    assert record.unit_settings(cfg, "mst_eps1") != first
 
 
 def test_pipeline_writes_scored_set_release_and_privacy_record(clinic, fake_runner, mocker):

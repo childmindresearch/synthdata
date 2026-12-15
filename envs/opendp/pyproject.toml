@@ -16,7 +16,7 @@
 # "insufficient budget for query" on most tables of more than about ten
 # columns (a rounding error in the budget bookkeeping, OpenDP issue 2789; it
 # raises and spends no extra budget). Move the pin to the first stable release
-# that runs tests/integration/test_sidecar_generators.py, and re-run the
+# that runs tests/integration/test_dp_generators.py, and re-run the
 # checks in docs/verification.md (rows aim and mst) when it moves.
 [project]
 name = "synthdata-opendp"

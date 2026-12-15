@@ -37,7 +37,7 @@ OPENDP_PROBE = (
 
 
 class EnvPreflightError(RuntimeError):
-    """A generator environment is missing, out of date or cannot import torch."""
+    """A generator environment is missing, out of date or cannot import its packages."""
 
 
 @dataclass
@@ -115,7 +115,7 @@ def check_env(env: SidecarEnv, *, sync: bool = True, uv: str | None = None) -> s
             else f"; run `uv sync --project {env.env_dir}` or set compute.sync_envs: true"
         )
         raise EnvPreflightError(
-            f"{env.model}: cannot import torch in {env.env_dir}{hint}:\n"
+            f"{env.model}: cannot import its packages in {env.env_dir}{hint}:\n"
             f"{_tail(probe.stderr or probe.stdout)}"
         )
     try:
