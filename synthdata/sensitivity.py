@@ -432,6 +432,12 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule("evaluation", "syntheval_preset.json", AGGREGATE, "The SynthEval metrics that ran"),
     Rule("evaluation", "*.lock", NO_DATA, "Lock file", export=False),
+    Rule(
+        "evaluation",
+        "feature_importance.csv",
+        REAL_DETAIL,
+        "Importance of every feature to predictive models, by column name",
+    ),
     # Named one by one: a new table is unclassified until someone decides its tier.
     *(
         Rule("evaluation", name, AGGREGATE, "Metric table: one value per model and metric")
@@ -440,6 +446,8 @@ RULES: tuple[Rule, ...] = (
             "combined_evaluation.csv",
             "fairness_gaps.csv",
             "fairness_gaps_by_group.csv",
+            "feature_importance_agreement.csv",
+            "feature_importance_ceiling.csv",
             "metric_directions.csv",
             "ovr_per_class.csv",
             "primary_metrics.csv",
