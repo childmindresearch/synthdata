@@ -189,7 +189,10 @@ def run_evaluation(
         )
 
     log_disparity_reports = custom_eval.run_log_disparity_evaluation(
-        selected_datasets, dataset, eval_cfg.log_disparity, eval_cfg.custom
+        selected_datasets,
+        dataset,
+        eval_cfg.log_disparity,
+        eval_cfg.custom,
     )
 
     tstr_result = custom_eval.run_tstr_evaluation(
@@ -215,6 +218,22 @@ def run_evaluation(
     privacy_attacks_table = (privacy_result or {}).get("attacks")
     _write_or_remove(privacy_attacks_table, output_dir / "privacy_attacks.csv", index=False)
     privacy_subgroups_table = (privacy_result or {}).get("subgroups")
+    if privacy_subgroups_table is not None and not privacy_subgroups_table.empty:
+        # Every group with its exact patient counts stays inside the data
+        # environment (real-detail tier). privacy_subgroups.csv is a shareable
+        # (aggregate-tier) file, so it lists only the groups with at least
+        # disclosure.min_cell_count patients on both sides: a smaller group is
+        # neither counted nor named. Such a group has no AUC either
+        # (SUBGROUP_MIN_PATIENTS), so no score is lost.
+        from synthdata.sensitivity import drop_small_groups
+
+        privacy_subgroups_table.to_csv(output_dir / "privacy_subgroups_detail.csv", index=False)
+        privacy_subgroups_table = drop_small_groups(
+            privacy_subgroups_table,
+            ["n_train_patients", "n_test_patients"],
+            cfg.disclosure.min_cell_count,
+        )
+        privacy_result["subgroups"] = privacy_subgroups_table
     _write_or_remove(privacy_subgroups_table, output_dir / "privacy_subgroups.csv", index=False)
 
     fairness_gap_result = custom_eval.run_fairness_gap_evaluation(

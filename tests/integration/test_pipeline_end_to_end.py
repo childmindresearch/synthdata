@@ -717,3 +717,116 @@ def test_arf_and_its_search_run_with_delta_held_at_arfpys_default(indicator_only
     assert len(trials) == indicator_only_run.cfg.generation.hpo.n_trials
     assert all(t.state == optuna.trial.TrialState.COMPLETE for t in trials)
     assert all("delta" not in t.params for t in trials)
+
+
+# ---------------------------------------------------------------------------
+# Sensitivity tiers and the export
+# ---------------------------------------------------------------------------
+
+
+def _experiment(pipeline_run):
+    from synthdata.experiment import load_experiment
+
+    return load_experiment(pipeline_run.cfg)
+
+
+def test_every_output_file_has_a_sensitivity_tier(pipeline_run):
+    """A new output file needs a rule in synthdata/sensitivity.py, or this fails."""
+    from synthdata import sensitivity
+
+    written = pd.read_csv(
+        pipeline_run.experiments_dir
+        / f"exp_v_{pipeline_run.experiment_id}"
+        / sensitivity.INDEX_FILENAME
+    )
+    assert list(written.columns) == sensitivity.INDEX_COLUMNS
+    assert sensitivity.UNCLASSIFIED not in set(written["tier"])
+    assert set(written["tier"]) == set(sensitivity.TIERS)
+
+    # Listed afresh, so files other tests added to this run are covered too.
+    folders = sensitivity.area_folders(
+        pipeline_run.cfg, _experiment(pipeline_run), pipeline_run.data_dir
+    )
+    index = sensitivity.build_index(folders)
+    unclassified = index[index["tier"] == sensitivity.UNCLASSIFIED]
+    assert unclassified.empty, unclassified[["area", "file"]].to_string()
+    listed = {
+        (Path(folder) / file).resolve()
+        for folder, file in zip(index["folder"], index["file"], strict=True)
+    }
+    on_disk = {
+        path.resolve()
+        for top in ("data", "output")
+        for path in (pipeline_run.root / top).rglob("*")
+        if path.is_file()
+    }
+    assert on_disk - listed == set(), sorted(map(str, on_disk - listed))[:10]
+
+    tier = index.set_index(["area", "file"])["tier"]
+    assert tier["data", "train.csv"] == sensitivity.REAL_ROWS
+    assert tier["generation", f"released/{DATASETS[0]}.csv"] == sensitivity.SYNTHETIC_ROWS
+    assert tier["imputation", "missing_blocks.csv"] == sensitivity.REAL_DETAIL
+    assert tier["imputation", "missing_blocks_summary.csv"] == sensitivity.AGGREGATE
+    assert tier["evaluation", "report.md"] == sensitivity.AGGREGATE
+
+
+def test_report_file_index_shows_tiers(pipeline_run):
+    report = (pipeline_run.evaluation_dir / "report.md").read_text()
+    index = report.split("## 7. File index")[1]
+    assert "| File | Tier | What it holds |" in index
+    assert re.search(r"\| \[train.csv\]\([^)]+\) \| `real-rows` \|", index)
+    assert "| [combined_evaluation.csv](combined_evaluation.csv) | `aggregate` |" in index
+    rows = [line for line in index.splitlines() if line.startswith("| [")]
+    assert rows and all(re.search(r"\| `[a-z-]+` \|", line) for line in rows), rows
+
+
+def test_export_takes_the_shareable_files_and_a_report_without_plots(pipeline_run, tmp_path):
+    from synthdata import sensitivity
+
+    dest = tmp_path / "export"
+    copied = sensitivity.export(
+        pipeline_run.cfg, _experiment(pipeline_run), dest, data_dir=pipeline_run.data_dir
+    )
+    assert set(copied["tier"]) == {sensitivity.AGGREGATE, sensitivity.NO_DATA}
+    exported = {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()}
+    assert {
+        "evaluation/report.md",
+        "evaluation/combined_evaluation.csv",
+        "imputation/data_readiness.csv",
+        "imputation/missing_blocks_summary.csv",
+        "plots/evaluation/metrics_utility.png",
+        "sensitivity_index.csv",
+    } <= exported
+    # No rows, no per-level table, no figure of a real column, no cache.
+    assert not [name for name in exported if name.startswith("data/") and name.endswith(".csv")]
+    assert not [name for name in exported if re.fullmatch(r"generation/[^/]+\.csv", name)]
+    assert not [
+        name
+        for name in exported
+        if name.startswith(("generation/released/", "plots/generation/"))
+        and name.endswith((".png", ".csv"))
+        and "column_differences" not in name
+    ]
+    assert not {"imputation/missing_blocks.csv", "data/split_report.csv"} & exported
+    assert not [name for name in exported if "synthcity_workspace" in name]
+
+    report = (dest / "evaluation" / "report.md").read_text()
+    targets = re.findall(r"\]\(([^)#\s]+)\)", report)
+    broken = [t for t in targets if "://" not in t and not (dest / "evaluation" / t).exists()]
+    assert targets and not broken, broken
+    assert "_Figure not exported: column distributions_" in report
+    assert "split_report.csv (not exported)" in report
+    assert "![metrics utility](../plots/evaluation/metrics_utility.png)" in report
+    for card in (dest / "evaluation" / "model_cards").glob("*.md"):
+        for target in re.findall(r"\]\(([^)#\s]+)\)", card.read_text()):
+            assert "://" in target or (card.parent / target).exists(), (card.name, target)
+
+
+def test_shared_subgroup_table_lists_no_small_group(pipeline_run):
+    minimum = pipeline_run.cfg.disclosure.min_cell_count
+    counts = ["n_train_patients", "n_test_patients"]
+    shared = pd.read_csv(pipeline_run.evaluation_dir / "privacy_subgroups.csv")
+    exact = pd.read_csv(pipeline_run.evaluation_dir / "privacy_subgroups_detail.csv")
+    assert (shared[counts] >= minimum).all().all()
+    kept = exact[(exact[counts] >= minimum).all(axis=1)]
+    assert len(shared) == len(kept)

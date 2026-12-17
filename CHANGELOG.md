@@ -4,6 +4,34 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.43.0 (2026-12-13)
+
+Every output file now has a sensitivity tier, and the files meant to leave the data environment no longer show small counts or rare level names. No metric, rank or synthetic dataset changes; results stay comparable and no golden re-record is needed. A resumed experiment gets a second `config_snapshot_<hash>.json`, because the config has a new section.
+
+### Added
+
+- **Sensitivity tiers** (`synthdata/sensitivity.py`): each kind of output file is `real-rows`, `synthetic-rows`, `real-detail`, `aggregate` or `no-data`. Every stage ends by writing **`sensitivity_index.csv`** (one row per file: area, path, tier, what it holds); after `synthdata-impute` it is in the imputation folder, from generation on next to `manifest.json`. The file index of `report.md` has a tier column. A file no rule covers is listed as `unclassified`, logged and treated as real rows.
+- **`synthdata-export`**: copies the files up to a tier (default `aggregate`) into one folder, with `report.md` and the model cards rewritten so that a figure or link whose file stayed behind reads as plain text. `--list` prints every file's tier. Rows are never copied.
+- **`disclosure.min_cell_count`** (default 5): the smallest count of real rows the `aggregate` files show exactly. Set it to your data environment's output rule.
+- **`data_readiness_levels.csv`**: the levels behind the readiness findings with exact row counts (stays in the data environment).
+- **`missing_blocks_summary.csv`**: the missingness patterns without the rules' values or small counts, for sharing. `missing_blocks.csv` has a new `rule_columns` column.
+- **`privacy_subgroups_detail.csv`**: every protected group with its exact patient counts (stays in the data environment).
+
+### Changed
+
+- **`data_readiness.csv`** names no level any more: the `action` of `rare_categories`, `unseen_category` and `small_group` rows no longer lists levels or per-level counts, `small_group` shows `<5` for a smaller count, and `near_zero_variance` shows a lower bound when the exact ratio would reveal a count under 5.
+- **`data_readiness.csv` and `missing_blocks_summary.csv`** also hide a share that gives a small count away next to its total (2 rows observed out of 1000): the readiness value becomes a bound such as `>0.995`, the summary cell is blank. Exact 0 and 1 are still shown.
+- **`privacy_subgroups.csv`** and the report's group list leave out a protected group with fewer than 5 patients in train or in test. Such a group has no AUC, so no score is lost.
+- **`missing_blocks.csv`** has two more columns, `whole_rows` and `n_rows` (the exact counts behind its shares), which the summary uses to decide what to blank.
+- **`report.md`**: the split table pools levels with fewer than 5 rows in a split into one unnamed line. `split_report.csv` is unchanged.
+- **TabularARGN, CDTD and the Desbordante step of `synthdata-profile` and `synthdata-dependencies`** get their copy of the training rows under `<data_dir>/scratch/` instead of the system temp folder, and the next fit removes copies that a killed run on the same machine left behind. These steps now need write access to `data.data_dir`; the error says so when it is missing.
+- **Files left by an earlier version**: a `data_readiness.csv`, `privacy_subgroups.csv` or `report.md` written before this version is listed as `real-detail` and not exported until its stage is run again.
+
+### Not changed, on purpose
+
+- Plots of real columns and the log-disparity pages still draw every level, value and count; they are labelled `real-detail` instead of being pooled or masked, since that would hide the rare-level and small-subgroup failures they exist to show.
+- Small-count suppression hides the count itself only. A count can sometimes still be worked out from a total, so check an export against your data environment's rules (see the manual, "What is safe to share", and `docs/verification.md`, "Output disclosure").
+
 ## 0.42.0 (2026-12-10)
 
 Four imputation fixes from the 2026-12-09 pipeline review. Imputed data changes, so the imputation cache is rebuilt on the next run, results need a new experiment id and the golden run needs re-recording. Reasons and evidence are in `docs/verification.md` (Imputation table).

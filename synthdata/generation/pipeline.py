@@ -57,6 +57,18 @@ logger = get_logger(__name__)
 FAILURES_FILE = "generation_failures.json"
 
 
+def sidecar_scratch_dir(dataset: Dataset) -> Path:
+    """Where the separate-environment generators get their copy of the train rows.
+
+    Under the dataset's data folder (``<data_dir>/scratch``), which already
+    holds the real rows, rather than the system temp folder (see
+    ``synthdata.generation.sidecar``).
+    """
+    from synthdata.generation import sidecar
+
+    return sidecar.scratch_dir_for(dataset.data_dir)
+
+
 def read_failures(output_dir) -> dict[str, str]:
     """Models that failed in the latest generation run of ``output_dir`` (empty if none)."""
     path = Path(output_dir) / FAILURES_FILE
@@ -979,6 +991,7 @@ def run_generation(
                 params=gen_cfg.tabularargn.params,
                 sample_params=gen_cfg.tabularargn.sample_params,
                 class_prior=class_prior,
+                scratch_dir=sidecar_scratch_dir(dataset),
             ),
         )
 
@@ -1006,6 +1019,7 @@ def run_generation(
                 sample_params=cdtd_cfg.sample_params,
                 class_prior=class_prior,
                 pool_factor=cdtd_cfg.pool_factor,
+                scratch_dir=sidecar_scratch_dir(dataset),
             ),
         )
 

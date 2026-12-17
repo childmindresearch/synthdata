@@ -23,6 +23,7 @@ from synthdata.experiment import start_experiment
 from synthdata.generation import run_generation
 from synthdata.generation.pipeline import FAILURES_FILE, needs_imputed_data, read_failures
 from synthdata.generation.record import record_path
+from synthdata.sensitivity import write_index_safely
 from synthdata.utils import get_logger, set_global_seed
 
 logger = get_logger("run_generation")
@@ -118,6 +119,7 @@ def main() -> None:
             else {}
         ),
     )
+    write_index_safely(cfg, experiment, dataset.data_dir)
     if not synthetic_datasets:
         raise SystemExit(
             f"No synthetic dataset was generated; see {FAILURES_FILE} and the log for the errors."
