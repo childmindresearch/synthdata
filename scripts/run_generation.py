@@ -16,6 +16,7 @@ Requires imputed data (run `synthdata-impute` first).
 import argparse
 from pathlib import Path
 
+from synthdata import layout
 from synthdata.config import NO_GENERATOR_MESSAGE, load_config
 from synthdata.data import load_dataset, load_imputed_splits
 from synthdata.evaluation.tstr import tstr_xgb_params
@@ -24,11 +25,12 @@ from synthdata.generation import run_generation
 from synthdata.generation.pipeline import FAILURES_FILE, needs_imputed_data, read_failures
 from synthdata.generation.record import record_path
 from synthdata.sensitivity import write_index_safely
-from synthdata.utils import get_logger, set_global_seed
+from synthdata.utils import get_logger, one_archive_run, set_global_seed, superseded_folders
 
 logger = get_logger("run_generation")
 
 
+@one_archive_run
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Generate synthetic data via synthcity + TabPFN + TabPFGen, with optional Optuna HPO."
@@ -108,9 +110,19 @@ def main() -> None:
         "generation",
         artifacts={
             "synthetic_data_dir": str(experiment.generation_dir),
+            "released_dir": str(experiment.released_dir),
             "generation_record": str(record_path(experiment.generation_dir)),
             "models": sorted(synthetic_datasets),
             "failed_models": sorted(failures),
+            # Where this run moved what it replaced (sets fitted again, an
+            # earlier run's failures list, figures drawn again).
+            "superseded": sorted(
+                {
+                    str(folder)
+                    for root in (experiment.generation_dir, experiment.plots_dir)
+                    for folder in superseded_folders(root)
+                }
+            ),
         },
         n_models=len(synthetic_datasets),
         **(
@@ -120,6 +132,18 @@ def main() -> None:
         ),
     )
     write_index_safely(cfg, experiment, dataset.data_dir)
+    released = experiment.released_dir.relative_to(layout.archive_root(experiment.generation_dir))
+    sets_archived = any(
+        (folder / released).is_dir() for folder in superseded_folders(experiment.generation_dir)
+    )
+    if experiment.report_path.exists() and sets_archived:
+        # A set was fitted again or dropped: its shareable copy is in the archive.
+        logger.warning(
+            "%s is the report of the evaluation before this generation run: it describes the "
+            "earlier sets, and links to files this run archived no longer open. Run "
+            "`synthdata-evaluate` for a report of the current sets.",
+            experiment.report_path,
+        )
     if not synthetic_datasets:
         raise SystemExit(
             f"No synthetic dataset was generated; see {FAILURES_FILE} and the log for the errors."

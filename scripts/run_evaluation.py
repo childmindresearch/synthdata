@@ -24,7 +24,13 @@ from synthdata.evaluation.combine import simple_rank_summary
 from synthdata.evaluation.tstr import tstr_xgb_params
 from synthdata.experiment import load_experiment
 from synthdata.sensitivity import write_index_safely
-from synthdata.utils import get_logger, set_global_seed, split_replicate_name
+from synthdata.utils import (
+    get_logger,
+    one_archive_run,
+    set_global_seed,
+    split_replicate_name,
+    superseded_folders,
+)
 
 logger = get_logger("run_evaluation")
 
@@ -59,6 +65,7 @@ def _load_synthetic_datasets(cfg, reference) -> dict:
     return datasets
 
 
+@one_archive_run
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Evaluate synthetic data with synthcity + SynthEval + custom fairness metrics."
@@ -193,6 +200,14 @@ def main() -> None:
             "combined_table": str(Path(cfg.evaluation.output_dir) / "combined_evaluation.csv"),
             "artifact_manifest": extras["artifact_manifest"],
             **({"report": extras["report_path"]} if "report_path" in extras else {}),
+            # Where the outputs of an earlier evaluation of this experiment went.
+            "superseded": sorted(
+                {
+                    str(folder)
+                    for root in (experiment.evaluation_dir, experiment.plots_dir)
+                    for folder in superseded_folders(root)
+                }
+            ),
         },
         n_models=len(synthetic_datasets),
         external_datasets=external_info,

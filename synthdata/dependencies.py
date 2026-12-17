@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from synthdata.utils import get_logger
+from synthdata.utils import get_logger, versioned_write
 
 logger = get_logger(__name__)
 
@@ -433,9 +433,11 @@ def save_dependencies_report(
     table, tables = dependencies_table(train, holdout, categorical, ucc_columns, **options)
     folder = Path(output_dir or imputation_output_dir(cfg))
     folder.mkdir(parents=True, exist_ok=True)
-    table.to_csv(folder / DEPENDENCIES_FILENAME, index=False)
+    with versioned_write(folder / DEPENDENCIES_FILENAME, folder) as draft:
+        table.to_csv(draft, index=False)
     for name, frame in tables.items():
-        frame.to_parquet(folder / f"dependencies_{name}.parquet", index=False)
+        with versioned_write(folder / f"dependencies_{name}.parquet", folder) as draft:
+            frame.to_parquet(draft, index=False)
     logger.info(
         "Dependencies: %s. Review %s; every pair and rule is in dependencies_*.parquet.",
         table.groupby(["kind", "action"]).size().to_dict(),

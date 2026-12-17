@@ -19,9 +19,10 @@ import pandas as pd
 from synthdata.config import load_config
 from synthdata.data import load_dataset
 from synthdata.dependencies import add_report_arguments, report_options, save_dependencies_report
-from synthdata.utils import set_global_seed
+from synthdata.utils import one_archive_run, set_global_seed
 
 
+@one_archive_run
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("--config", required=True, help="Path to the YAML config file.")

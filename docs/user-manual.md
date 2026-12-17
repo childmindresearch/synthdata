@@ -38,10 +38,10 @@ The pipeline runs as four commands, in this order:
 
 | Command | What it does | Main outputs |
 | --- | --- | --- |
-| `synthdata-impute` | Loads the data, splits it by patient into train, tuning and holdout, fills missing values | Split CSVs under `data_dir`, each imputation run in its own subfolder, validation and drift reports under `output/<name>/imputation/` |
-| `synthdata-generate` | Tunes and trains each generator, writes synthetic datasets | One CSV per model under `generation.output_dir` |
+| `synthdata-impute` | Loads the data, splits it by patient into train, tuning and holdout, fills missing values | Split CSVs under `data_dir`, each imputation run in its own subfolder, validation and drift reports under `output/<name>/data_v_<version>/dataset/reports/` |
+| `synthdata-generate` | Tunes and trains each generator, writes synthetic datasets | One CSV per model in the experiment's `generation/` folder, the copies to share in `released/` |
 | `synthdata-evaluate` | Scores every synthetic dataset on the holdout, ranks them | `combined_evaluation.csv`, `report.md` |
-| `synthdata-plot` | Draws every figure and rewrites `report.md` with them embedded | PNG/HTML figures under `plots.output_dir` |
+| `synthdata-plot` | Draws every figure and rewrites `report.md` with them embedded | PNG/HTML figures in the experiment's `plots/` folder |
 | `synthdata-export` | Copies the output files that may leave the data environment into one folder (see [What is safe to share](#what-is-safe-to-share)) | A folder with the shareable files and their `sensitivity_index.csv` |
 
 Every command takes the same `--config path/to/config.yaml`. That single YAML file is the source of truth for a run.
@@ -100,10 +100,10 @@ uv run synthdata-plot     --config configs/config_hepatitis.yaml
 `--plot` draws that stage's figures as it goes, and the evaluate stage rewrites the report with them, so `synthdata-plot` is only needed to redraw figures later (after changing `plots` settings, or for a stage run without `--plot`). `uv run synthdata-run --config configs/config_hepatitis.yaml` runs the first three commands in one go, with `--plot`, and keeps a log; see [Long runs and remote machines](#long-runs-and-remote-machines). When the last command finishes, open:
 
 ```
-output/hepatitis/evaluation/data_v_1.0/exp_v_0.1/report.md
+output/hepatitis/data_v_1.0/exp_v_0.1/report.md
 ```
 
-`data_v_1.0` comes from `data.version` and `exp_v_0.1` from `experiment.id`. Read [section 10](#10-reading-reportmd) to understand what you see. To make the first run faster, set `generation.hpo.enabled: false` (models train with library defaults) or shorten `generation.synthcity.names` to two or three models.
+`data_v_1.0` comes from `data.version` and `exp_v_0.1` from `experiment.id`; everything that experiment produced is in that one folder ([section 11](#11-experiments-caching-and-reproducibility)). Read [section 10](#10-reading-reportmd) to understand what you see. To make the first run faster, set `generation.hpo.enabled: false` (models train with library defaults) or shorten `generation.synthcity.names` to two or three models.
 
 ## 4. The config file
 
@@ -164,7 +164,7 @@ The three example configs are templates, not defaults for your data:
 <output root>/logs/<UTC time>_run.log      for example output/sim/logs/20261010T080000Z_run.log
 ```
 
-`<output root>` is the folder above `generation.output_dir`. Logs sit next to the stage folders, not inside an experiment, so a run that fails before generation still has its log.
+`<output root>` is `output_dir` in the config. Logs sit next to the data-version folders, not inside an experiment, so a run that fails before generation still has its log.
 
 Next to the log, `<UTC time>_resources.csv` records once a minute how much the run uses, and the log gets one line per stage with that stage's peaks (for example `peak use during generate: RAM 52.3 GiB, CPU 21.4 cores, GPU memory 43.6 GiB (43.5 GiB by this run)`). Use these to size a machine or a cluster job (see [Using the machine's cores](#using-the-machines-cores)). All times are UTC. The columns:
 
@@ -193,7 +193,7 @@ uv run synthdata-run --config configs/config_sim.yaml --experiment-id sim_full -
 #   Stop:   kill -- -41237
 ```
 
-`Stop` ends the whole run, including the stage and its worker processes. To resume after a stop, a crash or a reboot, run the same command with the same `--experiment-id`: finished models, HPO trials and evaluation checkpoints are reused. Other options: `--stages generate evaluate` runs only those stages, `--no-plot` skips the figures drawn during each stage, and `--tag`, `--dataset-version` and `--strict-checks` are passed to the stages that take them. On Windows, `Follow` and `Stop` print the PowerShell and `taskkill` equivalents.
+`Stop` ends the whole run, including the stage and its worker processes. To resume after a stop, a crash or a reboot, run the same command with the same `--experiment-id`: finished models, HPO trials and evaluation checkpoints are reused, and what the earlier run already wrote is kept ([What a rerun keeps](#what-a-rerun-keeps)). Other options: `--stages generate evaluate` runs only those stages, `--no-plot` skips the figures drawn during each stage, and `--tag`, `--dataset-version` and `--strict-checks` are passed to the stages that take them. On Windows, `Follow` and `Stop` print the PowerShell and `taskkill` equivalents.
 
 #### The live status page
 
@@ -283,7 +283,7 @@ Stage 1 runs inside `synthdata-impute`. It loads the data, cleans it, assigns co
 
 ### Data readiness check
 
-Before imputation, `synthdata-impute` checks the train split (all training rows, tuning rows included, before any imputation) for columns that tend to give weak synthetic data, break metrics or leak identity. It writes `data_readiness.csv` to `output/<name>/imputation/data_v_<version>/`, with one row per finding: the check, the column, its value, the threshold, `warn` or `info`, and a suggested change. It also logs one line per check, and report.md section 6 summarizes the findings. Missingness indicators (`<column>__missing`) are left out: they are derived from columns the check already covers, and columns missing together would show up as duplicates. `data_readiness.csv` is written to be shared: it names columns but no level, and a count under `disclosure.min_cell_count` rows reads `<5` (a share that would give such a count away, like 2 observed rows out of 1000, reads as a bound such as `>0.995`). The levels behind the `rare_categories`, `unseen_category` and `small_group` findings, with their exact row counts, are in `data_readiness_levels.csv` next to it (columns `check`, `column`, `split`, `level`, `n_rows`), which stays in the data environment. Nothing is changed automatically. If a run's results are weak, start here: drop constant, duplicate or identifier-like columns with `data.drop_columns`, merge rare or numerous categories in your data, and expect deep generators to underfit when there are few rows per column. The checks and their thresholds (`data.readiness`; set one to `null` to turn its check off, or `enabled: false` for all) are listed with their sources in [verification.md](verification.md#data-readiness).
+Before imputation, `synthdata-impute` checks the train split (all training rows, tuning rows included, before any imputation) for columns that tend to give weak synthetic data, break metrics or leak identity. It writes `data_readiness.csv` to `output/<name>/data_v_<version>/dataset/reports/`, with one row per finding: the check, the column, its value, the threshold, `warn` or `info`, and a suggested change. It also logs one line per check, and report.md section 6 summarizes the findings. Missingness indicators (`<column>__missing`) are left out: they are derived from columns the check already covers, and columns missing together would show up as duplicates. `data_readiness.csv` is written to be shared: it names columns but no level, and a count under `disclosure.min_cell_count` rows reads `<5` (a share that would give such a count away, like 2 observed rows out of 1000, reads as a bound such as `>0.995`). The levels behind the `rare_categories`, `unseen_category` and `small_group` findings, with their exact row counts, are in `data_readiness_levels.csv` next to it (columns `check`, `column`, `split`, `level`, `n_rows`), which stays in the data environment. Nothing is changed automatically. If a run's results are weak, start here: drop constant, duplicate or identifier-like columns with `data.drop_columns`, merge rare or numerous categories in your data, and expect deep generators to underfit when there are few rows per column. The checks and their thresholds (`data.readiness`; set one to `null` to turn its check off, or `enabled: false` for all) are listed with their sources in [verification.md](verification.md#data-readiness).
 
 ### Column roles
 
@@ -358,7 +358,7 @@ The imputer is fitted twice:
 1. On search-train only, then used to fill search-train and tuning. HPO uses these. Written to `imputation_initial/` (only when HPO is on).
 2. On all of train, then used to fill train and the holdout. The final models and evaluation use these. Written to `imputation_final/`.
 
-In both cases the rows being scored never influence how values are filled. `imputation_drift.csv` (in `output/<name>/imputation/data_v_<version>/`) compares the two fills of the cells both phases imputed; a column above `drift_warn_threshold` gets a warning, which usually means the column has very few observed values.
+In both cases the rows being scored never influence how values are filled. `imputation_drift.csv` (in `output/<name>/data_v_<version>/dataset/reports/`) compares the two fills of the cells both phases imputed; a column above `drift_warn_threshold` gets a warning, which usually means the column has very few observed values.
 
 ### Rounding
 
@@ -369,7 +369,7 @@ In both cases the rows being scored never influence how values are filled. `impu
 Whether a value is missing often carries information (a test that was not ordered). `imputation.missing_indicators` handles this:
 
 - Columns missing in at least `min_missing_fraction` (default 5%) of search-train rows get an extra binary column `<column>__missing`. Generators learn these like any other column.
-- After generation, synthetic values whose indicator is 1 are blanked again. The result is written to `released/<model>.csv`, the copy you would share. The CSV next to it, without `released/`, is the imputed version that evaluation scores.
+- After generation, synthetic values whose indicator is 1 are blanked again. The result is written to `released/<model>.csv` in the experiment folder, the copy you would share. The CSV of the same name in `generation/` is the imputed version that evaluation scores.
 - Columns missing in at least `indicator_only_fraction` (default 80%) of rows keep only their indicator. Their values are neither imputed nor generated; in the released copy, synthetic rows marked as recorded get values sampled from a CART model fitted on the observed train values (the synthpop method). Set it to `null` to impute and generate every column. List columns you always want generated in `keep_values_columns`.
 - Columns that go missing together (a form that was not given, items skipped by design) can share one flag. `blocks` names them, either as `{name: [column, ...]}` or as `"auto"` (columns whose missing rows overlap by at least `block_min_jaccard`, default 0.9, named `block_1`, `block_2`, ...). The flag `<name>__missing` is 1 where every column of the block is missing, and the released copy blanks the whole block there. A block column still gets its own flag for its other gaps if those reach `min_missing_fraction`. Indicator-only columns cannot be in a block. The default `{}` keeps one flag per column.
 
@@ -435,12 +435,12 @@ data/<name>/data_v_<version>/
   imputation_initial/train_imputed.csv              phase 1: search-train and tuning rows
   imputation_final/                                 phase 2: full_, train_ and test_imputed.csv
                                                     (+ *_decoded.csv with ordinal labels)
-output/<name>/imputation/data_v_<version>/
+output/<name>/data_v_<version>/dataset/reports/
   imputation_validation_report.csv                  per column: are imputed values inside the observed range or categories?
   imputation_drift.csv                              per column: how much the two phases' fills differ
 ```
 
-`synthdata-impute` prints a one-line summary of the validation report (how many imputed values are plausible, and which columns are not) and saves the full table. Caches from older versions, with every imputed CSV directly in `data_v_<version>/`, are moved into these folders automatically the next time a stage loads them. The cached CSVs are reused only if the data, split and imputation settings are unchanged; changing any of them refits the imputer. Set `imputation.cache: false` to always refit.
+`synthdata-impute` prints a one-line summary of the validation report (how many imputed values are plausible, and which columns are not) and saves the full table. Caches from older versions, with every imputed CSV directly in `data_v_<version>/`, are moved into these folders automatically the next time a stage loads them. The cached CSVs are reused only if the data, split and imputation settings are unchanged; changing any of them refits the imputer. Set `imputation.cache: false` to always refit. A refit that gives other values does not overwrite the earlier files: they move to `data/<name>/data_v_<version>/superseded/<UTC time>/`, with the cache key that says what they were made from, because experiments generated from them were trained and scored on exactly those rows (see [What a rerun keeps](#what-a-rerun-keeps)). The same holds for the split files when a reload gives other rows under the same `data.version`.
 
 ## 7. Stage 3: generation and hyperparameter search
 
@@ -523,7 +523,7 @@ In both modes a fit also waits until its GPU has the memory for it. The pipeline
 
 After each fit the process gives its cached GPU memory back, so a model scoring a trial on the CPU holds none. Before, a model's memory only grew over its search (TVAE and RTVAE held 20 GiB each between trials on the 9,000-row simulated data). Sampling draws at most 10,000 rows per call: a class top-up can ask for ten times the train size, which ran out of memory in one call. A fit or a chunk of rows that still runs out of memory is retried up to 3 times with the same seeds, after a minute's wait and with the model's estimate raised by half, so the rows do not depend on how busy the GPU was.
 
-None of this changes what a fit computes (same seeds and settings), only when and on which GPU it runs. Every fit is listed in `<generation dir>/gpu_slots/fits.csv` (model, kind, GPU, epochs, when it started, seconds it waited and seconds it trained, and its peak GPU memory in GiB as `peak_vram_gib`), and a fit that waited more than a minute for a place is logged. The table of who holds which GPU lives in a temporary folder on local disk (under `TMPDIR`), not in the output folder, because file locks are unreliable on network drives.
+None of this changes what a fit computes (same seeds and settings), only when and on which GPU it runs. Every fit is listed in the experiment's `cache/generation/gpu_slots/fits.csv` (not copied by `synthdata-export`, like everything in `cache/`) (model, kind, GPU, epochs, when it started, seconds it waited and seconds it trained, and its peak GPU memory in GiB as `peak_vram_gib`), and a fit that waited more than a minute for a place is logged. The table of who holds which GPU lives in a temporary folder on local disk (under `TMPDIR`), not in the output folder, because file locks are unreliable on network drives.
 
 ### How the hyperparameter search works
 
@@ -588,15 +588,15 @@ A good way to set budgets for a new dataset:
 
 ### Outputs
 
-Under `generation.output_dir/data_v_<version>/exp_v_<id>/`:
+In the experiment folder `output/<name>/data_v_<version>/exp_v_<id>/`:
 
-- `<model>.csv`: synthetic data, imputed (what evaluation scores).
+- `generation/<model>.csv`: synthetic data, imputed (what evaluation scores).
 - `released/<model>.csv`: synthetic data with missing values put back (what you would share).
-- `hpo_best_params.json`, `optuna_studies.db`: search results.
+- `generation/hpo_best_params.json`, `generation/optuna_studies.db`: search results. The other files named below are in `generation/` too.
 - `generation_failures.json`: the models whose generation failed in this run, with the error. It is only there when something failed.
 - `generation_record.json`: what the folder's contents were made from (see below), and the SHA-256 of every synthetic CSV. It holds fingerprints and settings only, no column names or data values.
 
-A rerun of the same experiment skips models whose CSV already exists. A cached CSV with no rows, no target column or that cannot be read is refitted, with a warning, and so is one whose bytes no longer match the SHA-256 recorded when it was written, or that the record does not list at all (a set whose earlier refit failed, or a file copied into the folder: its name alone does not show what it was made from). Each CSV is written whole or not at all, so an interrupted run cannot leave a shortened one. Set `generation.force_retrain: true` to retrain them all. Evaluation skips an empty CSV with an error naming it rather than letting every metric fail on it.
+A rerun of the same experiment skips models whose CSV already exists. A cached CSV with no rows, no target column or that cannot be read is refitted, with a warning, and so is one whose bytes no longer match the SHA-256 recorded when it was written, or that the record does not list at all (a set whose earlier refit failed, or a file copied into the folder: its name alone does not show what it was made from). Each CSV is written whole or not at all, so an interrupted run cannot leave a shortened one. Set `generation.force_retrain: true` to retrain them all. A set that is fitted again is not overwritten: the earlier CSV and its `released/` copy move to the experiment's `superseded/<UTC time>/`, next to a copy of `generation_record.json` as it was (it holds the SHA-256 of the archived CSV). Evaluation skips an empty CSV with an error naming it rather than letting every metric fail on it.
 
 ### What a rerun checks
 
@@ -610,13 +610,13 @@ What you may change between runs of one experiment:
 
 Every other `generation.hpo` key (objective, screens, search space, training lengths, refits, patience, warm start) is part of a model's search fingerprint. A model's own settings (for example `generation.cdtd.fit_params` or `generation.tabpfn.model_version`) only stop a rerun that still includes that model.
 
-Evaluation and `synthdata-plot` read the recorded sets that belong to the latest generation run's models and replicates, not every CSV in the folder (to score a dataset made elsewhere, see [Datasets made outside the pipeline](#datasets-made-outside-the-pipeline)). So after you lower `n_replicates`, remove a model or turn its search off, the older sets stay on disk but are left out, with a warning naming them, and so is a set whose forced refit failed. Sets a rerun loaded from cache, or had not reached when it was interrupted, are still read. Evaluation also stops with `StaleOutputsError` when the split or the imputed data it loads differ from what the synthetic data was generated from (scoring a model on a holdout drawn afterwards could test it on rows it was trained on), or when a CSV changed after generation wrote it.
+Evaluation and `synthdata-plot` read the recorded sets that belong to the latest generation run's models and replicates, not every CSV in the folder (to score a dataset made elsewhere, see [Datasets made outside the pipeline](#datasets-made-outside-the-pipeline)). Their shareable copies do not stay in `released/`: the generate stage moves them (and their figures) to `superseded/`, so `released/` holds the current sets only. If you configure such a set again later, it is read from cache and its shareable copy is written again. So after you lower `n_replicates`, remove a model or turn its search off, the older sets stay on disk but are left out, with a warning naming them, and so is a set whose forced refit failed. Sets a rerun loaded from cache, or had not reached when it was interrupted, are still read. Evaluation also stops with `StaleOutputsError` when the split or the imputed data it loads differ from what the synthetic data was generated from (scoring a model on a holdout drawn afterwards could test it on rows it was trained on), or when a CSV changed after generation wrote it.
 
 Four limits to know. An experiment started with an older version has no record: its outputs are reused as they are, with a warning, and the record written then is marked `unverified` (the CSVs that were in the folder at that moment are still read from cache without an entry; a file added later, or one whose refit failed, is not). The fingerprint of an imputed table is only compared once it exists, so imputing later (for example the search-phase imputation that turning `hpo.enabled` on adds) does not stop a rerun. A newer synthdata version resuming an experiment is logged as a warning and listed in the record, not refused, so a bug-fix release does not strand a long run. And a `hpo.best_params_path` you set yourself is trusted as given: only the default file in the experiment folder is covered by the record (a shared `hpo.storage` is covered, because each study stores its search fingerprint).
 
 ### When a model fails
 
-If one model's search, fit or sampling fails (for example out of GPU memory), the others carry on. The failure is logged as an error and listed in `generation_failures.json`, and evaluation then runs on every model that finished; `report.md` names the failed models under **Read with care**. A failed search only drops the tuned model (`<model>_hpo`); the untuned one is kept. A search that ends without a single completed trial (every trial crashed or was pruned, or the stage time limit left it no time) counts as failed too: it is listed as `<model>_hpo` with the reason, no best settings are saved for it, and a rerun takes the search up again. This differs from a search whose trials completed but all failed a screen, which is a result (*none passed*) and is kept. The generate stage itself fails only if no synthetic dataset is left. A long unattended run therefore no longer stops at the first failure. To fill in the gaps, rerun the same experiment (`--experiment-id <id> --stages generate evaluate`): finished models are read from their CSVs and only the failed ones are generated again. Set `generation.continue_on_model_failure: false` to stop the run at the first failed model instead.
+If one model's search, fit or sampling fails (for example out of GPU memory), the others carry on. The failure is logged as an error and listed in `generation_failures.json` (the list of an earlier run of the experiment moves to `superseded/`), and evaluation then runs on every model that finished; `report.md` names the failed models under **Read with care**. A failed search only drops the tuned model (`<model>_hpo`); the untuned one is kept. A search that ends without a single completed trial (every trial crashed or was pruned, or the stage time limit left it no time) counts as failed too: it is listed as `<model>_hpo` with the reason, no best settings are saved for it, and a rerun takes the search up again. This differs from a search whose trials completed but all failed a screen, which is a result (*none passed*) and is kept. The generate stage itself fails only if no synthetic dataset is left. A long unattended run therefore no longer stops at the first failure. To fill in the gaps, rerun the same experiment (`--experiment-id <id> --stages generate evaluate`): finished models are read from their CSVs and only the failed ones are generated again. Set `generation.continue_on_model_failure: false` to stop the run at the first failed model instead.
 
 ## 8. Stage 4: evaluation
 
@@ -780,7 +780,7 @@ Evaluation scores several synthetic datasets at once, each in its own process, u
 
 ## 9. Stage 5: plots and the report
 
-`synthdata-plot` redraws all figures for the sections in `plots.sections` (`data`, `imputation`, `generation`, `hpo`, `evaluation`) and then rewrites `report.md` with every figure embedded. It never reruns earlier stages, so it is safe to run any time. The rewritten report reads the ranking (intervals, ties, Pareto front) from `ranking_summary.csv` as the evaluation saved it, so its numbers are the ones the evaluation reported. Formats and resolution are set with `plots.formats` and `plots.dpi`.
+`synthdata-plot` redraws all figures for the sections in `plots.sections` (`data`, `imputation`, `generation`, `hpo`, `evaluation`) and then rewrites `report.md` with every figure embedded. It never reruns earlier stages, so it is safe to run any time. A figure, the report or a model card that comes out byte for byte the same is left untouched; one that comes out different replaces the earlier file only after that file has moved to `superseded/<UTC time>/` ([What a rerun keeps](#what-a-rerun-keeps)). The rewritten report reads the ranking (intervals, ties, Pareto front) from `ranking_summary.csv` as the evaluation saved it, so its numbers are the ones the evaluation reported. Formats and resolution are set with `plots.formats` and `plots.dpi`.
 
 ## 10. Reading report.md
 
@@ -808,24 +808,80 @@ How to interpret it:
 
 ## 11. Experiments, caching and reproducibility
 
-Outputs are organized by dataset version and experiment:
+Outputs are organized by dataset version, then experiment. Everything one experiment produces is in one folder, so it can be copied, shared within the team, backed up or removed with one path:
 
 ```
-data/<name>/data_v_<version>/                               splits, split_report.csv, imputation_initial/, imputation_final/
-output/<name>/imputation/data_v_<version>/                  imputation validation and drift reports
-output/<name>/synthetic_data/data_v_<version>/exp_v_<id>/   synthetic data, HPO
-output/<name>/evaluation/data_v_<version>/exp_v_<id>/       metrics, report.md
-output/<name>/plots/data_v_<version>/exp_v_<id>/            figures
-output/<name>/experiments/data_v_<version>/exp_v_<id>/      manifest.json, config_snapshot.json, sensitivity_index.csv
+data/<name>/data_v_<version>/            splits, split_report.csv, imputation_initial/, imputation_final/ (real rows)
+output/<name>/                           output_dir in the config
+  logs/                                  run logs and dashboards, one set per synthdata-run
+  data_v_<version>/
+    latest.json                          the experiment commands use when none is named
+    dataset/                             about the data, shared by every experiment
+      reports/                           readiness, missing blocks, dependencies, imputation validation and drift
+      plots/                             data and imputation figures
+      superseded/<UTC time>/             earlier versions of these (see "What a rerun keeps")
+    exp_v_<id>/
+      report.md                          the page to open
+      released/                          the synthetic datasets to share
+      manifest.json                      what each stage ran and produced
+      sensitivity_index.csv              every file of the experiment with its sensitivity tier
+      config/                            config_snapshot.json (and one per changed config)
+      generation/                        synthetic CSVs as scored, generation_record.json, search files, diagnostics/
+      evaluation/                        tables, model_cards/, plot artifacts
+      plots/                             generation/, hpo/, evaluation/
+      cache/generation/, cache/evaluation/   scratch and checkpoints: can be deleted, costs recomputing
+      superseded/<UTC time>/             what a rerun of any stage replaced
 ```
+
+The config names one folder, `output_dir` (for example `output/sim`). The keys `generation.output_dir`, `evaluation.output_dir` and `plots.output_dir` of configs written before 0.46.0 are still read: without `output_dir`, the output root is the folder above `generation.output_dir`, which is where those configs put everything.
 
 - **`data.version`**: change it whenever the source data changes, so old and new results never mix.
 - **`experiment.id`**: with a fixed id, rerunning resumes and extends that experiment (finished models and HPO trials are reused), provided the data and the settings they depend on are unchanged; otherwise generation stops (see [What a rerun checks](#what-a-rerun-checks)). With `id: null`, `synthdata-generate` makes a new id from the time and `experiment.tag`. Evaluation and plotting use the latest experiment unless you pass `--experiment-id`.
 - Every command accepts `--dataset-version` to override `data.version`; `synthdata-generate` also accepts `--tag` and `--experiment-id`.
-- `manifest.json` records what each stage ran and produced, and `config_snapshot.json` holds the full configuration. Keep both with any result you report. Each stage's entry also has its `config_sha256` and a `provenance` block: the full git commit, whether the working tree had uncommitted changes (and a hash of them), each submodule's commit, hashes of `uv.lock` and `envs/*/uv.lock`, every installed package version, the Python version and platform, the torch build with its CUDA and cuDNN versions, the GPUs and driver (`nvidia-smi`), and the environment variables that affect reproducibility. If a later stage runs with a different configuration, its copy is saved as `config_snapshot_<hash>.json`.
+- `manifest.json` records what each stage ran and produced, and `config/config_snapshot.json` holds the full configuration. Keep both with any result you report. Each stage's entry also has its `config_sha256` and a `provenance` block: the full git commit, whether the working tree had uncommitted changes (and a hash of them), each submodule's commit, hashes of `uv.lock` and `envs/*/uv.lock`, every installed package version, the Python version and platform, the torch build with its CUDA and cuDNN versions, the GPUs and driver (`nvidia-smi`), and the environment variables that affect reproducibility. If a later stage runs with a different configuration, its copy is saved as `config_snapshot_<hash>.json`.
 - A run with the same config, seed and machine reproduces the same data and metrics; the integration tests check this. GPU training can still differ slightly between machines or library versions.
 
-Use a fresh experiment id for new work, and do not edit a config between stages of the same experiment. Generation and evaluation refuse the edits that would mix results ([What a rerun checks](#what-a-rerun-checks)); edits to evaluation settings are not checked, so a second evaluation with other metric settings overwrites the first.
+Use a fresh experiment id for new work, and do not edit a config between stages of the same experiment. Generation and evaluation refuse the edits that would mix results ([What a rerun checks](#what-a-rerun-checks)); edits to evaluation settings are not checked, so a second evaluation with other metric settings replaces the first as the experiment's current result. The first is not lost (next section).
+
+### What a rerun keeps
+
+Outputs are evidence of what was run and reported, so no stage deletes or overwrites a file an earlier run wrote. What a run replaces, or no longer produces, is moved to a `superseded/<UTC time>/` folder, keeping its relative path, and the `README.txt` there lists every file with the reason. There is one archive per experiment (`exp_v_<id>/superseded/`), one for the data-level reports and figures (`dataset/superseded/`) and one for the data (`data/<name>/data_v_<version>/superseded/`). One command makes at most one folder in each, named by the time the command started, so what a rerun replaced in an experiment is together: the earlier report next to the tables and figures it links, under the paths they had.
+
+| When | What moves to `superseded/<UTC time>/` | Where |
+| --- | --- | --- |
+| `synthdata-evaluate` runs again on an experiment | The whole earlier evaluation: `report.md`, every table, `model_cards/`, the plot artifacts, and the evaluation figures. SynthEval's checkpoints and its own figures are copied, since the new evaluation reuses the valid ones. | `exp_v_<id>/superseded/<UTC time>/`: `report.md`, `evaluation/`, `plots/evaluation/`, `cache/evaluation/` |
+| A synthetic dataset is fitted again (`force_retrain`, or a cached CSV that is unreadable, changed or unrecorded) | The earlier CSV and its `released/` copy, with copies of `generation_record.json` and `diagnostics/class_sampling.csv` as they were | `exp_v_<id>/superseded/<UTC time>/`: `generation/`, `released/` |
+| A model, a replicate or a search is taken out of the config | The `released/` copies and figures of the sets the run no longer asks for (their scored CSVs stay as cache) | `exp_v_<id>/superseded/<UTC time>/`: `released/`, `plots/generation/` |
+| A generate run starts | The earlier run's `generation_failures.json`; a copy of `generation_record.json` or `hpo_best_params.json` when the run changes a value in it | `exp_v_<id>/superseded/<UTC time>/generation/` |
+| The data is imputed again and comes out different, or a reload gives another split | The earlier imputed CSVs with their cache key, the earlier split files with their manifest | `data/<name>/data_v_<version>/` |
+| A figure, report, model card or data report (readiness, missing blocks, dependencies, validation, drift) is written again and differs | The earlier file | the archive of its experiment, or `dataset/superseded/<UTC time>/` |
+
+So the folders you normally read (`report.md`, `released/`, `evaluation/`, the figures) hold the latest run's outputs only, and everything earlier is one folder away with a note. The report's file index lists the `superseded/` folder of its experiment, marked as not this run's results, and each stage's entry in `manifest.json` names the folders it created. The pipeline never reads from `superseded/`.
+
+After `synthdata-generate` replaced or dropped a set, `report.md` is still the report of the earlier evaluation until you run `synthdata-evaluate` again: it describes the earlier sets, and its links to figures that were archived do not open (the generate stage logs a warning). `sensitivity_index.csv` is a listing of the files that exist now and is written again by every stage without an archived copy; `synthdata-export --list` rebuilds it at any time.
+
+A rerun that changes nothing archives nothing. Moving takes no time, but the earlier files stay on disk: an evaluation archive is about the size of the evaluation folder, a refitted dataset keeps one more CSV, re-imputed data keeps the earlier CSVs. Delete a `superseded/` folder by hand once you no longer need that evidence; nothing depends on it. Not archived are files that only grow (`manifest.json`, the Optuna database, logs), files named by their run's start time, and the `cache/` folder. An archived `report.md` was written in the experiment folder, and its archive keeps the paths files had there: a link to something that run's stage replaced (its tables, model cards and evaluation figures) opens from the archive. A link to a file that was not replaced then (a generation figure, the data reports) is the same path seen from the experiment folder, where the file still is unless a later run archived it in turn.
+
+### Experiments from before 0.46.0
+
+Until 0.46.0 an experiment was spread over one tree per stage (`synthetic_data/`, `evaluation/`, `plots/` and `experiments/`, each with `data_v_<version>/exp_v_<id>/` below it, and the data reports in `imputation/`). Such an experiment keeps working where it is: every command finds it by its id, resumes it, evaluates it and archives into its trees as before. New experiments get one folder. Nothing is moved on its own.
+
+To bring earlier outputs into the new layout, with the config they were run with:
+
+```bash
+uv run synthdata-migrate-layout --config configs/config_sim.yaml --dry-run          # list the moves
+uv run synthdata-migrate-layout --config configs/config_sim.yaml --experiment-id <id>
+uv run synthdata-migrate-layout --config configs/config_sim.yaml --all              # every experiment of this data version
+```
+
+The command moves files; it deletes and overwrites nothing. It plans every move before the first one, so a move that cannot be done (a target that already exists, an experiment of another dataset) stops it with every file where it was. It refuses to run while a `synthdata-run` holds the output root; a stage command started by hand (`synthdata-generate`, `-evaluate`, `-plot`) takes no lock, so do not migrate while one is running. It also moves the data-level reports and figures of that data version into `dataset/`. These are more than a move, and each is recorded:
+
+- `report.md` and the model cards link other outputs by relative path, so their links are rewritten for the new places. The pages as the run wrote them are kept in `superseded/<UTC time>/`. Because the data-level reports and figures move with the first migration, the reports of the experiments that stay behind (in either layout) get their links to those rewritten too, and are kept as written in their own `superseded/`.
+- Study folders of `synthdata-imputation-benchmark` (`benchmark_<id>/`) are not moved: that command resumes them where they are.
+- The archives the earlier layout kept per stage tree are merged into the experiment's one archive, each file under the path it would have had in the experiment folder. Each archive's `README.txt` is kept (`README.<tree>.txt`) and its text is appended to the merged `README.txt`. Pages inside an archive are not rewritten.
+- The data-level reports and figures move first, because the report links them. If the command is interrupted, a `layout_migration.in_progress.json` file stays in the experiment's `config/` folder (or in `dataset/`); run the same command again and it finishes the move and removes that file.
+- `sensitivity_index.csv` of a moved experiment and of `dataset/reports/` is written again for the new places, with the earlier one kept in `superseded/`. The index of an experiment that stays behind still lists the data-level files at their earlier folders until its next stage runs or `synthdata-export --list` rebuilds it.
+- Every move is listed in `config/layout_migration.json` (and `dataset/layout_migration.json`), and `manifest.json` gets a `layout_migration` entry. Paths in earlier manifest entries, in the logs and in a dashboard page saved by an earlier run are the places of the earlier layout.
 
 After updating dependencies or the synthcity and SynthEval submodules, run the golden test. It reruns the integration fixture and compares every metric with a stored reference, listing any metric that moved beyond its tolerance:
 
@@ -837,7 +893,7 @@ Each operating system and device (CPU or CUDA) keeps its own reference, because 
 
 ## 12. Setting up your own dataset
 
-1. **Copy a config.** Start from `configs/config_sim.yaml` for multi-visit clinical data, or `config_hepatitis.yaml` for small one-row-per-person data. Change `name`, all `output_dir` and `data_dir` paths, `data.source`, `data.path` and `data.version`.
+1. **Copy a config.** Start from `configs/config_sim.yaml` for multi-visit clinical data, or `config_hepatitis.yaml` for small one-row-per-person data. Change `name`, `output_dir` and `data_dir`, `data.source`, `data.path` and `data.version`.
 2. **Write the variable schema.** One row per feature and the target:
 
    ```csv
@@ -871,9 +927,11 @@ The output folders mix real rows, synthetic rows, tables that quote real values 
 | `aggregate` | Model-level metrics, column names and what you typed into the config (including the rules in `evaluation.dependency_rules`): the metric tables, `report.md` as text, the model cards, the metric overview figures, `data_readiness.csv`, `missing_blocks_summary.csv` | Collaborators outside the data environment. Not public: these files name the dataset's columns. |
 | `no-data` | Timings, resource use, package versions, locks | Anywhere. |
 
+A `superseded/` folder holds what earlier runs wrote, of unknown age: an experiment's is listed as `synthetic-rows` (it can hold the sets a refit replaced), the one under `dataset/` as `real-detail`, and the one in the data folder holds real rows. None of them is exported. Do not share a `superseded/` copy of synthetic data in place of the current `released/` set: the current report does not describe it.
+
 A tier belongs to a kind of file and is the worst case of what that kind can hold; the pipeline does not scan a file's content. The rules are in [`synthdata/sensitivity.py`](../synthdata/sensitivity.py).
 
-**Where to see the tiers.** Every stage ends by writing `sensitivity_index.csv`: one row per file with its `area` (data, imputation, generation, evaluation, plots, ...), its path inside that area, its `tier`, what it `holds`, and the area's `folder` relative to the index. After `synthdata-impute` it is in `output/<name>/imputation/data_v_<version>/`; from generation on it is next to `manifest.json` and covers the whole experiment. The file index at the end of `report.md` shows the same tiers. A file no rule covers is listed as `unclassified`, logged as a warning and treated as real rows.
+**Where to see the tiers.** Every stage ends by writing `sensitivity_index.csv`: one row per file with its `area` (data, imputation, generation, evaluation, plots, ...), its path inside that area, its `tier`, what it `holds`, and the area's `folder` relative to the index. After `synthdata-impute` it is in `output/<name>/data_v_<version>/dataset/reports/`; from generation on it is in the experiment folder, next to `manifest.json`, and covers the whole experiment. The areas of an experiment are its folders: `generation`, `released`, `evaluation`, `plots`, `cache`, `config`, `superseded`, and `experiment` for the files directly in it (the report, the manifest, the index). The file index at the end of `report.md` shows the same tiers. A file no rule covers is listed as `unclassified`, logged as a warning and treated as real rows.
 
 **What `aggregate` promises.** These files show no count of fewer than `disclosure.min_cell_count` real rows or patients (default 5; set it to your data environment's output rule, often 10 or 11) and name no level that fewer than that many rows hold. A small count reads `<5` or is left blank, a share that would give one away next to its total reads as a bound or is left blank, a protected group that small is left out, and the levels of a split that are too small are pooled into one unnamed line in the report. The exact values are kept in the `real-detail` files, so nothing is lost inside the data environment. Two limits: only the small count itself is hidden, so it can sometimes be worked out by subtracting other printed counts from a total; and exact 0% and 100% are shown. Check what you take out against your data environment's own output rules.
 

@@ -19,7 +19,7 @@ from synthdata.plotting import (
     set_category_ticks,
     wrapped_title,
 )
-from synthdata.utils import get_logger
+from synthdata.utils import get_logger, versioned_write
 
 logger = get_logger(__name__)
 
@@ -193,11 +193,12 @@ def save_model_comparison(
     """
     import matplotlib.pyplot as plt
 
-    output_dir = Path(output_dir) / "generation"
+    root = Path(output_dir)
+    output_dir = root / "generation"
     real_df, released_df, columns = released_views(cfg, dataset, synth_df)
     categorical = dataset.all_categorical_columns
     differences = column_differences(real_df, released_df, columns, categorical)
-    _record_differences(output_dir / "column_differences.csv", name, differences)
+    _record_differences(output_dir / "column_differences.csv", name, differences, root)
     missing = {
         c: (float(real_df[c].isna().mean()), float(released_df[c].isna().mean()))
         for c in columns
@@ -229,23 +230,37 @@ def save_model_comparison(
         )
         try:
             save_matplotlib_figure(
-                fig, output_dir / f"{name}{suffix}", cfg.plots.dpi, cfg.plots.formats
+                fig, output_dir / f"{name}{suffix}", cfg.plots.dpi, cfg.plots.formats, root=root
             )
         finally:
             plt.close(fig)
 
 
-def _record_differences(path: Path, name: str, differences: pd.Series) -> None:
-    """Put one model's column differences into the columns x models table."""
+def _record_differences(
+    path: Path, name: str, differences: pd.Series, root: Path | None = None
+) -> None:
+    """Put one model's column differences into the columns x models table.
+
+    The table an earlier run left is kept (``superseded/``) the first time
+    this run changes it.
+    """
     from filelock import FileLock
 
     path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(f"{path}.lock"):
-        table = pd.read_csv(path, index_col=0) if path.exists() else pd.DataFrame()
+        # Read back exactly as written, so the other models' columns do not
+        # change in their last digit and the file only differs when a value does.
+        # pandas documents "round_trip"; its type hints list only the other two.
+        table = (
+            pd.read_csv(path, index_col=0, float_precision="round_trip")  # ty: ignore[no-matching-overload]
+            if path.exists()
+            else pd.DataFrame()
+        )
         table = table.reindex(table.index.union(differences.index, sort=False))
         table[name] = differences
         table.index.name = "column"
-        table.to_csv(path)
+        with versioned_write(path, root, "column differences were recorded again") as draft:
+            table.to_csv(draft)
 
 
 def save_generation_plots(
@@ -282,6 +297,7 @@ def _load_study(study_name: str, storage: str):
 
 def save_hpo_plots(cfg: Config, output_dir: str | Path) -> None:
     """Save Optuna optimization-history/param-importance/slice plots per HPO'd model."""
+    from optuna.importance import FanovaImportanceEvaluator
     from optuna.visualization import (
         plot_optimization_history,
         plot_param_importances,
@@ -294,7 +310,8 @@ def save_hpo_plots(cfg: Config, output_dir: str | Path) -> None:
         return
 
     storage = gen_cfg.hpo.storage or default_storage_url(gen_cfg.output_dir)
-    output_dir = Path(output_dir) / "hpo"
+    root = Path(output_dir)
+    output_dir = root / "hpo"
 
     study_names = []
     if gen_cfg.synthcity.enabled:
@@ -311,13 +328,21 @@ def save_hpo_plots(cfg: Config, output_dir: str | Path) -> None:
             continue
         try:
             save_plotly_figure(
-                plot_optimization_history(study), output_dir / f"{study_name}_history", ("html",)
+                plot_optimization_history(study),
+                output_dir / f"{study_name}_history",
+                ("html",),
+                root=root,
             )
             save_plotly_figure(
-                plot_param_importances(study),
+                # Seeded: the default evaluator's random forest is not, so the
+                # same study would give another figure on every redraw.
+                plot_param_importances(study, evaluator=FanovaImportanceEvaluator(seed=cfg.seed)),
                 output_dir / f"{study_name}_param_importances",
                 ("html",),
+                root=root,
             )
-            save_plotly_figure(plot_slice(study), output_dir / f"{study_name}_slice", ("html",))
+            save_plotly_figure(
+                plot_slice(study), output_dir / f"{study_name}_slice", ("html",), root=root
+            )
         except (ValueError, RuntimeError, OSError) as exc:
             logger.warning("HPO plots failed for %s: %s", study_name, exc)
