@@ -114,3 +114,36 @@ def test_gap_errors_are_ranked_and_the_signal_flag_is_not():
     assert directions.loc[("custom", "fairness", fg.FAIRNESS_SIGNAL_COLUMN), "direction"] == (
         "unranked"
     )
+
+
+def test_the_real_trained_classifier_gets_as_many_rows_as_the_synthetic_one(
+    make_dataset, monkeypatch
+):
+    import numpy as np
+    import pandas as pd
+
+    from synthdata.config import FrameworkSelectionConfig
+    from synthdata.evaluation import custom_eval
+
+    rng = np.random.default_rng(0)
+    n = 400
+    df = pd.DataFrame({"x": rng.normal(size=n), "sex": rng.integers(0, 2, n)})
+    df["target"] = (df["x"] + 0.5 * df["sex"] + rng.normal(scale=0.5, size=n) > 0).astype(int)
+    dataset = make_dataset(df=df, nominal_columns=["sex"], protected_columns=["sex"])
+    dataset.train_imputed_df, dataset.test_imputed_df = dataset.train_df, dataset.test_df
+    train = dataset.train_imputed_df
+    seen = []
+    real_fit = custom_eval.real_holdout_predictions
+
+    def record(fit_df, *args, **kwargs):
+        seen.append(fit_df)
+        return real_fit(fit_df, *args, **kwargs)
+
+    monkeypatch.setattr(custom_eval, "real_holdout_predictions", record)
+    half = train.sample(140, random_state=1)
+    for reference_rows in (140, None, len(train), 10 * len(train)):
+        custom_eval.run_fairness_gap_evaluation(
+            {"half": half}, dataset, FrameworkSelectionConfig(), 0, reference_rows=reference_rows
+        )
+    assert [len(f) for f in seen] == [140, len(train), len(train), len(train)]
+    assert set(seen[0].index) < set(train.index)

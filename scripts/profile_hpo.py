@@ -244,6 +244,7 @@ def main() -> None:
         match_prior=match_prior,
         workspace=workspace,
         xgb_params=cfg.evaluation.xgboost_params,
+        n_samples=cfg.generation.rows_for(len(dataset.search_train_imputed_df)),
     )
     fairness_column = dataset.protected_columns[0] if dataset.protected_columns else None
     loader = sc.make_loader(

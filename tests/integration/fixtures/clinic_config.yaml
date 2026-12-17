@@ -154,6 +154,9 @@ evaluation:
   class_averaging: ovr_macro
   # XGBoost seeds averaged for holdout TSTR (fit on synthetic, score on test).
   tstr_seeds: 3
+  # Model-ranking agreement; three ceiling runs of each kind keep the tests short
+  # (the default is 20).
+  ranking_agreement: { enabled: true, ceiling_resamples: 3 }
   binary_target:
     { enabled: false, column: null, positive_classes: [], negative_classes: [] }
 

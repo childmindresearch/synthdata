@@ -625,8 +625,16 @@ def build_hpo_eval_fn(
     ordinal_target: bool = False,
     protected_bins: dict | None = None,
     xgb_params: dict | None = None,
+    n_samples: int | None = None,
 ) -> HPOEvalFn:
     """Build a ``synthetic_df -> TrialScore`` function scored on the tuning split.
+
+    ``n_samples``: the number of rows each candidate draws. The real-data
+    ceiling is fitted on as many search-train rows when there are more (a
+    stratified subsample, :func:`synthdata.evaluation.sizes.size_matched_real_rows`):
+    a ceiling fitted on more rows than the candidates have is higher for
+    that reason alone, which overstates the headroom and the gap of every
+    candidate to it. None, or at least the search-train size: all rows.
 
     Candidates are fitted on ``search_train_df`` and never see the tuning or
     test rows. With ``match_prior``, candidates are drawn to the search-train
@@ -679,7 +687,9 @@ def build_hpo_eval_fn(
     trtr = None
     headroom = {}
     if target_is_categorical:
-        trtr = _tstr(search_train_df)
+        from synthdata.evaluation.sizes import size_matched_real_rows
+
+        trtr = _tstr(size_matched_real_rows(search_train_df, n_samples, seed, target_column))
         chance = chance_scores(tuning_df, target_column, classes)
         for objective in (
             "tstr_macro_auprc",

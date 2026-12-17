@@ -72,6 +72,23 @@ def subsample(frame: pd.DataFrame, n_rows: int, seed: int, stratify_column: str 
     return frame.sample(n=n_rows, replace=False, random_state=seed).sort_index(), False
 
 
+def size_matched_real_rows(
+    real_df: pd.DataFrame, n_rows: int | None, seed: int, stratify_column: str | None
+) -> pd.DataFrame:
+    """The real rows a reference model is fitted on, when the synthetic
+    datasets it is compared with have ``n_rows`` rows.
+
+    A model fitted on more rows scores higher whatever the rows' quality, so
+    a real-trained reference must not see more rows than the synthetic-trained
+    models next to it. With ``n_rows`` below the number of real rows this is
+    a stratified subsample of that size (:func:`subsample`); otherwise (also
+    for None) all of them: real rows cannot be made more than there are.
+    """
+    if n_rows is None or n_rows >= len(real_df):
+        return real_df
+    return subsample(real_df, n_rows, seed, stratify_column)[0]
+
+
 def equalize(
     datasets: dict[str, pd.DataFrame],
     reference_rows: int,
