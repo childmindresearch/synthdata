@@ -65,3 +65,18 @@ def test_marginals_break_the_link_between_columns():
     train = pd.DataFrame({"x": range(1000), "y": range(1000)})
     frame = build_baselines(["marginals"], train, n_samples=1000, seed=0)["baseline_marginals"]
     assert abs(frame["x"].corr(frame["y"])) < 0.1
+
+
+def test_train_copy_does_not_share_its_rows_with_a_same_seed_sample():
+    # The privacy attacks sample their training targets with the same seed.
+    # Drawn from the same stream, a copy of 120 of 140 rows held all 60
+    # targets in its first replicate (expected share 120/140).
+    train = pd.DataFrame({"x": range(140)})
+    seed = 3
+    targets = set(train.sample(n=60, random_state=seed)["x"])
+    same_stream = set(train.sample(n=120, replace=False, random_state=seed)["x"])
+    assert targets <= same_stream
+    copy = build_baselines(["train_copy"], train, n_samples=120, seed=seed)["baseline_train_copy"]
+    assert not targets <= set(copy["x"])
+    again = build_baselines(["train_copy"], train, n_samples=120, seed=seed)["baseline_train_copy"]
+    pd.testing.assert_frame_equal(copy, again)

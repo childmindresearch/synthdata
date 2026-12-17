@@ -734,3 +734,58 @@ def test_in_reference_order_puts_columns_in_the_real_order():
     ]
     ordered = frame[["a", "b", "target", "c", "extra"]]
     assert in_reference_order(ordered, reference) is ordered
+
+
+def test_in_reference_dtypes_casts_only_when_no_value_changes(caplog):
+    from synthdata.data import in_reference_dtypes
+
+    reference = pd.DataFrame(
+        {"code": [1, 2, 3], "x": [0.5, 1.5, 2.5], "label": ["a", "b", "c"], "n": [1.0, 2.0, 3.0]}
+    )
+    frame = pd.DataFrame(
+        {
+            "code": [1.0, 2.0, 3.0],  # integer codes stored as floats: cast
+            "x": [1, 2, 3],  # integers where the real column holds floats: cast
+            "label": ["a", "b", "c"],
+            "n": [1.0, 2.0, 3.0],
+        }
+    )
+    aligned = in_reference_dtypes(frame, reference)
+    assert aligned.dtypes.to_dict() == reference.dtypes.to_dict()
+    assert aligned["code"].tolist() == [1, 2, 3]
+    assert frame["code"].dtype == float  # the input is not changed
+    assert in_reference_dtypes(reference, reference) is reference
+
+    # A missing or fractional value is a difference in the data: kept and named.
+    for bad in ([1.0, np.nan, 3.0], [1.0, 2.5, 3.0]):
+        with caplog.at_level("WARNING"):
+            kept = in_reference_dtypes(frame.assign(code=bad), reference, "model_a")
+        assert kept["code"].dtype == float
+        assert "model_a" in caplog.text and "code" in caplog.text
+        caplog.clear()
+
+    # Two float widths, or a fraction where the real column is also float:
+    # nothing to align and nothing to warn about.
+    floats = pd.DataFrame({"x": np.array([0.1, 0.2, 0.3], dtype="float64")})
+    with caplog.at_level("WARNING"):
+        same = in_reference_dtypes(floats, floats.astype("float32"), "model_a")
+    assert same["x"].dtype == "float64"
+    assert caplog.text == ""
+
+
+def test_category_labels_match_the_elementwise_definition():
+    from synthdata.utils import _category_label, category_labels
+
+    series = {
+        "ints": pd.Series([1, 2, 30]),
+        "bools": pd.Series([True, False]),
+        "floats": pd.Series([1.0, 2.5, np.nan, -3.0, 1e20, np.inf]),
+        "whole floats": pd.Series([1.0, 2.0]),
+        "mixed": pd.Series([1, 2.0, "x", None, 3.5], dtype=object),
+        "text": pd.Series(["a", "1.0"]),
+    }
+    for name, values in series.items():
+        got = category_labels(values)
+        assert got.tolist() == [_category_label(v) for v in values], name
+        assert got.index.equals(values.index)
+    assert category_labels(series["whole floats"]).tolist() == ["1", "2"]

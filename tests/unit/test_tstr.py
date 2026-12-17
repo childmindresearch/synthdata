@@ -137,3 +137,24 @@ def test_target_classes_orders_an_ordinal_target_numerically():
     codes = pd.Series([10, 2, 1, 2, None])
     assert target_classes(codes, ordinal=True) == [1, 2, 10]
     assert target_classes(pd.Series(["b", "a"])) == ["a", "b"]
+
+
+def test_float_coded_nominal_features_match_integer_codes():
+    # The same rows with the nominal column stored as floats: as text, "1.0"
+    # and "1" shared no one-hot level and the scored rows lost the feature.
+    rng = np.random.default_rng(0)
+    n = 400
+    code = rng.integers(0, 4, n)
+    frame = pd.DataFrame({"code": code, "x": rng.normal(size=n), "target": (code >= 2).astype(int)})
+    fit, score = frame.iloc[:300], frame.iloc[300:]
+    as_float = fit.assign(code=fit["code"].astype(float))
+    want = tstr_scores(fit, score, "target", ["code"], [0, 1], [0])
+    got = tstr_scores(as_float, score, "target", ["code"], [0, 1], [0])
+    assert want.macro_auprc == pytest.approx(1.0)
+    assert got.macro_auprc == want.macro_auprc
+    # One missing code turns an integer column into floats in pandas.
+    holed = as_float.copy()
+    holed.loc[holed.index[0], "code"] = np.nan
+    assert tstr_scores(holed, score, "target", ["code"], [0, 1], [0]).macro_auprc == pytest.approx(
+        1.0
+    )

@@ -11,6 +11,8 @@ Hypothesis generate many small tables and look for one that breaks the claim:
   has the rows and row labels it was saved with;
 * column order: a frame with permuted columns comes back identical to the
   frame in the reference order, so every evaluator is handed the same input;
+* column dtypes: casting synthetic columns to the real dtype never changes a
+  value, and category codes get one label whether stored as integers or floats;
 * one custom metric (the holdout-referenced distance scores) against a naive
   pure-Python reference, on continuous data and on data full of exact ties,
   and its neighbour search against scikit-learn's direct pairwise distances.
@@ -41,6 +43,7 @@ from sklearn.metrics import DistanceMetric
 from synthdata.config import Config, DataConfig, split_fold_count
 from synthdata.data import (
     Dataset,
+    in_reference_dtypes,
     in_reference_order,
     load_imputed_splits,
     split_by_patient,
@@ -49,6 +52,7 @@ from synthdata.data import (
 from synthdata.evaluation import privacy_attacks
 from synthdata.evaluation.privacy_attacks import _nearest, holdout_distance_scores
 from synthdata.imputation.pipeline import _impute_splits, run_imputation
+from synthdata.utils import _category_label, category_labels
 
 pytestmark = pytest.mark.unit
 
@@ -498,6 +502,90 @@ def test_reordering_keeps_extra_columns_and_never_adds_missing_ones(case, data):
     shared = [c for c in reference.columns if c not in dropped]
     assert list(restored.columns) == shared + [c for c in frame.columns if c in extras]
     pd.testing.assert_frame_equal(restored, frame[list(restored.columns)], check_exact=True)
+
+
+_STORED_AS = ["int64", "int32", "float64", "float32"]
+
+
+@st.composite
+def _numeric_frames(draw):
+    """A reference frame and a frame of the same columns stored as other numeric dtypes."""
+    n_rows = draw(st.integers(0, 8))
+    n_cols = draw(st.integers(1, 6))
+    reference, frame = {}, {}
+    for i in range(n_cols):
+        codes = draw(st.lists(st.integers(-50, 50), min_size=n_rows, max_size=n_rows))
+        reference[f"c{i}"] = np.asarray(codes, dtype=draw(st.sampled_from(_STORED_AS)))
+        values = np.asarray(
+            draw(st.lists(st.integers(-50, 50), min_size=n_rows, max_size=n_rows)), dtype=float
+        )
+        spoil = draw(st.sampled_from(["none", "missing", "fraction"]))
+        if n_rows and spoil == "missing":
+            values[draw(st.integers(0, n_rows - 1))] = np.nan
+        if n_rows and spoil == "fraction":
+            values[draw(st.integers(0, n_rows - 1))] += 0.5
+        stored = "float64" if spoil != "none" else draw(st.sampled_from(_STORED_AS))
+        frame[f"c{i}"] = values.astype(stored)
+    return pd.DataFrame(reference), pd.DataFrame(frame)
+
+
+@_property(max_examples=200)
+@given(case=_numeric_frames())
+def test_casting_to_the_reference_dtypes_never_changes_a_value(case):
+    """``in_reference_dtypes`` changes how a column is stored, never what it holds.
+
+    Every value compares equal before and after (missing stays missing), a
+    column of whole finite values takes the reference dtype, a column with a
+    missing value or a fraction keeps its own, and a second pass changes
+    nothing. ``run_evaluation`` applies it to every synthetic dataset and
+    baseline before any evaluator. Assumes plain numeric columns with values
+    far inside every dtype's range; other dtypes are passed through
+    untouched by construction and are not generated here.
+    """
+    reference, frame = case
+    before = frame.copy(deep=True)
+    aligned = in_reference_dtypes(frame, reference)
+    pd.testing.assert_frame_equal(frame, before)  # the input is not modified
+    for column in frame.columns:
+        np.testing.assert_array_equal(
+            aligned[column].to_numpy(dtype=float), frame[column].to_numpy(dtype=float)
+        )
+        values = frame[column].to_numpy(dtype=float)
+        whole = bool(np.isfinite(values).all() and (values == np.floor(values)).all())
+        if whole:
+            assert aligned[column].dtype == reference[column].dtype
+        elif reference[column].dtype.kind == "i":
+            assert aligned[column].dtype == frame[column].dtype
+    again = in_reference_dtypes(aligned, reference)
+    pd.testing.assert_frame_equal(again, aligned)
+
+
+@_property(max_examples=200)
+@given(
+    codes=st.lists(st.integers(-(2**40), 2**40), min_size=0, max_size=12),
+    extra=st.lists(
+        st.one_of(
+            st.floats(allow_nan=True, allow_infinity=True, width=64), st.sampled_from(["a", "1.0"])
+        ),
+        max_size=4,
+    ),
+)
+def test_category_codes_get_one_label_however_they_are_stored(codes, extra):
+    """Integer codes and the same codes as floats get the same labels.
+
+    TSTR's one-hot levels and the privacy attacks' categories are built from
+    these labels, so a column a generator hands back as floats matches the
+    real integer column. The vectorised paths also agree with the
+    element-by-element definition on floats (missing, infinite and
+    fractional values included) and on mixed object columns. Assumes codes
+    below 2**53 in size, which a float holds exactly.
+    """
+    as_int = pd.Series(codes, dtype="int64")
+    assert category_labels(as_int.astype(float)).tolist() == category_labels(as_int).tolist()
+    floats = pd.Series([float(c) for c in codes] + [v for v in extra if isinstance(v, float)])
+    assert category_labels(floats).tolist() == [_category_label(v) for v in floats]
+    mixed = pd.Series([*codes, *extra], dtype=object)
+    assert category_labels(mixed).tolist() == [_category_label(v) for v in mixed]
 
 
 # ---------------------------------------------------------------------------
