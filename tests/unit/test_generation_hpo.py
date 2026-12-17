@@ -411,3 +411,215 @@ def test_stage_time_limit_already_used_up_skips_the_search(tmp_path, monkeypatch
         )
     study = optuna.load_study(study_name="hpo_tvae", storage=default_storage_url(tmp_path))
     assert len(study.trials) == 0
+
+
+# --- resumed studies do not repeat earlier trials -------------------------------
+
+
+def _draws(study_name, output_dir) -> list[tuple]:
+    study = optuna.load_study(study_name=study_name, storage=default_storage_url(output_dir))
+    return [(t.params["x"], t.params["k"]) for t in study.trials]
+
+
+def _random_objective(trial):
+    return trial.suggest_float("x", 0, 1) + trial.suggest_int("k", 1, 100) / 100
+
+
+def _resume_cfg(n_trials, **overrides):
+    defaults = dict(
+        n_trials=n_trials,
+        timeout_seconds=None,
+        objective="synthcity_composite",
+        refit_seeds=0,
+        patience=None,
+        skip_without_headroom=False,
+    )
+    return HPOConfig(**(defaults | overrides))
+
+
+def test_a_resumed_study_draws_new_trials_and_is_reproducible(tmp_path):
+    # 2026-12 review: the sampler restarted at its seed on resume, so trials
+    # 4-7 had exactly the params of trials 0-3.
+    for folder in ("a", "b"):
+        run_study("hpo_x", _random_objective, _resume_cfg(4), tmp_path / folder, 0)
+        run_study("hpo_x", _random_objective, _resume_cfg(8), tmp_path / folder, 0)
+    resumed = _draws("hpo_x", tmp_path / "a")
+    assert len(resumed) == 8 and len(set(resumed)) == 8
+    # The same interruption point gives the same search.
+    assert resumed == _draws("hpo_x", tmp_path / "b")
+
+    # An uninterrupted search keeps the stream of the plain seed.
+    run_study("hpo_x", _random_objective, _resume_cfg(8), tmp_path / "whole", 0)
+    whole = _draws("hpo_x", tmp_path / "whole")
+    assert whole[:4] == resumed[:4] and len(set(whole)) == 8
+
+
+def test_a_twice_resumed_study_still_draws_new_trials(tmp_path):
+    for n_trials in (2, 4, 6):
+        run_study("hpo_x", _random_objective, _resume_cfg(n_trials), tmp_path, 0)
+    draws = _draws("hpo_x", tmp_path)
+    assert len(draws) == 6 and len(set(draws)) == 6
+
+
+def test_a_resumed_search_past_start_up_does_not_reuse_the_first_stream(tmp_path):
+    cfg = dict(n_startup_trials=3)
+    run_study("hpo_x", _random_objective, _resume_cfg(5, **cfg), tmp_path, 0)
+    run_study("hpo_x", _random_objective, _resume_cfg(10, **cfg), tmp_path, 0)
+    draws = _draws("hpo_x", tmp_path)
+    assert len(draws) == 10 and len(set(draws)) == 10
+
+
+def test_sampler_seed_is_unchanged_without_earlier_trials_and_new_with_them():
+    from synthdata.generation.hpo import make_sampler
+
+    def first_draws(sampler):
+        study = optuna.create_study(sampler=sampler)
+        return [study.ask().suggest_float("x", 0, 1) for _ in range(3)]
+
+    cfg = HPOConfig()
+    for random in (False, True):
+        reference = (
+            optuna.samplers.RandomSampler(seed=7)
+            if random
+            else optuna.samplers.TPESampler(seed=7, n_startup_trials=cfg.n_startup_trials)
+        )
+        fresh = first_draws(make_sampler(cfg, 7, random=random))
+        assert fresh == first_draws(reference)
+        after_4 = first_draws(make_sampler(cfg, 7, 4, random=random))
+        after_5 = first_draws(make_sampler(cfg, 7, 5, random=random))
+        assert not set(fresh) & set(after_4) and not set(after_4) & set(after_5)
+        assert after_4 == first_draws(make_sampler(cfg, 7, 4, random=random))
+        assert not set(after_4) & set(first_draws(make_sampler(cfg, 8, 4, random=random)))
+
+
+def _auto_objective(fail_calls=()):
+    calls = {"n": 0}
+
+    def objective(trial):
+        calls["n"] += 1
+        x = trial.suggest_float("x", 0, 1)
+        trial.suggest_int("k", 1, 100)
+        if calls["n"] in fail_calls:
+            raise RuntimeError("generator crashed")
+        trial.set_user_attr("constraints", [-1.0] * len(SCREENS))
+        trial.set_user_attr("tstr_macro_auprc", x)
+        trial.set_user_attr("tstr_boot_se", {"macro_auprc": 0.01})
+        return x
+
+    return objective
+
+
+def _auto_cfg(**overrides):
+    defaults = dict(
+        objective="auto",
+        objective_candidates=["tstr_macro_auprc"],
+        n_startup_trials=4,
+        n_bootstrap=50,
+    )
+    return _resume_cfg(8, **(defaults | overrides))
+
+
+_AUTO_HEADROOM = {"tstr_macro_auprc": {"z": 5.0}}
+
+
+def test_a_failed_start_up_trial_is_not_replaced_by_a_repeat(tmp_path):
+    # With objective: auto the start-up trials run in a probe study with a
+    # random sampler of the same seed. Two of them fail, so the main study's
+    # TPE sampler is still two trials short of its start-up count and draws
+    # at random: before the fix, the probe's first two draws again.
+    objective = _auto_objective(fail_calls=(2, 3))
+    run_study("hpo_x", objective, _auto_cfg(), tmp_path, 0, headroom=_AUTO_HEADROOM)
+    draws = _draws("hpo_x", tmp_path)
+    assert len(draws) == 8 and len(set(draws)) == 8
+    assert draws[:4] == _draws("hpo_x_probe", tmp_path)
+
+
+def test_auto_search_without_failures_keeps_the_plain_seed_stream(tmp_path):
+    # No start-up trial failed: the main study's sampler keeps the config
+    # seed, as before the fix (results of such runs do not change).
+    run_study("hpo_x", _auto_objective(), _auto_cfg(), tmp_path, 0, headroom=_AUTO_HEADROOM)
+    draws = _draws("hpo_x", tmp_path)
+    assert len(set(draws)) == 8
+
+    # Reference: plain Optuna, a TPE sampler seeded with the config seed on
+    # a study that holds the four start-up trials.
+    from synthdata.generation.hpo import make_sampler
+
+    source = optuna.load_study(study_name="hpo_x", storage=default_storage_url(tmp_path))
+    reference = optuna.create_study(direction="maximize", sampler=make_sampler(_auto_cfg(), 0))
+    for trial in source.trials[:4]:
+        reference.add_trial(trial)
+    reference.optimize(_auto_objective(), n_trials=4)
+    assert [(t.params["x"], t.params["k"]) for t in reference.trials] == draws
+
+
+def test_an_interrupted_probe_resumes_with_new_start_up_trials(tmp_path):
+    # Interrupted during start-up: only the probe study has trials.
+    from synthdata.generation.hpo import create_study
+
+    probe = create_study("hpo_x_probe", _auto_cfg(), tmp_path, 0, random=True)
+    probe.optimize(_auto_objective(), n_trials=2)
+    run_study("hpo_x", _auto_objective(), _auto_cfg(), tmp_path, 0, headroom=_AUTO_HEADROOM)
+    draws = _draws("hpo_x", tmp_path)
+    assert len(draws) == 8 and len(set(draws)) == 8
+
+
+def test_a_resumed_probe_and_the_main_study_do_not_share_a_stream(tmp_path):
+    # The probe is killed in its last start-up trial (left RUNNING) after one
+    # trial failed. Resumed, it holds four trials; the main study then also
+    # holds four (three counted by TPE), so both samplers are seeded for the
+    # same count and must still differ.
+    from synthdata.generation.hpo import create_study
+
+    probe = create_study("hpo_x_probe", _auto_cfg(), tmp_path, 0, random=True)
+    probe.optimize(_auto_objective(fail_calls=(2,)), n_trials=3, catch=(RuntimeError,))
+    killed = probe.ask()
+    killed.suggest_float("x", 0, 1)
+    killed.suggest_int("k", 1, 100)
+
+    run_study("hpo_x", _auto_objective(), _auto_cfg(), tmp_path, 0, headroom=_AUTO_HEADROOM)
+    draws = _draws("hpo_x", tmp_path)
+    assert len(draws) == 8 and len(set(draws)) == 8
+
+
+def test_copied_start_up_trials_carry_constraint_values_for_tpe(tmp_path):
+    # Optuna's constrained TPE reads a trial's constraint values from a system
+    # attribute that only a sampler with constraints_func writes. The probe's
+    # random sampler does not, so the copies had none and TPE ranked every
+    # start-up trial, whatever its score, below any main-study trial.
+    import warnings
+
+    from optuna.samplers._base import _CONSTRAINTS_KEY
+
+    from synthdata.generation.hpo import OPTUNA_CONSTRAINTS_KEY
+
+    assert OPTUNA_CONSTRAINTS_KEY == _CONSTRAINTS_KEY
+    objective = _auto_objective(fail_calls=(2,))
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        run_study("hpo_x", objective, _auto_cfg(), tmp_path, 0, headroom=_AUTO_HEADROOM)
+    assert not [w for w in caught if "constraint values" in str(w.message)]
+
+    study = optuna.load_study(study_name="hpo_x", storage=default_storage_url(tmp_path))
+    copied, native = study.trials[:4], study.trials[4:]
+    assert [t.state.name for t in copied] == ["COMPLETE", "FAIL", "COMPLETE", "COMPLETE"]
+    for trial in copied:
+        if trial.state == optuna.trial.TrialState.FAIL:
+            assert _CONSTRAINTS_KEY not in trial.system_attrs
+        else:
+            assert trial.system_attrs[_CONSTRAINTS_KEY] == _trial_constraints(trial)
+    # The same form Optuna stores for a trial the constrained sampler ran.
+    assert all(t.system_attrs[_CONSTRAINTS_KEY] == _trial_constraints(t) for t in native)
+
+
+def test_only_a_search_that_continues_a_stored_study_logs_the_new_stream(tmp_path, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO)
+    run_study("hpo_x", _random_objective, _resume_cfg(2), tmp_path, 0)
+    assert "continuing a study" not in caplog.text
+    # Reopened only to read the best trial: nothing is drawn.
+    run_study("hpo_x", _random_objective, _resume_cfg(2), tmp_path, 0)
+    assert "continuing a study" not in caplog.text
+    run_study("hpo_x", _random_objective, _resume_cfg(4), tmp_path, 0)
+    assert "continuing a study that holds 2 trial(s)" in caplog.text

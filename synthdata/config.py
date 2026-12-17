@@ -759,8 +759,11 @@ class HPOConfig:
         default_factory=lambda: {"storage": None, "top_k": 3, "metric": "tstr_macro_auprc"}
     )
     #: Per model (synthcity plugin names), the hyperparameters to search;
-    #: the rest stay at the library default. Unlisted models search their whole
-    #: space. ``scripts/hpo_analysis.py importance`` shows which matter.
+    #: the rest stay at the library default, with the training length capped
+    #: at the top of ``epoch_ranges``, in the search and in the final fit (the
+    #: held values are saved with the best params). Unlisted models search
+    #: their whole space. ``scripts/hpo_analysis.py importance`` shows which
+    #: matter.
     search_params: dict = dataclasses.field(default_factory=dict)
     #: Before taking the best trial, refit the ``refit_top_k`` best feasible
     #: trials with ``refit_seeds`` new seeds each and pick the best mean: the
