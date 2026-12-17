@@ -73,6 +73,7 @@ Break any of these and results are invalid even if every test runs. When you cha
 - DomiasMIA_prior fails on wide data (singular KDE) and is opt-in only.
 - On wide, small datasets (LORIS) HPO trials can all fail screens because generators are undertrained in short budgets; check `hpo` logs before trusting `_hpo` models.
 - `torch` results differ by OS and device, so compare numbers only within one platform.
+- scikit-learn's default neighbour search on wide tables returns zero and equal distances off by up to about 1e-6. A score that compares distances with `<` or `==` must take them from `privacy_attacks._nearest` (exact), not from `NearestNeighbors` directly.
 - One run per output root: a lock in `<output root>/logs/run.lock` stops a second concurrent run.
 - Changing the HPO objective or screens makes old Optuna studies stale: use a new experiment id rather than resuming.
 - TabPFN telemetry is disabled by default (`TABPFN_DISABLE_TELEMETRY=1` in `synthdata/__init__.py`); keep it that way, the data are sensitive.
