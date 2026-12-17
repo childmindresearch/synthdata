@@ -22,14 +22,18 @@ Noise (S3): :func:`bootstrap_draws` resamples, in each draw, the holdout
 patients (one resample shared by every model, so comparisons are paired)
 and each model's seed replicates (with replacement), recomputes the metrics
 scored on the holdout from their per-row outputs (:class:`HoldoutRows`),
-re-anchors, and recomputes every score. The other primary metrics vary by
-seed replicate only. Reasons in docs/verification.md ("Ranking noise").
+re-anchors, and recomputes every score. Anonymeter risks are redrawn from
+the sampling distribution of their attack counts
+(:func:`anonymeter_risk_draws`). The other primary metrics vary by seed
+replicate only; :func:`noise_models` names the source each metric has, and
+the report prints it. Reasons in docs/verification.md ("Ranking noise").
 """
 
 import dataclasses
 
 import numpy as np
 import pandas as pd
+from scipy.stats import norm
 
 from synthdata.utils import get_logger, split_replicate_name
 
@@ -81,6 +85,9 @@ SPAN_CONFIDENCE = 0.95
 
 #: Holdout draws are computed in chunks of this many to bound memory.
 _CHUNK = 200
+
+#: Tag of the random stream that redraws Anonymeter's attack counts.
+_ATTACK_STREAM = 0xA77AC
 
 
 @dataclasses.dataclass
@@ -199,9 +206,15 @@ def _scores(
     valid = (span * signs) > 0
     with np.errstate(invalid="ignore", divide="ignore"):
         anchored = (values - worst[:, None, :]) / np.where(valid, span, np.nan)[:, None, :]
-    # A metric a replicate lacks while the scale exists scores 0, the worse
-    # baseline (as a missing metric scores worst in the composite).
-    anchored = np.where(np.isnan(values) & valid[:, None, :], 0.0, anchored)
+    # A metric a replicate lacks while the scale exists scores the worst value
+    # any replicate obtained on it, and never above 0 (the worse baseline), as
+    # a missing metric scores worst in the composite. Anchored scores have no
+    # lower bound, so a plain 0 would rank a failed fit above a completed one
+    # that scored below the worse baseline.
+    with _quiet():
+        lowest = np.fmin(np.nanmin(anchored, axis=1), 0.0)
+    lowest = np.where(np.isnan(lowest), 0.0, lowest)
+    anchored = np.where(np.isnan(values) & valid[:, None, :], lowest[:, None, :], anchored)
 
     # The baselines' gap in the better direction, per draw and metric.
     out: dict = {"anchored": anchored, "span": span * signs}
@@ -284,9 +297,12 @@ def point_scores(raw: pd.DataFrame, spec: PrimarySpec, weights: dict) -> dict:
 
 def primary_table(combined: pd.DataFrame) -> pd.DataFrame:
     """Long table of the primary metrics: model, replicate, metric, type, raw
-    value, the two anchors and the anchored score (``primary_metrics.csv``)."""
+    value, the two anchors, the anchored score and the noise the ranking
+    bootstrap gave the metric (``noise_model``, see :func:`noise_models`);
+    written as ``primary_metrics.csv``."""
     spec = combined.attrs["primary_spec"]
     anchored = combined.attrs["primary_anchored"]
+    noise = combined.attrs.get("primary_noise") or {}
     values = anchor_input(combined[spec.columns], spec)
     rows = []
     for column in spec.columns:
@@ -308,6 +324,7 @@ def primary_table(combined: pd.DataFrame) -> pd.DataFrame:
                     "anchor_1": means.get(best, np.nan),
                     "anchored": anchored.loc[name, column],
                     "dropped": None,
+                    "noise_model": noise.get(column[2]),
                 }
             )
     # Configured metrics left out, one row each, so a report rebuilt from
@@ -361,6 +378,16 @@ class HoldoutRows:
     min_group_rows: int = 30
     #: Distance membership attack: ``{name: (member_keys, member_d, nonmember_rows, nonmember_d)}``.
     distances: dict = dataclasses.field(default_factory=dict)
+    #: Number of target classes the fairness point estimate averages over
+    #: (classes no classifier predicts count, with a gap error of 0).
+    n_classes: int | None = None
+    #: Anonymeter attack counts: ``{name: {metric: (n_attacks, n_success,
+    #: n_control_attacks, n_control_success) arrays, one entry per attack}}``
+    #: (several entries for inference: one per secret, the metric is their maximum).
+    attacks: dict = dataclasses.field(default_factory=dict)
+    #: Confidence level Anonymeter's point estimates were computed at (its
+    #: Wilson rate estimate depends on it).
+    attack_confidence: float = 0.95
 
 
 #: Metrics :func:`bootstrap_draws` recomputes from :class:`HoldoutRows`.
@@ -370,6 +397,119 @@ RESAMPLED_METRICS = (
     "distance_mia_auc",
     "demographic_parity_gap_error",
 )
+
+
+#: Metrics :func:`bootstrap_draws` redraws from Anonymeter's attack counts.
+ATTACK_METRICS = (
+    "anonymeter_singling_out_risk",
+    "anonymeter_linkability_risk",
+    "anonymeter_inference_risk",
+)
+
+#: ``noise_model`` labels of ``primary_metrics.csv`` (:func:`noise_models`).
+NOISE_HOLDOUT = "holdout resample"
+NOISE_ATTACK = "attack sampling"
+NOISE_SEEDS = "seed replicates only"
+NOISE_NONE = "none"
+NOISE_OFF = "bootstrap off"
+
+
+def anonymeter_risk(
+    n_attacks, n_success, n_control_attacks, n_control_success, confidence, clip: bool = True
+):
+    """Anonymeter's privacy risk from attack counts (arrays broadcast).
+
+    The formulas of ``anonymeter.stats.confidence`` (``success_rate``,
+    ``residual_success``, ``bind_value``), written for arrays so a bootstrap
+    can evaluate thousands of redrawn counts at once: each success rate is
+    the centre of the Wilson score interval at ``confidence``, the risk is
+    the attack rate's excess over the control rate, relative to the room the
+    control attack leaves, clipped to [0, 1] (``clip`` False returns the
+    excess before clipping). Unit-tested against
+    ``anonymeter.stats.confidence.EvaluationResults``.
+    """
+    z_squared = norm.ppf(0.5 * (1.0 + confidence)) ** 2
+    attack = (np.asarray(n_success, float) + 0.5 * z_squared) / (n_attacks + z_squared)
+    control = (np.asarray(n_control_success, float) + 0.5 * z_squared) / (
+        n_control_attacks + z_squared
+    )
+    with np.errstate(invalid="ignore", divide="ignore"):
+        residual = (attack - control) / (1.0 - control)
+    return np.clip(residual, 0.0, 1.0) if clip else residual
+
+
+def anonymeter_risk_draws(counts: tuple, confidence: float, n_draws: int, rng) -> np.ndarray:
+    """``n_draws`` redraws of one Anonymeter metric from its attack counts.
+
+    ``counts``: ``(n_attacks, n_success, n_control_attacks, n_control_success)``
+    arrays with one entry per attack behind the metric. Anonymeter models
+    every attack as Bernoulli trials (its interval is the Wilson interval of
+    two binomial rates), so each draw takes new success counts for the attack
+    on the training targets and the attack on the control targets from
+    binomials at the observed rates, independently as in Anonymeter's own
+    error propagation, and recomputes the risk (:func:`anonymeter_risk`).
+    Several attacks (one per secret of the inference attack) give the
+    maximum of their risks, as the point estimate does.
+
+    The draws are shifted so their mean is the point estimate, before the
+    final clip to [0, 1] (the usual bootstrap bias correction). Unshifted,
+    they sit above it: the point estimate is already a maximum over noisy
+    secrets clipped at 0, and redrawing repeats both steps, so a dataset
+    with no risk (the marginals baseline, the privacy anchor) got draws well
+    above its point value and every interval moved with it.
+    """
+    n_attacks, n_success, n_control_attacks, n_control_success = (
+        np.asarray(c, dtype=np.int64) for c in counts
+    )
+    success = rng.binomial(n_attacks, n_success / n_attacks, (n_draws, len(n_attacks)))
+    control = rng.binomial(
+        n_control_attacks, n_control_success / n_control_attacks, (n_draws, len(n_attacks))
+    )
+    excess = anonymeter_risk(
+        n_attacks, success, n_control_attacks, control, confidence, clip=False
+    ).max(axis=1)
+    point = anonymeter_risk(
+        n_attacks, n_success, n_control_attacks, n_control_success, confidence, clip=False
+    ).max()
+    return np.clip(excess - excess.mean() + point, 0.0, 1.0)
+
+
+def noise_models(spec: PrimarySpec, rows: "HoldoutRows | None", names: list) -> dict:
+    """``{metric: label}``: the noise each primary metric has in :func:`bootstrap_draws`.
+
+    ``holdout resample``: recomputed on every resample of the holdout
+    patients. ``attack sampling``: redrawn from the binomial distribution of
+    Anonymeter's attack counts. ``seed replicates only``: the metric has no
+    model of its own noise, so it varies only as the seed replicates are
+    resampled. ``none``: as before but with one replicate of a baseline, so
+    the metric is the same number in every draw and the baselines'
+    separation rests on their order alone. Every metric also varies with the
+    seed replicates when there are several. ``rows`` None (the bootstrap is
+    off) gives ``bootstrap off`` throughout.
+    """
+    groups = _groups(names)
+    replicated = all(len(groups.get(b, ())) >= 2 for b in (COPY, MARGINALS))
+    out = {}
+    for column in spec.columns:
+        metric = column[2]
+        if rows is None:
+            label = NOISE_OFF
+        elif metric in RESAMPLED_METRICS and _has_rows(rows, metric):
+            label = NOISE_HOLDOUT
+        elif metric in ATTACK_METRICS and any(metric in a for a in rows.attacks.values()):
+            label = NOISE_ATTACK
+        else:
+            label = NOISE_SEEDS if replicated else NOISE_NONE
+        out[metric] = label
+    return out
+
+
+def _has_rows(rows: "HoldoutRows", metric: str) -> bool:
+    if metric in ("tstr_macro_auprc", "tstr_kappa"):
+        return bool(rows.proba)
+    if metric == "demographic_parity_gap_error":
+        return bool(rows.syn_pred) and rows.real_pred is not None
+    return bool(rows.distances)
 
 
 def _curve(score: np.ndarray, label: np.ndarray, w: np.ndarray) -> tuple:
@@ -457,7 +597,12 @@ def _metric_draws(rows: HoldoutRows, metric: str, name: str, w_hold, w_member, m
         and name in rows.syn_pred
         and rows.real_pred is not None
     ):
-        n_classes = int(max(rows.real_pred.max(), rows.syn_pred[name].max())) + 1
+        # The point estimate averages over every target class, predicted or
+        # not (fairness_gaps.group_gaps); the highest predicted class is only
+        # the fallback for rows built without the class count.
+        n_classes = rows.n_classes or (
+            int(max(rows.real_pred.max(), rows.syn_pred[name].max())) + 1
+        )
         return weighted_dp_gap_error(
             rows.syn_pred[name], rows.real_pred, rows.masks, n_classes, w_hold, rows.min_group_rows
         )
@@ -483,13 +628,30 @@ def bootstrap_draws(
 
     Each draw resamples the holdout patients once for all models (and the
     distance attack's member units), recomputes :data:`RESAMPLED_METRICS`
-    from ``rows`` for every replicate, resamples each model's replicates with
-    replacement, re-anchors and rescores (:func:`_scores`).
+    from ``rows`` for every replicate, redraws :data:`ATTACK_METRICS` from
+    their attack counts (:func:`anonymeter_risk_draws`, from a generator of
+    their own so the holdout resamples do not depend on which attacks ran),
+    resamples each model's replicates with replacement, re-anchors and
+    rescores (:func:`_scores`).
     """
     names = list(raw.index)
     groups = _groups(names)
     base = anchor_input(raw, spec).to_numpy()
     rng = np.random.default_rng(seed)
+    attack_rng = np.random.default_rng([_ATTACK_STREAM, seed])
+    # Anonymeter redraws, made for all draws at once (they are centred on the
+    # point estimate over the whole set): {(replicate position, column position): draws}.
+    attack_draws = {}
+    for k, column in enumerate(spec.columns):
+        if rows is None or column[2] not in ATTACK_METRICS:
+            continue
+        for i, name in enumerate(names):
+            counts = rows.attacks.get(name, {}).get(column[2])
+            # A replicate whose attack failed keeps its missing value.
+            if counts is not None and not np.isnan(base[i, k]):
+                attack_draws[i, k] = anonymeter_risk_draws(
+                    counts, rows.attack_confidence, n_draws, attack_rng
+                )
     resampled = [
         k for k, c in enumerate(spec.columns) if rows is not None and c[2] in RESAMPLED_METRICS
     ]
@@ -526,6 +688,13 @@ def bootstrap_draws(
                             -np.inf if lower is None else lower,
                             np.inf if upper is None else upper,
                         )
+        for (i, k), value in attack_draws.items():
+            lower, upper = _REFERENCE_CLIP.get(spec.columns[k][2], (None, None))
+            values[:, i, k] = np.clip(
+                value[start : start + b],
+                -np.inf if lower is None else lower,
+                np.inf if upper is None else upper,
+            )
         picks = {m: p[rng.integers(0, len(p), (b, len(p)))] for m, p in groups.items()}
         out = _scores(values, spec, names, picks, weights)
         for dim in ("overall", *TYPES):
@@ -581,8 +750,37 @@ def holdout_rows(
             rows.syn_pred[name] = result.holdout_pred
             rows.real_pred = result.real_pred
             rows.masks = result.masks
+            rows.n_classes = getattr(result, "n_classes", None)
     rows.distances = dict((privacy_result or {}).get("distance_rows") or {})
+    rows.attacks, confidence = attack_counts((privacy_result or {}).get("attacks"))
+    if confidence is not None:
+        rows.attack_confidence = confidence
     return rows
+
+
+_COUNT_COLUMNS = ["n_attacks", "n_success", "n_control_attacks", "n_control_success"]
+
+
+def attack_counts(attacks: pd.DataFrame | None) -> tuple[dict, float | None]:
+    """Anonymeter's attack counts per replicate and metric, from the attack table
+    (``privacy_attacks.csv``): ``({name: {metric: 4 count arrays}}, confidence level)``.
+
+    Empty when the table lacks the counts (written before they were recorded)
+    or an attack has no trials.
+    """
+    if attacks is None or attacks.empty or not set(_COUNT_COLUMNS) <= set(attacks.columns):
+        return {}, None
+    out: dict = {}
+    for key, group in attacks.groupby(["model", "attack"], sort=False):
+        name, attack = tuple(key)
+        counts = group[_COUNT_COLUMNS].to_numpy(float)
+        if np.isnan(counts).any() or (counts[:, [0, 2]] <= 0).any():
+            continue
+        out.setdefault(name, {})[f"anonymeter_{attack}_risk"] = tuple(counts.T.astype(np.int64))
+    if "confidence_level" not in attacks:
+        return out, None
+    level = attacks["confidence_level"].dropna()
+    return out, (float(level.iloc[0]) if len(level) else None)
 
 
 def summarize_draws(

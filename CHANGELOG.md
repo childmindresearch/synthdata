@@ -4,6 +4,32 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.40.0 (2026-12-10)
+
+Fixes to the ranking and the evaluation stage from the pipeline review of 2026-12-09. No config key changes. Rankings can change (see each item), so use a new experiment id to compare with earlier runs; the golden reference needs re-recording on the Linux GPU machine. Every method change is in `docs/verification.md` (rows "Baseline-anchored scores", "Ranking noise", "Missing metrics in the ranking", "holdout TSTR", "TSTS", "Anonymeter", "Baseline output checks", "Tables left by an earlier evaluation").
+
+### Fixed
+
+- **A failed primary metric could outrank a completed one.** A model that lacked a primary metric scored 0 on it, the worse baseline. Anchored scores can be negative, so a model whose fit failed came out ahead of a model that completed the metric below that baseline. A missing metric now scores the lowest value any dataset of the run obtained on it, and at most 0, in the scores and in every bootstrap draw.
+- **The baseline separation test had no noise for the Anonymeter risks.** A primary metric is anchored only when its two baselines differ beyond noise. The Anonymeter risks were not recomputed per bootstrap draw, so with one seed replicate their baseline gap was one fixed number and any gap in the right order passed, however small; the anchored score then divided by it. Each draw now takes new attack and control success counts from binomials at the observed rates and recomputes the risk with Anonymeter's formulas, centred on the reported risk. An Anonymeter metric whose baselines are within that noise is left out of the primary scores, as the other metrics already were, and intervals and ties now include this noise.
+- **`synthdata-plot` replaced the bootstrap ranking in `report.md`.** The plot stage rebuilt the report without the saved ranking and recomputed Student-t intervals and Welch ties, so the report disagreed with `ranking_summary.csv`, the model cards and the dashboard. The report now reads `ranking_summary.csv` back (when it matches the evaluation table's models and scores). "Models evaluated" in a rewritten report lists the evaluated datasets, baselines included, not the generation folder.
+- **Bootstrap demographic parity error on another scale than its point value.** The bootstrap averaged over the classes up to the highest predicted one, per model; the point estimate averages over every class. When the highest class was never predicted, bootstrap values were larger and models were not comparable. Fairness intervals and ties can change in that case; point scores do not.
+- **Tables from an earlier evaluation were shown as the current run's.** Optional tables (`tstr_holdout.csv`, `privacy_attacks.csv`, `privacy_subgroups.csv`, `fairness_gaps.csv`, `fairness_gaps_by_group.csv`, `ovr_per_class.csv`, `primary_metrics.csv`, `checks.csv`) were never removed, so after re-evaluating an experiment with an evaluator off the report and model cards read the old file. An evaluation now deletes each of these files it has nothing to write for.
+- **Integer codes stored as floats were read as other categories.** TSTR, the fairness gaps, log disparity and the exact-copy check compared category codes as text or hashes, so `1` and `1.0` did not match and a nominal feature could be lost for the holdout rows. Evaluation now casts synthetic numeric columns to the real dtype when no value changes (and warns about columns it cannot cast), and the TSTR encoder treats `1.0` and `1` as one label. No shipped generator is known to trigger this.
+- **A TSTS failure removed the model's TSTR.** One synthetic row with a missing or unseen target made the unranked TSTS step raise, which discarded the already computed holdout TSTR and scored the model's primary utility metric as missing. TSTS now runs on the rows with a valid target, and a failure leaves only TSTS empty. A synthetic dataset collapsed to one class has no TSTS; it used to read as a perfect 1.0.
+- **Baseline checks were silent when a baseline was missing.** The three baseline checks in `checks.csv` wrote no row when a baseline or score was absent, and a train copy that no privacy metric had scored passed "lowest privacy" because its missing metrics scored 0. A check that cannot run for a configured baseline now writes a `warn` row saying why.
+- **Train copy and Anonymeter targets were drawn from the same random stream.** With `generation.n_samples` below the train size, the first replicate of `baseline_train_copy` contained every attack target, which raised its Anonymeter risks (the privacy anchor). The copy is now drawn from its own stream. Runs with `n_samples: null` keep the same rows in the copy, in another order.
+
+### Added
+
+- **`noise_model` in `primary_metrics.csv`**, and a line under the primary-metric table of the report: which noise each primary metric carries in the bootstrap (`holdout resample`, `attack sampling`, `seed replicates only`, `none`, or `bootstrap off`). The report flags, under "Read with care", a metric whose scale was accepted on the baselines' order alone.
+- **Property tests** (`tests/unit/test_properties.py`) for the dtype cast and the category labels.
+- **Attack counts in `privacy_attacks.csv`**: `n_attacks`, `n_success`, `n_control_attacks`, `n_control_success`, `confidence_level`.
+
+### Known limit (documented, not changed)
+
+- **`corr_mat_diff` has no noise model of its own.** It compares the synthetic data with the train split, so the holdout resample does not apply, and recomputing it on resampled rows is not feasible on wide data. With one seed replicate its baselines' separation rests on their order. Open item in `docs/verification.md`; the report flags it per run.
+
 ## 0.39.0 (2026-12-10)
 
 A reused experiment id can no longer mix outputs made from different data or settings. **A rerun that used to carry on may now stop**: if you changed the seed, the split, the imputation or a generation setting and reran under the same `--experiment-id`, generation stops and names what changed; start a new experiment id. Results of a clean run are unchanged and no golden re-record is needed. No config key changes.

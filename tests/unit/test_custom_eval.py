@@ -253,3 +253,49 @@ class TestTstsPatientSplit:
         expected = frame.reset_index().merge(copy.reset_index(), on=list(frame.columns))
         assert (found.loc[expected["index_y"]].to_numpy() == ids.loc[expected["index_x"]]).all()
         assert copy_patient_groups(copy + 1.0, frame, ids) is None
+
+
+class TestTstsNeverCostsTstr:
+    """TSTS is an unranked diagnostic: its failure must leave the ranked TSTR in place."""
+
+    def _frames(self):
+        import numpy as np
+
+        rng = np.random.default_rng(0)
+        x = rng.normal(size=300)
+        frame = pd.DataFrame({"x": x, "target": (x > 0).astype(float)})
+        return frame.iloc[:200].reset_index(drop=True), frame.iloc[200:].reset_index(drop=True)
+
+    def test_one_missing_target_keeps_tstr_and_scores_tsts_on_the_valid_rows(self):
+        import numpy as np
+
+        synthetic, test = self._frames()
+        clean = tstr_and_tsts_scores(synthetic, test, "target", [], [0.0, 1.0], [0])
+        holed = synthetic.copy()
+        holed.loc[0, "target"] = np.nan
+        tstr, tsts = tstr_and_tsts_scores(holed, test, "target", [], [0.0, 1.0], [0])
+        assert tstr.macro_auprc == pytest.approx(clean[0].macro_auprc, abs=0.02)
+        assert tsts is not None
+
+    def test_a_failing_tsts_fit_is_logged_and_tstr_returned(self, monkeypatch, caplog):
+        from synthdata.evaluation import custom_eval
+
+        synthetic, test = self._frames()
+
+        def boom(*args, **kwargs):
+            raise ValueError("cannot split")
+
+        monkeypatch.setattr(custom_eval, "_tsts_scores", boom)
+        with caplog.at_level("WARNING"):
+            tstr, tsts = tstr_and_tsts_scores(synthetic, test, "target", [], [0.0, 1.0], [0])
+        assert tsts is None
+        assert tstr.macro_auprc > 0.9
+        assert "TSTS could not be scored" in caplog.text
+
+    def test_a_single_class_synthetic_set_has_no_tsts(self):
+        # Before, the score rows held one class and macro AUPRC came out as a perfect 1.
+        synthetic, test = self._frames()
+        collapsed = synthetic.assign(target=1.0)
+        tstr, tsts = tstr_and_tsts_scores(collapsed, test, "target", [], [0.0, 1.0], [0])
+        assert tsts is None
+        assert tstr.macro_auprc < 0.6

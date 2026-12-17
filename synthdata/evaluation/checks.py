@@ -185,7 +185,16 @@ def _mean_by_model(series: pd.Series) -> pd.Series:
     return series.groupby([split_replicate_name(m)[0] for m in series.index]).mean()
 
 
-def _baseline_checks(combined: pd.DataFrame) -> list:
+def _baseline_checks(combined: pd.DataFrame, baselines: list | None = None) -> list:
+    """The three checks that the baselines land where they must.
+
+    ``baselines``: the configured baseline kinds (``evaluation.baselines``).
+    A check whose baseline or score is not there cannot run; when the
+    baseline was configured it is reported as a ``warn`` row instead of left
+    out, because a baseline that failed every evaluator is the case that
+    most needs a reader's attention. With ``baselines`` None (callers that
+    do not know the config) a check that cannot run is left out, as before.
+    """
     rows = []
     # The anchored primary scores put the baselines at 0 and 1 by
     # construction, so the min-max composite (kept as "legacy") is what can
@@ -198,9 +207,49 @@ def _baseline_checks(combined: pd.DataFrame) -> list:
         if (dim, "rank") in columns
     }
     copy_, marginals = "baseline_train_copy", "baseline_marginals"
+    configured = {f"baseline_{kind}" for kind in baselines or []}
+
+    def completed(dim: str) -> set:
+        """Models with at least one value among the metrics of type ``dim``.
+
+        A model that failed every evaluator of a type still has a row: its
+        missing metrics score worst, so its composite score is 0, which would
+        pass "the copy has the lowest privacy" for a copy no privacy metric
+        ever saw.
+        """
+        metric_columns = [
+            c
+            for c in combined.columns
+            if c[1] == dim and c[2] != "rank" and c[0] not in ("legacy", "__all__")
+        ]
+        if not metric_columns:
+            # A table of scores only: nothing says which metrics completed.
+            return {split_replicate_name(m)[0] for m in combined.index}
+        has_value = combined[metric_columns].notna().any(axis=1)
+        by_model = has_value.groupby([split_replicate_name(m)[0] for m in has_value.index]).any()
+        return set(by_model.index[by_model])
+
+    def runnable(check: str, needs: set, score: pd.Series | None, dim: str) -> bool:
+        """Whether ``check`` can run; if not and its baselines are configured, say so."""
+        # No score of this type at all: no evaluator of the type was selected,
+        # so the check does not apply (as for TSTR below).
+        if score is None:
+            return False
+        reason = None
+        absent = sorted(needs - (set(score.index) & completed(dim)))
+        if absent:
+            reason = f"{', '.join(absent)} has no {dim} metric in the evaluation table"
+        if reason is None:
+            return True
+        # Only a configured baseline is expected: without it the check does not apply.
+        if needs <= configured:
+            rows.append(_row(check, copy_, False, np.nan, np.nan, f"check could not run: {reason}"))
+        return False
 
     privacy = scores.get("privacy")
-    if privacy is not None and copy_ in privacy.index and len(privacy) > 1:
+    if runnable("train_copy_has_the_lowest_privacy", {copy_}, privacy, "privacy") and (
+        privacy is not None and len(privacy) > 1
+    ):
         others = privacy.drop(copy_)
         ok = bool(privacy[copy_] <= others.min() + 1e-9)
         rows.append(
@@ -214,7 +263,10 @@ def _baseline_checks(combined: pd.DataFrame) -> list:
             )
         )
     utility = scores.get("utility")
-    if utility is not None and {copy_, marginals} <= set(utility.index):
+    if (
+        runnable("train_copy_beats_marginals_on_utility", {copy_, marginals}, utility, "utility")
+        and utility is not None
+    ):
         ok = bool(utility[copy_] > utility[marginals])
         rows.append(
             _row(
@@ -227,9 +279,12 @@ def _baseline_checks(combined: pd.DataFrame) -> list:
             )
         )
     tstr = [c for c in combined.columns if c[2] == "tstr_macro_auprc"]
+    # Without the column TSTR was not selected (or the target is not
+    # categorical): the check does not apply, so nothing is reported.
     if tstr:
         f1 = _mean_by_model(combined[tstr[0]].astype(float))
-        if {copy_, marginals} <= set(f1.index):
+        present = set(f1.index[f1.notna()])
+        if {copy_, marginals} <= present:
             ok = bool(f1[copy_] > f1[marginals])
             rows.append(
                 _row(
@@ -244,6 +299,18 @@ def _baseline_checks(combined: pd.DataFrame) -> list:
                     "columns: the target may carry no signal, or TSTR is miswired",
                 )
             )
+        elif {copy_, marginals} <= configured:
+            absent = ", ".join(sorted({copy_, marginals} - present))
+            rows.append(
+                _row(
+                    "train_copy_beats_marginals_on_tstr",
+                    copy_,
+                    False,
+                    np.nan,
+                    np.nan,
+                    f"check could not run: {absent} has no TSTR score",
+                )
+            )
     return rows
 
 
@@ -254,10 +321,13 @@ def run_output_checks(
     match_class_prior: bool,
     screens=None,
     seed: int = 0,
+    baselines: list | None = None,
 ) -> pd.DataFrame:
     """Run every check; return one row per (check, model).
 
     ``screens`` (an ``HPOConstraintsConfig``) adds the HPO screens' rows.
+    ``baselines`` (``evaluation.baselines``) lets a baseline check that
+    cannot run be reported instead of skipped (:func:`_baseline_checks`).
     """
     train, holdout = dataset.train_imputed_df, dataset.test_imputed_df
     rows = []
@@ -292,7 +362,7 @@ def run_output_checks(
             logger.warning("[checks] %s: could not run the data checks: %s", name, exc)
             rows.append(_row("data_checks_ran", name, False, np.nan, np.nan, str(exc)))
     if not combined.empty:
-        rows += _baseline_checks(combined)
+        rows += _baseline_checks(combined, baselines)
     table = pd.DataFrame(rows, columns=COLUMNS)
     warned = table[table["status"] == "warn"]
     for row in warned.itertuples():

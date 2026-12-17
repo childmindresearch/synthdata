@@ -290,3 +290,230 @@ def test_primary_table_lists_left_out_metrics():
     left_out = table.dropna(subset=["dropped"])
     assert left_out["metric"].tolist() == ["not_a_metric"]
     assert table.dropna(subset=["model"])["dropped"].isna().all()
+
+
+class TestMissingMetric:
+    """A model that lacks a primary metric never outranks one that completed it."""
+
+    weights = {"utility": 1, "privacy": 1, "fairness": 1}
+
+    def _raw(self, failed, bad):
+        raw = pd.DataFrame(
+            {
+                AUPRC: {
+                    "baseline_train_copy": 0.60,
+                    "baseline_marginals": 0.40,
+                    "bad": bad,
+                    "failed": failed,
+                },
+                ("custom", "utility", "tstr_kappa"): {
+                    "baseline_train_copy": 0.50,
+                    "baseline_marginals": 0.00,
+                    "bad": 0.25,
+                    "failed": 0.25,
+                },
+            }
+        )
+        raw.columns = pd.MultiIndex.from_tuples(raw.columns)
+        return raw
+
+    def _point(self, raw):
+        spec = primary.resolve_primary(["tstr_macro_auprc", "tstr_kappa"], raw, pd.DataFrame())
+        return primary.point_scores(raw, spec, self.weights)
+
+    def test_missing_scores_the_worst_obtained_value_when_that_is_below_zero(self):
+        # "bad" completed TSTR below the marginals baseline: anchored -0.5.
+        out = self._point(self._raw(failed=np.nan, bad=0.30))
+        anchored = out["anchored"][AUPRC]
+        assert anchored["bad"] == pytest.approx(-0.5)
+        assert anchored["failed"] == pytest.approx(-0.5)
+        utility = out["replicates"]["utility"]
+        # Before, the failed fit scored 0 here and came out ahead of the completed one.
+        assert utility["failed"] <= utility["bad"]
+
+    def test_missing_scores_zero_when_every_completed_value_is_above_it(self):
+        out = self._point(self._raw(failed=np.nan, bad=0.55))
+        assert out["anchored"].loc["failed", AUPRC] == pytest.approx(0.0)
+        assert out["anchored"].loc["bad", AUPRC] == pytest.approx(0.75)
+
+    def test_the_rule_holds_in_every_bootstrap_draw(self):
+        raw = self._raw(failed=np.nan, bad=0.30)
+        spec = primary.resolve_primary(["tstr_macro_auprc", "tstr_kappa"], raw, pd.DataFrame())
+        draws = primary.bootstrap_draws(raw, spec, self.weights, None, 40, seed=0)
+        assert (draws["utility"]["failed"] <= draws["utility"]["bad"] + 1e-12).all()
+
+
+class TestAnonymeterNoise:
+    def test_risk_formula_matches_anonymeter(self):
+        from anonymeter.stats.confidence import EvaluationResults
+
+        rng = np.random.default_rng(0)
+        for confidence in (0.8, 0.95, 0.99):
+            for _ in range(200):
+                n, m = (int(v) for v in rng.integers(1, 400, 2))
+                success, control = int(rng.integers(0, n + 1)), int(rng.integers(0, m + 1))
+                with _no_warnings():
+                    want = EvaluationResults(
+                        n_attacks=(n, n, m),
+                        n_success=success,
+                        n_baseline=0,
+                        n_control=control,
+                        confidence_level=confidence,
+                    ).risk()
+                got = primary.anonymeter_risk(n, success, m, control, confidence)
+                assert float(got) == pytest.approx(want.value, abs=1e-12)
+
+    def test_draws_spread_as_the_binomial_counts_do_and_take_the_worst_secret(self):
+        rng = np.random.default_rng(1)
+        one = (np.array([200]), np.array([60]), np.array([200]), np.array([20]))
+        draws = primary.anonymeter_risk_draws(one, 0.95, 4000, rng)
+        point = float(primary.anonymeter_risk(200, 60, 200, 20, 0.95))
+        assert draws.mean() == pytest.approx(point, abs=0.005)
+        # Delta-method standard error of (a - c) / (1 - c) for two binomial rates.
+        a, c = 0.3, 0.1
+        se = np.sqrt(
+            a * (1 - a) / 200 / (1 - c) ** 2 + c * (1 - c) / 200 * (a - 1) ** 2 / (1 - c) ** 4
+        )
+        assert draws.std() == pytest.approx(se, rel=0.1)
+
+    def test_draws_stay_centred_on_the_point_estimate_for_a_dataset_with_no_risk(self):
+        # Five secrets, attack and control equally successful: the point risk is
+        # about 0. Redrawing repeats the maximum over secrets and the clip at 0,
+        # so uncentred draws averaged 0.016 against a point value of 0.002.
+        counts = tuple(np.full(5, v) for v in (500, 20, 500, 20))
+        point = float(primary.anonymeter_risk(*counts, 0.95).max())
+        draws = primary.anonymeter_risk_draws(counts, 0.95, 4000, np.random.default_rng(0))
+        assert point < 0.005
+        assert draws.mean() < 0.008
+        assert draws.std() > 0.005  # the noise is kept
+        assert draws.min() >= 0.0 and draws.max() <= 1.0
+
+    def _table(self, copy_success, n_attacks=50, replicates=1):
+        """Inference risk of a copy that the attack beats on ``copy_success`` targets."""
+        names = [
+            f"{m}__rep{r}" if r else m
+            for m in ("baseline_train_copy", "baseline_marginals", "model")
+            for r in range(replicates)
+        ]
+        success = {"baseline_train_copy": copy_success, "baseline_marginals": 10, "model": 11}
+        attacks = pd.DataFrame(
+            [
+                {
+                    "model": name,
+                    "attack": "inference",
+                    "secret": "s",
+                    "n_attacks": n_attacks,
+                    "n_success": success[name.split("__")[0]],
+                    "n_control_attacks": n_attacks,
+                    "n_control_success": 10,
+                    "confidence_level": 0.95,
+                }
+                for name in names
+            ]
+        )
+        risk = primary.anonymeter_risk(
+            n_attacks, attacks["n_success"].to_numpy(), n_attacks, 10, 0.95
+        )
+        column = ("custom", "privacy", "anonymeter_inference_risk")
+        raw = pd.DataFrame({column: dict(zip(names, risk, strict=True))})
+        raw.columns = pd.MultiIndex.from_tuples(raw.columns)
+        rows = primary.holdout_rows(np.arange(10), None, None, {"attacks": attacks}, False)
+        spec = primary.resolve_primary(["anonymeter_inference_risk"], raw, pd.DataFrame())
+        return raw, spec, rows, column
+
+    def test_a_gap_inside_the_attacks_own_noise_is_left_out_with_one_replicate(self):
+        # Copy: 12 of 50 against 10 of 50 on the control, a risk of about 0.05.
+        raw, spec, rows, column = self._table(copy_success=12)
+        assert raw.loc["baseline_train_copy", column] > raw.loc["baseline_marginals", column]
+        draws = primary.bootstrap_draws(raw, spec, {}, rows, 500, seed=0)
+        assert draws["span"][column].nunique() > 1
+        assert column in primary.unseparated_metrics(draws["span"])
+        assert primary.noise_models(spec, rows, list(raw.index)) == {
+            "anonymeter_inference_risk": primary.NOISE_ATTACK
+        }
+
+    def test_without_the_counts_the_gap_is_one_number_and_cannot_be_tested(self):
+        # The state before this noise model: the same gap in every draw.
+        raw, spec, rows, column = self._table(copy_success=12)
+        rows.attacks = {}
+        draws = primary.bootstrap_draws(raw, spec, {}, rows, 200, seed=0)
+        assert draws["span"][column].nunique() == 1
+        assert primary.unseparated_metrics(draws["span"]) == {}
+        assert primary.noise_models(spec, rows, list(raw.index)) == {
+            "anonymeter_inference_risk": primary.NOISE_NONE
+        }
+
+    def test_a_clear_gap_stays(self):
+        raw, spec, rows, column = self._table(copy_success=45)
+        draws = primary.bootstrap_draws(raw, spec, {}, rows, 500, seed=0)
+        assert primary.unseparated_metrics(draws["span"]) == {}
+
+    def test_holdout_draws_do_not_depend_on_whether_attacks_ran(self):
+        quality = {"baseline_train_copy": 3.0, "baseline_marginals": 0.0, "model": 1.0}
+        rows = _rows_for(list(quality), quality)
+        auprc = {
+            n: primary.weighted_macro_auprc(rows.y_true, rows.proba[n], np.ones((1, 400)))[0]
+            for n in quality
+        }
+        raw = pd.DataFrame({AUPRC: auprc})
+        raw.columns = pd.MultiIndex.from_tuples(raw.columns)
+        spec = _spec_utility(raw)
+        before = primary.bootstrap_draws(raw, spec, {}, rows, 60, seed=5)["utility"]
+        attack_raw, _, attack_rows, column = self._table(copy_success=45)
+        rows.attacks = attack_rows.attacks
+        both = pd.concat([raw, attack_raw], axis=1)
+        spec = primary.resolve_primary(
+            ["tstr_macro_auprc", "anonymeter_inference_risk"], both, pd.DataFrame()
+        )
+        after = primary.bootstrap_draws(both, spec, {}, rows, 60, seed=5)["utility"]
+        pd.testing.assert_frame_equal(before, after)
+
+    def test_noise_labels(self):
+        raw, spec, rows, _ = self._table(copy_success=45, replicates=2)
+        names = list(raw.index)
+        corr = ("syntheval", "utility", "corr_mat_diff")
+        spec.columns.append(corr)
+        spec.signs[corr] = -1.0
+        labels = primary.noise_models(spec, rows, names)
+        assert labels["corr_mat_diff"] == primary.NOISE_SEEDS
+        single = [n for n in names if "__rep" not in n]
+        assert primary.noise_models(spec, rows, single)["corr_mat_diff"] == primary.NOISE_NONE
+        assert set(primary.noise_models(spec, None, names).values()) == {primary.NOISE_OFF}
+
+
+class _no_warnings:
+    """Anonymeter warns when an attack is no better than its baseline; not under test here."""
+
+    def __enter__(self):
+        import warnings
+
+        self._catch = warnings.catch_warnings()
+        self._catch.__enter__()
+        warnings.simplefilter("ignore")
+
+    def __exit__(self, *exc):
+        self._catch.__exit__(*exc)
+
+
+def test_bootstrap_dp_gap_error_counts_every_class_like_the_point_estimate():
+    # Four classes, the top one never predicted by either classifier: the point
+    # estimate averages over four classes (the unpredicted one adds a 0).
+    rng = np.random.default_rng(0)
+    n = 400
+    y = rng.integers(0, 4, n)
+    syn, real = rng.integers(0, 3, n), rng.integers(0, 3, n)
+    group = rng.random(n) < 0.4
+    masks = {("g", "a"): group, ("g", "b"): ~group}
+    want, _ = gap_errors(group_gaps(y, syn, masks, 4), group_gaps(y, real, masks, 4))
+    rows = primary.HoldoutRows(
+        holdout_keys=np.arange(n), real_pred=real, masks=masks, syn_pred={"m": syn}, n_classes=4
+    )
+    got = primary._metric_draws(
+        rows, "demographic_parity_gap_error", "m", np.ones((1, n)), None, {}
+    )[0]
+    assert got == pytest.approx(want["demographic_parity_gap_error"])
+    rows.n_classes = None  # the earlier behaviour: classes up to the highest predicted one
+    old = primary._metric_draws(
+        rows, "demographic_parity_gap_error", "m", np.ones((1, n)), None, {}
+    )[0]
+    assert old == pytest.approx(want["demographic_parity_gap_error"] * 4 / 3)
