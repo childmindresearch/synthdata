@@ -4,6 +4,29 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.42.0 (2026-12-10)
+
+Four imputation fixes from the 2026-12-09 pipeline review. Imputed data changes, so the imputation cache is rebuilt on the next run, results need a new experiment id and the golden run needs re-recording. Reasons and evidence are in `docs/verification.md` (Imputation table).
+
+### Fixed
+
+- **miceforest (default imputer): holdout gaps no longer move training fills.** The kernel got a model for a column that is complete in train only when the tuning or holdout rows had a gap or an unseen category there, and those extra models shifted its random draws, so every imputed training value changed, as with another seed. Every feature column now always gets a model. On the simulated clinical dataset imputation takes about 1.25 times as long and 1.4 times the memory. All miceforest fills change as with a new seed.
+- **missforest: gaps in a column that is complete in the fit rows are predicted.** Such gaps in tuning or holdout rows were filled with the column median alone, which for a nominal column with more than two levels meant the alphabetically first level in every gap. Every column now has a forest (scikit-learn's default), which takes longer on tables with many complete columns.
+- **Rounding touches imputed cells only.** `imputation.round_rules` and `round_to_int_default` used to round recorded values as well; with the default `round_to_int_default: true`, a continuous column without a rule became whole numbers in every row. Recorded values are now kept as recorded. A warning names columns that get whole-number fills next to recorded decimals. The training rows decide which columns become integer columns. A warning names feature columns that are still missing after imputation. With `tabimpute`, recorded cells are put back after the model returns, as the other imputers do.
+- **Outlier masking (`data.outlier_zscore_threshold`, opt-in) uses search-train statistics.** The mean and standard deviation came from all rows before the split, holdout included. They now come from the search-train rows after the split, and the rule is applied to every row. The log reports counts and no longer prints masked values. An outlier column that is also a stratification column is now an error at load, and a column with a single value in the search-train rows is skipped with a warning.
+
+### Added
+
+- **`imputation.model_columns`** (`all` by default, or `needed`): which columns miceforest and missforest fit a model for. `all` is the behaviour described above. `needed` models only the columns with a gap in the fit rows and fits a second imputer for the tuning or holdout rows when they need more models: cheaper on wide tables with few gap columns, at the price that those rows can be filled by a sibling of the imputer that filled the training rows. Neither lets a tuning or holdout row change a training fill. See the user manual, Stage 2.
+
+### Changed
+
+- The imputation cache key has a revision field, so imputed files written by earlier versions are rebuilt.
+- `docs/user-manual.md`, `docs/verification.md`, the config docstrings and AGENTS.md describe the behaviour above. No config key or output file was renamed or removed.
+
+### Needs running
+
+- Golden re-record on the Linux GPU box (the default imputer's fills changed).
 ## 0.41.0 (2026-12-10)
 
 Four fixes to the hyperparameter search, from the 2026-12 pipeline review and the code review of its fixes. **Tuned models (`<model>_hpo`) change for every search run with `objective: auto`, the default**: after the random start-up trials, the sampler now uses their scores (first item below). Untuned models and all metrics are unchanged. Use a new experiment id to compare tuned models with earlier runs; a study started by an earlier version keeps the old behaviour for its start-up trials if resumed. The golden references are not expected to move (the fixture's searches consist of start-up trials only, hold no unsearched values that differ from the plugin defaults and are not resumed); the golden check on the Linux GPU box should confirm it.

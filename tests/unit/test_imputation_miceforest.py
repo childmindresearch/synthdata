@@ -176,3 +176,81 @@ def test_pipeline_dispatch_fills_train_and_holdout(make_config, make_dataset):
     assert not train_imputed[FEATURES].isna().any().any()
     assert not test_imputed[FEATURES].isna().any().any()
     assert test_imputed.index.equals(dataset.test_df.index)
+
+
+@pytest.mark.parametrize("model_columns", ["all", "needed"])
+def test_holdout_gaps_in_a_train_complete_column_never_move_training_fills(
+    make_config, make_dataset, model_columns, caplog
+):
+    """Which columns the applied rows have gaps in decides only how those rows are filled.
+
+    ``x`` and ``colour`` are complete in the fit rows. Blanking them in the
+    applied rows needs two more models. Before this fix the kernel got those
+    models only when the applied rows had such gaps, and they shifted its
+    random draws, so every training fill moved. With ``model_columns: all``
+    every column always has one; with ``needed`` a second kernel gets them and
+    fills the applied rows only.
+    """
+    import logging
+
+    from synthdata.imputation.pipeline import _fit_and_apply
+
+    frame = _frame(300)
+    dataset = make_dataset(df=frame, feature_columns=FEATURES, nominal_columns=NOMINAL)
+    cfg = make_config()
+    cfg.imputation.model_columns = model_columns
+    fit_df = _blanked(frame.iloc[:200], frame.index[:200:4], ["y", "grade"])
+    complete = frame.iloc[200:]
+    with_gaps = complete.copy()
+    with_gaps.loc[with_gaps.index[::3], ["x", "colour"]] = np.nan
+
+    with caplog.at_level(logging.INFO, logger="synthdata.imputation.pipeline"):
+        fit_alone, _ = _fit_and_apply(cfg, dataset, fit_df, complete, "cpu")
+        assert "second imputer" not in caplog.text
+        fit_with_gaps, applied = _fit_and_apply(cfg, dataset, fit_df, with_gaps, "cpu")
+    # Only "needed" fits a second kernel, and only when the applied rows need one.
+    assert ("2 column(s)" in caplog.text and "second imputer" in caplog.text) == (
+        model_columns == "needed"
+    )
+
+    pd.testing.assert_frame_equal(fit_alone, fit_with_gaps, check_exact=True)
+    assert not applied[FEATURES].isna().any().any()
+    # Fills are donors from the fit rows; observed cells are untouched.
+    assert applied["x"].isin(fit_df["x"]).sum() == with_gaps["x"].isna().sum()
+    assert set(applied["colour"]) <= set(fit_df["colour"])
+    observed = with_gaps[FEATURES].notna()
+    pd.testing.assert_frame_equal(applied[FEATURES].where(observed), with_gaps[FEATURES])
+
+
+def test_model_columns_needed_fits_only_the_gap_columns_unless_the_applied_rows_need_more(
+    make_config, make_dataset, caplog
+):
+    """``needed``: the fit rows are filled by a kernel that models their gap columns only.
+
+    No second kernel is fitted for values the backend does not treat as
+    missing (an ordinal code the fit rows never have is a number to it) or
+    fills without a model (a gap in a column with a single level).
+    """
+    import logging
+
+    from synthdata.imputation.pipeline import _fit_and_apply
+
+    frame = _frame(300)
+    dataset = make_dataset(
+        df=frame, feature_columns=FEATURES, nominal_columns=NOMINAL, ordinal_columns=["grade"]
+    )
+    cfg = make_config()
+    cfg.imputation.model_columns = "needed"
+    fit_df = _blanked(frame.iloc[:200], frame.index[:200:4], ["y"])
+    apply_to = frame.iloc[200:].copy()
+    apply_to.loc[apply_to.index[0], "grade"] = 9.0
+    apply_to.loc[apply_to.index[1], "const"] = np.nan
+    with caplog.at_level(logging.INFO, logger="synthdata.imputation.pipeline"):
+        fit_imputed, applied = _fit_and_apply(cfg, dataset, fit_df, apply_to, "cpu")
+    assert "second imputer" not in caplog.text
+    assert applied.loc[apply_to.index[0], "grade"] == 9.0
+    assert applied.loc[apply_to.index[1], "const"] == "a"
+    _, reference = miceforest_backend.fit(
+        fit_df, FEATURES, CATEGORICAL, NOMINAL, seed=cfg.seed, model_columns=["y"]
+    )
+    pd.testing.assert_frame_equal(fit_imputed, reference, check_exact=True)

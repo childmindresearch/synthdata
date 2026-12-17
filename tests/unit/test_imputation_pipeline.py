@@ -14,6 +14,7 @@ from synthdata.imputation.pipeline import (
     _cache_key_payload,
     _cache_key_record,
     _load_cached_key,
+    apply_rounding,
     run_imputation,
 )
 
@@ -485,3 +486,122 @@ class TestOutputLayout:
         assert pd.read_csv(path)["column"].tolist() == report["column"].tolist()
         assert "Full report:" in caplog.text
         assert "obs_mean" not in caplog.text  # the table itself is not logged
+
+
+class TestApplyRounding:
+    """Only the cells the imputer filled are rounded (every cell before this fix)."""
+
+    def _frames(self):
+        raw = pd.DataFrame(
+            {"dose": [0.25, None, 1.75, None], "count": [1.0, None, 3.0, 4.0], "lab": [1.234] * 4}
+        )
+        filled = raw.copy()
+        filled.loc[[1, 3], "dose"] = [0.6, 2.4]
+        filled.loc[1, "count"] = 2.4
+        return raw, filled
+
+    def test_recorded_values_keep_their_decimals(self):
+        raw, filled = self._frames()
+        out = apply_rounding(filled, list(raw.columns), {}, True, imputed=raw.isna())
+        assert out["dose"].tolist() == [0.25, 1.0, 1.75, 2.0]
+        assert out["lab"].tolist() == [1.234] * 4  # nothing imputed, nothing rounded
+        # Whole numbers throughout: an integer column, as before.
+        assert out["count"].tolist() == [1, 2, 3, 4]
+        assert pd.api.types.is_integer_dtype(out["count"])
+
+    def test_integer_columns_come_from_the_caller_when_given(self):
+        raw, filled = self._frames()
+        # "count" is whole here but the caller's frame (train) says it is not an
+        # integer column; "dose" is listed but has decimals here, so it stays.
+        out = apply_rounding(
+            filled, ["dose", "count"], {}, True, imputed=raw.isna(), integer_columns=["dose"]
+        )
+        assert pd.api.types.is_float_dtype(out["count"])
+        assert out["dose"].tolist() == [0.25, 1.0, 1.75, 2.0]
+
+    def test_train_rows_decide_integer_columns_and_decimal_fills_are_reported(
+        self, make_config, make_dataset, mocker, caplog
+    ):
+        df = pd.DataFrame(
+            {
+                "count": [1.0, 2.0, None, 4.0, 5.0, 6.0, 7.0, None, 9.0, 3.0],
+                "dose": [0.25, None, 1.75, 2.5, 0.5, None, 1.5, 3.25, 2.25, 0.75],
+                "target": [0, 1] * 5,
+            }
+        )
+        cfg, dataset = make_config(), make_dataset(df=df)
+        cfg.generation.hpo.enabled = False
+        # A recorded decimal in the holdout only.
+        holdout_row = dataset.test_df["count"].dropna().index[0]
+        for frame in (dataset.full_df, dataset.test_df):
+            frame.loc[holdout_row, "count"] = 2.5
+        mocker.patch(
+            "synthdata.imputation.pipeline._fit_and_apply",
+            side_effect=lambda cfg, dataset, fit_df, apply_to, device: (
+                fit_df.fillna(1.4),
+                apply_to.fillna(1.4),
+            ),
+        )
+        with caplog.at_level(logging.WARNING, logger="synthdata.imputation.pipeline"):
+            dataset = run_imputation(cfg, dataset)
+        assert pd.api.types.is_integer_dtype(dataset.train_imputed_df["count"])
+        assert dataset.test_imputed_df.loc[holdout_row, "count"] == 2.5
+        assert "integer columns in train and decimal columns in the holdout" in caplog.text
+        # "dose" is recorded with decimals and gets whole-number fills: reported by name.
+        assert "recorded training values have decimals: ['dose']" in caplog.text
+
+    def test_tabimpute_returns_recorded_cells_as_recorded(self, make_config, make_dataset, mocker):
+        from synthdata.imputation.pipeline import _fit_and_apply
+
+        df = pd.DataFrame({"dose": [0.25, None, 1.75, 2.5], "target": [0, 1, 0, 1]})
+        cfg, dataset = make_config(), make_dataset(df=df)
+        cfg.imputation.method = "tabimpute"
+        # A backend that hands back every cell slightly off, as a model that
+        # standardises and de-standardises its input can.
+        mocker.patch(
+            "synthdata.imputation.tabimpute_backend.impute_dataframe",
+            side_effect=lambda frame, *a, **k: frame.assign(dose=frame["dose"].fillna(1.0) + 1e-7),
+        )
+        fit_imputed, applied = _fit_and_apply(cfg, dataset, df.iloc[:3], df.iloc[3:], "cpu")
+        assert fit_imputed["dose"].tolist() == [0.25, 1.0 + 1e-7, 1.75]
+        assert applied["dose"].tolist() == [2.5]
+
+    def test_round_rules_apply_to_imputed_cells_only(self):
+        raw, filled = self._frames()
+        filled.loc[1, "dose"] = 0.6189
+        out = apply_rounding(filled, ["dose", "lab"], {"dose": 1, "lab": 2}, False, raw.isna())
+        assert out["dose"].tolist() == [0.25, 0.6, 1.75, 2.4]
+        assert out["lab"].tolist() == [1.234] * 4
+
+    def test_without_a_mask_every_cell_is_rounded(self):
+        _, filled = self._frames()
+        out = apply_rounding(filled, ["dose", "count"], {}, True)
+        assert out["dose"].tolist() == [0, 1, 2, 2]
+
+    def test_run_imputation_rounds_only_filled_cells(self, make_config, make_dataset, mocker):
+        df = pd.DataFrame(
+            {
+                "dose": [0.25, None, 1.75, 2.5, 0.5, None, 1.5, 3.25, 2.25, 0.75],
+                "target": [0, 1] * 5,
+            }
+        )
+        cfg, dataset = make_config(), make_dataset(df=df)
+        cfg.generation.hpo.enabled = False
+
+        def _fill(frame):
+            return frame.fillna(1.2345)
+
+        mocker.patch(
+            "synthdata.imputation.pipeline._fit_and_apply",
+            side_effect=lambda cfg, dataset, fit_df, apply_to, device: (
+                _fill(fit_df),
+                _fill(apply_to),
+            ),
+        )
+        cfg.imputation.round_to_int_default = False
+        cfg.imputation.round_rules = {"dose": 1}
+        imputed = run_imputation(cfg, dataset).full_imputed_df
+        assert imputed is not None
+        missing = df["dose"].isna()
+        assert (imputed.loc[missing, "dose"] == 1.2).all()
+        assert imputed.loc[~missing, "dose"].tolist() == df.loc[~missing, "dose"].tolist()
