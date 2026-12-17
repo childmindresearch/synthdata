@@ -536,6 +536,42 @@ def _set_primary_scores(combined, raw, spec, weights) -> pd.DataFrame:
     return point["anchored"]
 
 
+#: File (in the evaluation folder) with the datasets scored but left out of the ranking.
+UNRANKED_FILENAME = "unranked_datasets.csv"
+
+
+def build_unranked_table(
+    side: pd.DataFrame, combined: pd.DataFrame, rank_weights: dict | None = None
+) -> pd.DataFrame:
+    """Metric values of the datasets left out of the ranking, with their anchored scores.
+
+    ``side`` is :func:`build_combined_table` over those datasets alone
+    (without primary metrics); ``combined`` the ranked table. The result has
+    the raw metric columns of ``side`` and, when ``combined`` is ranked on
+    primary metrics, ``("__all__", dim, "rank")`` columns: the same anchored
+    scores, on the same baselines and the same primary metrics, as the ranked
+    models have. They are on the ranked models' scale but not comparable
+    with them (the datasets have another number of rows), which is why these
+    rows are kept out of ``combined``: no rank, interval or tie involves them.
+    A primary metric such a dataset lacks scores as it would in a run of the
+    baselines and the left-out datasets alone (at most 0).
+    """
+    import copy
+
+    table = side[[c for c in side.columns if c[2] != _RANK]].copy()
+    spec = combined.attrs.get("primary_spec")
+    if spec is not None and spec.columns:
+        anchors = [m for m in combined.index if is_baseline(split_replicate_name(str(m))[0])]
+        raw = pd.concat([combined.loc[anchors, spec.columns], table.reindex(columns=spec.columns)])
+        point = point_scores(raw, copy.deepcopy(spec), rank_weights or DEFAULT_RANK_WEIGHTS)
+        for dim in ("overall", *_TYPES):
+            if (_ALL, dim, _RANK) in combined.columns and dim in point["replicates"].columns:
+                table[(_ALL, dim, _RANK)] = point["replicates"][dim].reindex(table.index)
+    table.columns = pd.MultiIndex.from_tuples(table.columns, names=["framework", "type", "metric"])
+    table.index.name = "model"
+    return table
+
+
 def drop_primary_metrics(
     combined: pd.DataFrame, reasons: dict, weights: dict | None
 ) -> pd.DataFrame:

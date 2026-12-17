@@ -25,6 +25,7 @@ never raises: a file that is missing, half-written or locked leaves its
 section empty, and the page says so.
 """
 
+import ast
 import contextlib
 import csv
 import json
@@ -94,7 +95,15 @@ _USAGE = re.compile(
 #: ("[ctgan__rep2] fit took ...") and each search ("[ctgan_hpo] HPO search took ...").
 _PHASE_USAGE = re.compile(r"^\[(?P<model>[^\]\s]+)\] (?P<what>fit|HPO search) took ")
 _TASK_FAIL = re.compile(r"^\[(?P<label>[^\]]+)\] (?P<model>\S+) failed: (?P<why>.*)")
-_EXPERIMENT = re.compile(r"^Experiment '(?P<id>[^']+)' \(tag=")
+#: "Experiment 'x' (tag=" from the generate stage, "Loaded experiment 'x' (tag="
+#: from evaluation and plots: a run without a generate stage logs only the second.
+_EXPERIMENT = re.compile(r"^(?:Loaded experiment|Experiment) '(?P<id>[^']+)' \(tag=")
+#: The datasets an evaluation is about to score, baselines included.
+_EVALUATING = re.compile(r"^Evaluating \d+ models: (?P<names>\[.*\])$")
+#: SynthEval results reused from an earlier run: one model's checkpoint, or a
+#: whole pass. No worker starts for them, so these lines are their only trace.
+_CHECKPOINT_HIT = re.compile(r"^\[syntheval\] \S+ checkpoint hit for model (?P<model>\S+)$")
+_CACHE_HIT = re.compile(r"^\[syntheval\] loaded \S+ benchmark results from cache ")
 #: The start of a final fit (not an HPO trial). In the runner's own process
 #: (TabPFN, or every model when ``compute.workers`` is 1) no worker pool logs
 #: its start or end, so this line is its only trace.
@@ -257,6 +266,25 @@ def parse_log(lines: list[str]) -> dict:
 
     none_passed: set[str] = set()
     phase_usage: list[dict] = []
+    evaluating: list[str] = []
+
+    def reused(model, moment):
+        """A model whose SynthEval result came from an earlier run counts as done."""
+        tasks.setdefault(
+            (SYNTHEVAL_STEP, model),
+            {
+                "step": SYNTHEVAL_STEP,
+                "model": model,
+                "status": "done",
+                "start": moment,
+                "end": moment,
+                "pid": None,
+                "order": 0,
+                "reused": True,
+                "phases": [],
+            },
+        )
+        pools.setdefault(SYNTHEVAL_STEP, {})
 
     def close_main_fits(moment, status="done"):
         for entry in tasks.values():
@@ -393,6 +421,16 @@ def parse_log(lines: list[str]) -> dict:
             _track_phase(tasks, task, msg, moment)
         if m := _EXPERIMENT.match(msg):
             experiment = m["id"]
+        elif task is None and (m := _EVALUATING.match(msg)):
+            with contextlib.suppress(ValueError, SyntaxError):
+                names = ast.literal_eval(m["names"])
+                if isinstance(names, list):
+                    evaluating = [str(name) for name in names]
+        elif task is None and (m := _CHECKPOINT_HIT.match(msg)):
+            reused(m["model"], moment)
+        elif task is None and _CACHE_HIT.match(msg):
+            for name in evaluating:
+                reused(name, moment)
         elif m := _POOL.match(msg):
             label = merge_syntheval_passes(f"[{m['label']}")[1:]
             pool = pools.setdefault(label, {})
@@ -417,6 +455,9 @@ def parse_log(lines: list[str]) -> dict:
                 "order": int(m["i"]),
                 "phases": earlier.get("phases", []) if earlier else [],
             }
+            if earlier and earlier.get("reused"):
+                # Reused in one SynthEval pass, computed in this one.
+                entry["start"] = moment
             tasks[(label, m["model"])] = entry
             if (kind := syntheval_pass(m["label"])) is not None:
                 entry["phases"].append({"kind": kind, "name": kind, "start": moment, "end": None})
@@ -512,6 +553,7 @@ def parse_log(lines: list[str]) -> dict:
         "latest": clock.latest,
         "none_passed": none_passed,
         "phase_usage": phase_usage,
+        "evaluating": evaluating,
     }
 
 
@@ -675,6 +717,25 @@ def planned_models(cfg) -> list[dict]:
         return models
     except Exception:  # noqa: BLE001 -- the page must build from any config
         return []
+
+
+def with_evaluated(planned: list[dict], evaluating: list[str]) -> list[dict]:
+    """``planned`` plus the datasets an evaluation named that the config does not plan.
+
+    The config plans the models it would generate. An evaluation also scores
+    whatever else is in the experiment: a dataset made elsewhere
+    (``evaluation.external_datasets``), a CSV in a folder without a record,
+    a model since taken out of the config. They are listed from the moment
+    the evaluation names them, not only once their first step starts.
+    """
+    known = {entry["model"] for entry in planned}
+    extra = []
+    for name in evaluating:
+        model = base_model(name)
+        if model not in known:
+            known.add(model)
+            extra.append({"model": model, "hpo": False})
+    return planned + extra
 
 
 # ---------------------------------------------------------------- resources
@@ -1173,6 +1234,7 @@ def collect(log_path: Path, cfg=None, now: datetime | None = None) -> dict:
                 else None,
                 "order": task.get("order", 0),
                 "error": task.get("error"),
+                "reused": bool(task.get("reused")),
                 "usage": task.get("usage"),
                 "metric_failures": metric_failures.get(f"{task['step']}: {task['model']}", 0),
                 "phases": [
@@ -1187,7 +1249,9 @@ def collect(log_path: Path, cfg=None, now: datetime | None = None) -> dict:
         steps.append(
             {
                 "label": label,
-                "total": pool.get("total", len(mine)),
+                # Models whose result was reused never join a pool, so a
+                # pool's own count can be short of the step's models.
+                "total": max(pool.get("total", 0), len(mine)),
                 "workers": pool.get("workers"),
                 "cores": pool.get("cores"),
                 "done": sum(t["status"] == "done" for t in mine),
@@ -1273,7 +1337,7 @@ def collect(log_path: Path, cfg=None, now: datetime | None = None) -> dict:
         "stages": stages,
         "steps": steps,
         "tasks": tasks,
-        "planned": planned_models(cfg),
+        "planned": with_evaluated(planned_models(cfg), parsed["evaluating"]),
         "none_passed": sorted(f"{m}_hpo" for m in parsed["none_passed"]),
         "hpo": hpo,
         "hpo_error": hpo_error,

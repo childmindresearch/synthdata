@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from synthdata.evaluation.baselines import is_baseline
+from synthdata.evaluation.sizes import unranked_models
 from synthdata.utils import get_logger, split_replicate_name
 
 logger = get_logger(__name__)
@@ -314,6 +315,78 @@ def _baseline_checks(combined: pd.DataFrame, baselines: list | None = None) -> l
     return rows
 
 
+def _size_checks(sizes: pd.DataFrame | None) -> list:
+    """One ``rows_match_reference`` row per dataset, and one per baseline that is off size.
+
+    ``sizes`` is the table of :func:`synthdata.evaluation.sizes.equalize`.
+    Many metrics move with the number of synthetic rows alone
+    (docs/verification.md, "Synthetic sample size"), so a dataset supplied
+    with another number of rows than the reference warns: either its scores
+    describe a subsample of it, or they are not comparable with the others'.
+    A train copy can only be smaller than the reference when
+    ``generation.n_samples`` is above the train size, or when imputation is
+    off (baselines are built from the complete train rows, generation counts
+    every train row); it then anchors the
+    scores with fewer rows than the generators have.
+    """
+    if sizes is None or sizes.empty:
+        return []
+    rows = []
+    left_out = set(unranked_models(sizes))
+    off_size_baselines: dict[str, tuple] = {}
+    for entry in sizes.to_dict("records"):
+        ok = int(entry["rows_supplied"]) == int(entry["reference_rows"])
+        if is_baseline(entry["model"]):
+            if not ok:
+                off_size_baselines.setdefault(
+                    split_replicate_name(entry["model"])[0],
+                    (int(entry["rows_supplied"]), int(entry["reference_rows"])),
+                )
+            continue
+        detail = ""
+        if not ok:
+            detail = f"{entry['note']}; scored on {int(entry['rows_scored'])} rows"
+            if int(entry["rows_scored"]) != int(entry["rows_supplied"]):
+                detail += (
+                    ": every score, privacy included, describes that subsample, not the full file"
+                )
+            else:
+                detail += (
+                    ": metrics that move with the number of rows are not comparable with "
+                    "the other datasets'"
+                )
+        elif split_replicate_name(entry["model"])[0] in left_out:
+            detail = (
+                "left out of the ranking with its model: another replicate was not scored on "
+                "the reference number of rows"
+            )
+        rows.append(
+            _row(
+                "rows_match_reference",
+                entry["model"],
+                ok,
+                int(entry["rows_supplied"]),
+                int(entry["reference_rows"]),
+                detail,
+            )
+        )
+    for name, (supplied, reference) in off_size_baselines.items():
+        rows.append(
+            _row(
+                "rows_match_reference",
+                name,
+                False,
+                supplied,
+                reference,
+                "the baseline has fewer rows than the generators draw (generation.n_samples "
+                "is above the train size, or imputation is off and the baselines are built "
+                "from the complete train rows only): metrics that move with the number of "
+                "rows are anchored on a smaller dataset",
+            )
+        )
+    return rows
+
+
 def run_output_checks(
     dataset,
     synthetic_datasets: dict[str, pd.DataFrame],
@@ -322,10 +395,12 @@ def run_output_checks(
     screens=None,
     seed: int = 0,
     baselines: list | None = None,
+    sizes: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Run every check; return one row per (check, model).
 
-    ``screens`` (an ``HPOConstraintsConfig``) adds the HPO screens' rows.
+    ``screens`` (an ``HPOConstraintsConfig``) adds the HPO screens' rows and
+    ``sizes`` (see :func:`_size_checks`) the row-count rows.
     ``baselines`` (``evaluation.baselines``) lets a baseline check that
     cannot run be reported instead of skipped (:func:`_baseline_checks`).
     """
@@ -361,6 +436,7 @@ def run_output_checks(
         except Exception as exc:  # noqa: BLE001 -- a check must never stop the evaluation
             logger.warning("[checks] %s: could not run the data checks: %s", name, exc)
             rows.append(_row("data_checks_ran", name, False, np.nan, np.nan, str(exc)))
+    rows += _size_checks(sizes)
     if not combined.empty:
         rows += _baseline_checks(combined, baselines)
     table = pd.DataFrame(rows, columns=COLUMNS)

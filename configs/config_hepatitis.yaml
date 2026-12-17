@@ -105,6 +105,14 @@ evaluation:
   # Fixed reference rows scored next to the generators: real train rows
   # (utility ceiling, privacy floor) and independent column marginals.
   baselines: [train_copy, marginals]
+  # Datasets made outside the pipeline (several models' sets merged, another
+  # tool's output) to score next to this experiment's own: {name: path} or
+  # {name: [path, ...]} (several files = replicates). They must be made from
+  # this experiment's train split; the pipeline cannot check that.
+  external_datasets: {}
+  # Score a dataset that has more rows than generation.n_samples on a random
+  # subsample of that size, so its size alone does not move the metrics.
+  equalize_size: true
 
   # Metric selection per framework: categories (utility/privacy/fairness) or
   # exact metric names; null runs everything.
