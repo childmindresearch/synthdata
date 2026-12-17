@@ -22,7 +22,9 @@ Noise (S3): :func:`bootstrap_draws` resamples, in each draw, the holdout
 patients (one resample shared by every model, so comparisons are paired)
 and each model's seed replicates (with replacement), recomputes the metrics
 scored on the holdout from their per-row outputs (:class:`HoldoutRows`),
-re-anchors, and recomputes every score. Anonymeter risks are redrawn from
+re-anchors, and recomputes every score. The holdout correlation difference
+is recomputed from the resampled holdout's association matrix
+(:mod:`.association`). Anonymeter risks are redrawn from
 the sampling distribution of their attack counts
 (:func:`anonymeter_risk_draws`). The other primary metrics vary by seed
 replicate only; :func:`noise_models` names the source each metric has, and
@@ -30,11 +32,14 @@ the report prints it. Reasons in docs/verification.md ("Ranking noise").
 """
 
 import dataclasses
+import hashlib
 
 import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
+from synthdata.evaluation.association import AssociationRows, second_order_draws
+from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC
 from synthdata.utils import get_logger, split_replicate_name
 
 logger = get_logger(__name__)
@@ -66,6 +71,7 @@ KNOWN_SIGNS = {
     "tstr_macro_auprc": 1.0,
     "tstr_kappa": 1.0,
     "corr_mat_diff": -1.0,
+    "corr_mat_diff_holdout": -1.0,
     "distance_mia_auc": -1.0,
     "domias_mia_auc": -1.0,
     "dcr_closer_to_train_share": -1.0,
@@ -388,6 +394,9 @@ class HoldoutRows:
     #: Confidence level Anonymeter's point estimates were computed at (its
     #: Wilson rate estimate depends on it).
     attack_confidence: float = 0.95
+    #: Holdout correlation difference: the encoded holdout and every
+    #: replicate's association matrix (association.AssociationRows).
+    association: "AssociationRows | None" = None
 
 
 #: Metrics :func:`bootstrap_draws` recomputes from :class:`HoldoutRows`.
@@ -396,6 +405,7 @@ RESAMPLED_METRICS = (
     "tstr_kappa",
     "distance_mia_auc",
     "demographic_parity_gap_error",
+    HOLDOUT_CORRELATION_METRIC,
 )
 
 
@@ -494,7 +504,7 @@ def noise_models(spec: PrimarySpec, rows: "HoldoutRows | None", names: list) -> 
         metric = column[2]
         if rows is None:
             label = NOISE_OFF
-        elif metric in RESAMPLED_METRICS and _has_rows(rows, metric):
+        elif metric in RESAMPLED_METRICS and _has_rows(rows, metric, names):
             label = NOISE_HOLDOUT
         elif metric in ATTACK_METRICS and any(metric in a for a in rows.attacks.values()):
             label = NOISE_ATTACK
@@ -504,11 +514,17 @@ def noise_models(spec: PrimarySpec, rows: "HoldoutRows | None", names: list) -> 
     return out
 
 
-def _has_rows(rows: "HoldoutRows", metric: str) -> bool:
+def _has_rows(rows: "HoldoutRows", metric: str, names: list | None = None) -> bool:
     if metric in ("tstr_macro_auprc", "tstr_kappa"):
         return bool(rows.proba)
     if metric == "demographic_parity_gap_error":
         return bool(rows.syn_pred) and rows.real_pred is not None
+    if metric == HOLDOUT_CORRELATION_METRIC:
+        return (
+            rows.association is not None
+            and bool(rows.association.synthetic)
+            and not rows.association.frozen(names or [])
+        )
     return bool(rows.distances)
 
 
@@ -614,6 +630,37 @@ def _metric_draws(rows: HoldoutRows, metric: str, name: str, w_hold, w_member, m
     return None
 
 
+def _correlation_terms(
+    association: AssociationRows, weights: np.ndarray, names: list, start: int, n_draws: int
+) -> np.ndarray:
+    """The noise terms of the holdout correlation difference on each resample
+    of one chunk (``weights``: (b, holdout rows) whole-number row counts):
+    column 0 the quadratic term, then the linear term of every replicate in
+    ``names`` (NaN without a matrix). See ``association.second_order_draws``.
+
+    One association matrix of the resampled holdout serves every replicate.
+    The terms of a resample are kept on ``association`` under the resample's
+    row counts, so the second bootstrap of an evaluation (after a metric
+    without a stable scale was dropped) does not recompute them.
+    """
+    out = np.empty((len(weights), 1 + len(names)))
+    column = {name: i + 1 for i, name in enumerate(association.synthetic)}
+    take = np.array([0] + [column.get(name, -1) for name in names], dtype=int)
+    for j, row in enumerate(weights):
+        # Keyed on the resample alone: the table is sorted again between the
+        # two bootstraps, so the order of the replicates differs.
+        key = hashlib.blake2b(np.ascontiguousarray(row).tobytes(), digest_size=16).digest()
+        stored = association.cache.get(key)
+        if stored is None:
+            stored = association.terms(row)
+            association.cache[key] = stored
+        out[j] = np.where(take >= 0, stored[take], np.nan)
+        done = start + j + 1
+        if done % 100 == 0 or done == n_draws:
+            logger.info("[ranking] holdout correlation difference: draw %d of %d", done, n_draws)
+    return out
+
+
 def bootstrap_draws(
     raw: pd.DataFrame,
     spec: PrimarySpec,
@@ -628,7 +675,9 @@ def bootstrap_draws(
 
     Each draw resamples the holdout patients once for all models (and the
     distance attack's member units), recomputes :data:`RESAMPLED_METRICS`
-    from ``rows`` for every replicate, redraws :data:`ATTACK_METRICS` from
+    from ``rows`` for every replicate (the holdout correlation difference
+    from the resampled holdout's association matrix, centred on its point
+    value from its noise terms, see :func:`association.second_order_draws`), redraws :data:`ATTACK_METRICS` from
     their attack counts (:func:`anonymeter_risk_draws`, from a generator of
     their own so the holdout resamples do not depend on which attacks ran),
     resamples each model's replicates with replacement, re-anchors and
@@ -663,8 +712,26 @@ def bootstrap_draws(
     hold_codes, patients = (
         pd.factorize(pd.Series(rows.holdout_keys)) if rows is not None else (None, [])
     )
-    draws: dict = {}
-    spans: list = []
+    # The holdout correlation difference is redrawn from one association
+    # matrix of the resampled holdout per draw; its terms are centred over all
+    # draws (association.second_order_draws), so the scores are computed in a
+    # second pass over the chunks.
+    correlation = [
+        k
+        for k in resampled
+        if spec.columns[k][2] == HOLDOUT_CORRELATION_METRIC
+        and rows is not None
+        and _has_rows(rows, HOLDOUT_CORRELATION_METRIC, names)
+    ]
+    if rows is not None and rows.association is not None and rows.association.frozen(names):
+        logger.warning(
+            "[ranking] %s has no holdout resampling in this run: no matrix for %s "
+            "(missing or infinite values)",
+            HOLDOUT_CORRELATION_METRIC,
+            ", ".join(rows.association.frozen(names)),
+        )
+    correlation_draws = np.full((n_draws if correlation else 0, 1 + len(names)), np.nan)
+    chunks: list = []
     for start in range(0, n_draws, _CHUNK):
         b = min(_CHUNK, n_draws - start)
         values = np.repeat(base[None], b, axis=0)
@@ -688,6 +755,10 @@ def bootstrap_draws(
                             -np.inf if lower is None else lower,
                             np.inf if upper is None else upper,
                         )
+            if correlation:
+                correlation_draws[start : start + b] = _correlation_terms(
+                    rows.association, counts[:, hold_codes], names, start, n_draws
+                )
         for (i, k), value in attack_draws.items():
             lower, upper = _REFERENCE_CLIP.get(spec.columns[k][2], (None, None))
             values[:, i, k] = np.clip(
@@ -696,6 +767,17 @@ def bootstrap_draws(
                 np.inf if upper is None else upper,
             )
         picks = {m: p[rng.integers(0, len(p), (b, len(p)))] for m, p in groups.items()}
+        chunks.append((start, values, picks))
+    draws: dict = {}
+    spans: list = []
+    for k in correlation:
+        # A replicate without a matrix, or with a missing point value, keeps
+        # its value from the table in every draw.
+        centred = second_order_draws(correlation_draws[:, 0], correlation_draws[:, 1:], base[:, k])
+        usable = ~np.isnan(centred).any(axis=0) & ~np.isnan(base[:, k])
+        for start, values, _ in chunks:
+            values[:, usable, k] = centred[start : start + len(values)][:, usable]
+    for _, values, picks in chunks:
         out = _scores(values, spec, names, picks, weights)
         for dim in ("overall", *TYPES):
             if dim in out:
@@ -738,6 +820,7 @@ def holdout_rows(
     fairness_result: dict | None,
     privacy_result: dict | None,
     ordinal: bool,
+    correlation_result: dict | None = None,
 ) -> HoldoutRows:
     """Collect the per-row outputs the evaluators kept (see :class:`HoldoutRows`)."""
     rows = HoldoutRows(holdout_keys=np.asarray(holdout_keys), ordinal=ordinal)
@@ -755,6 +838,7 @@ def holdout_rows(
     rows.attacks, confidence = attack_counts((privacy_result or {}).get("attacks"))
     if confidence is not None:
         rows.attack_confidence = confidence
+    rows.association = (correlation_result or {}).get("rows")
     return rows
 
 

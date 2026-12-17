@@ -120,6 +120,11 @@ def test_synthcity_marginals_cannot_tell_shuffle_from_copy(known_answers):
 def test_joint_structure_metrics_prefer_the_copy(known_answers):
     corr = _metric(known_answers, "corr_mat_diff")
     assert corr["copy"] < corr["shuffle"]
+    # The ranked version measures against the holdout: the copy is no longer
+    # at zero (two samples of the same patients' population differ), and the
+    # shuffle, with no joint structure left, is still further away.
+    holdout = _metric(known_answers, "corr_mat_diff_holdout")
+    assert 0 < holdout["copy"] < holdout["shuffle"]
     detection = _metric(known_answers, "detection.detection_xgb.mean")
     assert detection["shuffle"] > 0.5
     # Cross-validation splits each copied row from its real twin, so the

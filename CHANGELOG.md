@@ -4,6 +4,32 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.47.0 (2026-12-14)
+
+The correlation metric in the ranking is now compared with the holdout and has a noise model. Utility and overall scores change, so results need a new experiment id and the golden run needs re-recording. Reasons, measurements and the alternatives tested are in `docs/verification.md` (row `corr_mat_diff_holdout`, and "Ranking noise").
+
+### Added
+
+- **`corr_mat_diff_holdout`** (custom utility metric, evaluator `holdout_correlation` in `evaluation.custom`, on by default): SynthEval's mixed correlation difference (Pearson, correlation ratio, Cramér's V) with the holdout as the real side. It is computed by a vectorised form of SynthEval's matrix that gives the same numbers and takes well under a second per dataset where SynthEval's own code takes about a minute on a wide table.
+- **Noise for the correlation metric in the ranking bootstrap**: each draw recomputes the holdout's association matrix on the resampled patients. The metric recomputed on a resample is not used as the draw: for a squared distance near zero the standard bootstrap is not consistent (it adds the noise floor a second time and a term that real sampling does not have). The draw is built from the resample's quadratic noise term and its linear term around the training data's matrix, centred on the reported value (`association.second_order_draws`; reasons and references in `docs/verification.md`). `primary_metrics.csv` lists the metric with `noise_model` `holdout resample`. The log counts the draws; on a wide table they add a few minutes to an evaluation with the default 1000 draws.
+
+### Changed
+
+- **Default `evaluation.primary_metrics`**: `corr_mat_diff_holdout` replaces `corr_mat_diff`, also in the three example configs. Against the train split a copy of train scores exactly 0, which no generator can reach by sampling the population, so a perfect generator anchored below 1 (0.85 on simulated data) and a generator that repeated the training rows with a little noise scored above it. Against the holdout the copy is a fresh sample too and stays a fair top anchor. **Edit your own config** to get the new behaviour: a config that lists `corr_mat_diff` keeps ranking on it, with seed replicates as its only noise, and the report says so.
+- **`corr_mat_diff`** (SynthEval) is still computed and reported as a diagnostic.
+- **Legacy composite**: `corr_mat_diff_holdout` joins the custom utility group, so `legacy` columns move slightly.
+
+### Known limits
+
+- Against independent holdouts of simulated data the bootstrap spread of the anchored score was within 7% (1.07 times the truth for a perfect generator, 0.97 to 1.00 for degraded ones; 16 holdouts). The spread of the raw metric itself is up to 1.75 times too wide near the noise floor. Its noise is about 1% of its scale.
+- The anchored scale is compressed near the top (a generator at a true relative distance of 0.81 scored 0.88); the order of models is unaffected.
+- With missing or infinite values in the holdout or a synthetic dataset (imputation off), every column pair is computed on the rows where both have a value (SynthEval does this for Pearson and Cramér's V but gives no correlation ratio for a numeric column with a missing value, which would count as an association of 0 on one side only). When such a dataset is in the ranking, the metric has no holdout resampling in that run (logged): one dataset frozen at its table value would keep the shared holdout noise in its score.
+- A holdout column that holds text and is not listed as categorical makes the metric skip itself with a warning.
+- Cost grows with the total number of category levels: a column with thousands of levels makes the bootstrap slow (about 4 s per draw at 4,450 levels) and memory-hungry. Nothing caps this.
+- On a very small holdout (a few dozen rows, as in the hepatitis example) the metric may be dropped as not separated beyond noise, which leaves utility on TSTR alone; the report says when that happens. Not checked on that example's real data.
+- A config that lists `evaluation.custom.metrics` explicitly without `holdout_correlation` and keeps the default `primary_metrics` ranks utility without a correlation metric (logged, and shown as not computed in `primary_metrics.csv`), as for any other primary metric whose evaluator is switched off. Add `holdout_correlation` to the list, or name `corr_mat_diff` in `primary_metrics`.
+- Not measured on real clinical data; on small data only the simulation named above.
+
 ## 0.46.0 (2026-12-13)
 
 Everything one experiment produces is now in one folder, `<output_dir>/data_v_<version>/exp_v_<id>/`, with a subfolder per stage. Until now the same experiment was spread over four parallel trees (`synthetic_data/`, `evaluation/`, `plots/`, `experiments/`). No metric or generator changes, no golden re-record. **Existing experiments keep working where they are**; nothing is moved unless you run the new `synthdata-migrate-layout`. Configs written for earlier versions still load.
