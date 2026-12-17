@@ -1,5 +1,12 @@
 # SynthData
 
+[![Version](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2Fchildmindresearch%2Fsynthdata%2Fmain%2Fpyproject.toml&query=%24.project.version&label=version&color=blue)](CHANGELOG.md)
+[![CI](https://github.com/childmindresearch/synthdata/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/childmindresearch/synthdata/actions/workflows/ci.yml?query=branch%3Amain)
+[![Python 3.11](https://img.shields.io/badge/python-3.11-blue.svg)](pyproject.toml)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+![stability-experimental](https://img.shields.io/badge/stability-experimental-orange.svg)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 SynthData is a config-driven pipeline for tabular-data imputation, synthetic data generation, evaluation, and plots. It is designed to run on **your own local CSV or Parquet data**.
 
 > [!NOTE]

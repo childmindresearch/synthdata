@@ -4,6 +4,26 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.36.2 (2026-12-09)
+
+Property-based tests of the pipeline invariants. No pipeline behaviour, config key or output changes; results stay comparable and no golden re-record is needed.
+
+### Added
+
+- **`tests/unit/test_properties.py`**: Hypothesis property tests that generate many small tables and try to break four claims: the patient split (no patient in two splits, every row in exactly one, same seed same split, unstratified split sizes within one patient per fold of the requested share); train-only imputation (replacing the holdout rows never changes an imputed training value, for `simple`, `miceforest` and `missforest`, through both imputation fits); column order (a frame with permuted columns comes back identical to the frame in the reference order); and the holdout-referenced distance scores against a loop-based reference. The tests are derandomized with bounded example counts, use generated data only, and add about 20 seconds to the unit tier. Each test's docstring states what the property assumes and what it does not cover.
+- **`hypothesis`** in the dev dependency group.
+- **README badges**: version (read from `pyproject.toml` on `main`), CI status, Python version, Ruff, stability (experimental) and license.
+
+### Found by the new tests (documented, not changed)
+
+- **Exact ties in the distance privacy scores** (`dcr_closer_to_train_share`, `distance_mia_auc`, `dcr_holdout_ratio`, `nndr_holdout_ratio`): when rows coincide exactly across train, test and synthetic data, the scores can differ from their definition, because scikit-learn's brute-force neighbour search returns exact-zero and exactly equal distances off by about 1e-8. Data without such coincidences is unaffected beyond the sixth digit of the two ratios. Recorded as an Open item in `docs/verification.md` (row "holdout-referenced DCR and NNDR"); the property test covers data without ties or near-zero distances until it is fixed.
+- **`missforest` is not bit-reproducible**: two runs on identical input differ in the last bit of some imputed values (about 1e-16), from scikit-learn's threaded forest prediction. Noted in `docs/verification.md`; `missforest` is not the default imputer.
+- **Very small stratified splits**: when every stratum has fewer rows than the split has folds, scikit-learn stops with an error instead of splitting. This is a loud stop on degenerate input, not a wrong split.
+
+### Changed
+
+- **AGENTS.md**: the pull-request checklist names the `no-data-files` pre-commit hook among the checks CI runs, and the Commands block lists its command; the TabPFN pitfall says "the backend uses 1" permutation; the layout and invariants sections point to the property tests.
+
 ## 0.36.1 (2026-12-09)
 
 Agent instructions brought back in step with the code and with how PRs are checked. No pipeline behaviour, config key or output changes; results stay comparable and no golden re-record is needed.
