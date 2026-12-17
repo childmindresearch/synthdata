@@ -56,11 +56,11 @@ class TestSynthcityFrames:
         )
         raw, oriented = _synthcity_frames({"model_a": result}, model_names=["model_a"])
 
-        assert raw.loc["model_a", ("synthcity", "utility", "stats.ks_test")] == 0.5
+        assert raw.loc["model_a", ("synthcity", "fidelity", "stats.ks_test")] == 0.5
         assert raw.loc["model_a", ("synthcity", "privacy", "privacy.identifiability_score")] == 0.3
         assert raw.loc["model_a", ("synthcity", "privacy", "attack.data_leakage_linear")] == 0.2
         # maximize -> unchanged sign; minimize -> flipped sign.
-        assert oriented.loc["model_a", ("synthcity", "utility", "stats.ks_test")] == 0.5
+        assert oriented.loc["model_a", ("synthcity", "fidelity", "stats.ks_test")] == 0.5
         assert (
             oriented.loc["model_a", ("synthcity", "privacy", "privacy.identifiability_score")]
             == -0.3
@@ -80,7 +80,7 @@ class TestSynthcityFrames:
         )
         # model_b has no "mean"/"direction" data -- reindexed to an all-NaN row.
         assert raw.loc["model_b"].isna().all()
-        assert raw.loc["model_a", ("synthcity", "utility", "stats.ks_test")] == 0.5
+        assert raw.loc["model_a", ("synthcity", "fidelity", "stats.ks_test")] == 0.5
 
     def test_all_models_failed_returns_empty_frame(self):
         failed_result = pd.DataFrame({"error": ["boom"], "error_type": ["ValueError"]})
@@ -141,8 +141,8 @@ class TestSynthcityFrames:
 class TestSyntheEvalFrames:
     def _benchmark_results(self):
         df = pd.DataFrame(index=["model_a", "model_b"])
-        df[("ks_test", "value")] = [0.1, 0.2]
-        df[("ks_test", "type")] = "utility"
+        df[("ks_tvd_stat", "value")] = [0.1, 0.2]
+        df[("ks_tvd_stat", "type")] = "utility"
         df[("equal_opportunity", "value")] = [0.05, 0.9]
         df[("equal_opportunity", "type")] = "fairness"
         df[("mia_recall", "value")] = [0.5, 0.6]
@@ -153,7 +153,7 @@ class TestSyntheEvalFrames:
     def _benchmark_ranks(self):
         return pd.DataFrame(
             {
-                "ks_test": [0.9, 0.8],
+                "ks_tvd_stat": [0.9, 0.8],
                 "equal_opportunity": [0.6, 0.1],
                 "mia_recall": [0.5, 0.4],
                 "rank": [1, 2],
@@ -170,7 +170,7 @@ class TestSyntheEvalFrames:
             self._benchmark_results(), self._benchmark_ranks(), model_names=["model_a", "model_b"]
         )
         columns = list(raw.columns)
-        assert ("syntheval", "utility", "ks_test") in columns
+        assert ("syntheval", "fidelity", "ks_tvd_stat") in columns
         assert ("custom", "fairness", "equal_opportunity") in columns
 
     def test_types_come_from_syntheval_tags(self):
@@ -178,6 +178,26 @@ class TestSyntheEvalFrames:
             self._benchmark_results(), self._benchmark_ranks(), model_names=["model_a", "model_b"]
         )
         assert ("syntheval", "privacy", "mia_recall") in list(raw.columns)
+
+    def test_syntheval_utility_tag_is_split_into_fidelity_and_utility(self):
+        # SynthEval tags both "utility"; a distribution distance is fidelity,
+        # a real-versus-synthetic classifier comparison stays utility.
+        results = self._benchmark_results()
+        results[("avg_F1_diff", "value")] = [0.1, 0.2]
+        results[("avg_F1_diff", "type")] = "utility"
+        ranks = self._benchmark_ranks().assign(avg_F1_diff=[0.9, 0.8])
+        raw, oriented = _syntheval_frames(results, ranks, model_names=["model_a", "model_b"])
+        for frame in (raw, oriented):
+            assert ("syntheval", "fidelity", "ks_tvd_stat") in list(frame.columns)
+            assert ("syntheval", "utility", "avg_F1_diff") in list(frame.columns)
+
+    def test_unclassified_syntheval_utility_result_fails_loudly(self):
+        results = self._benchmark_results()
+        results[("new_metric", "value")] = [0.1, 0.2]
+        results[("new_metric", "type")] = "utility"
+        ranks = self._benchmark_ranks().assign(new_metric=[0.9, 0.8])
+        with pytest.raises(ValueError, match="new_metric.*not classified"):
+            _syntheval_frames(results, ranks, model_names=["model_a", "model_b"])
 
     def test_untyped_results_fail_loudly(self):
         untyped = self._benchmark_results().drop(columns=[("mia_recall", "type")])
@@ -190,13 +210,13 @@ class TestSyntheEvalFrames:
         )
         assert ("syntheval", "privacy", "mia_recall") in list(raw.columns)
         assert ("syntheval", "privacy", "mia_recall") not in list(oriented.columns)
-        assert ("syntheval", "utility", "ks_test") in list(oriented.columns)
+        assert ("syntheval", "fidelity", "ks_tvd_stat") in list(oriented.columns)
 
     def test_raw_values_extracted_correctly(self):
         raw, _ = _syntheval_frames(
             self._benchmark_results(), self._benchmark_ranks(), model_names=["model_a", "model_b"]
         )
-        assert raw.loc["model_a", ("syntheval", "utility", "ks_test")] == pytest.approx(0.1)
+        assert raw.loc["model_a", ("syntheval", "fidelity", "ks_tvd_stat")] == pytest.approx(0.1)
 
 
 class TestLogDisparityFrames:
@@ -261,7 +281,7 @@ class TestBuildCombinedTable:
             synthcity_results, None, None, {}, model_names=["model_a", "model_b"]
         )
         assert ("__all__", "overall", "rank") in combined.columns
-        assert ("synthcity", "utility", "rank") in combined.columns
+        assert ("synthcity", "fidelity", "rank") in combined.columns
         # model_a has the higher raw metric -> higher overall rank -> sorted first.
         assert combined.index[0] == "model_a"
 
@@ -284,10 +304,10 @@ class TestBuildCombinedTable:
         combined = build_combined_table(
             synthcity_results, None, None, {}, model_names=["model_a", "model_b", "model_c"]
         )
-        rank = combined[("synthcity", "utility", "rank")]
+        rank = combined[("synthcity", "fidelity", "rank")]
         assert rank["model_b"] == pytest.approx(0.25)  # (0.5 + 0) / 2
         assert pd.isna(
-            combined.loc["model_b", ("synthcity", "utility", "stats.jensenshannon_dist")]
+            combined.loc["model_b", ("synthcity", "fidelity", "stats.jensenshannon_dist")]
         )
 
     def test_combines_multiple_sources(self):
@@ -309,7 +329,7 @@ class TestBuildCombinedTable:
             synthcity_results, None, None, log_disparity_reports, model_names=["model_a"]
         )
         assert ("__all__", "fairness", "rank") in combined.columns
-        assert ("__all__", "utility", "rank") in combined.columns
+        assert ("__all__", "fidelity", "rank") in combined.columns
 
     def test_metric_count_imbalance_does_not_dominate_type_rollup(self):
         # synthcity contributes 5 utility metrics, syntheval contributes 1 --
@@ -320,19 +340,19 @@ class TestBuildCombinedTable:
         synthcity_results = {
             "model_a": pd.DataFrame(
                 {"mean": [1.0] * 5, "direction": ["maximize"] * 5},
-                index=[f"stats.metric_{i}" for i in range(5)],
+                index=[f"performance.metric_{i}" for i in range(5)],
             ),
             "model_b": pd.DataFrame(
                 {"mean": [0.0] * 5, "direction": ["maximize"] * 5},
-                index=[f"stats.metric_{i}" for i in range(5)],
+                index=[f"performance.metric_{i}" for i in range(5)],
             ),
         }
         benchmark_results = pd.DataFrame(index=["model_a", "model_b"])
-        benchmark_results[("cls_acc", "value")] = [0.0, 1.0]
-        benchmark_results[("cls_acc", "type")] = "utility"
+        benchmark_results[("avg_F1_diff", "value")] = [0.0, 1.0]
+        benchmark_results[("avg_F1_diff", "type")] = "utility"
         benchmark_results.columns = pd.MultiIndex.from_tuples(benchmark_results.columns)
         benchmark_ranks = pd.DataFrame(
-            {"cls_acc": [0.0, 1.0], "rank": [0.0, 1.0]}, index=["model_a", "model_b"]
+            {"avg_F1_diff": [0.0, 1.0], "rank": [0.0, 1.0]}, index=["model_a", "model_b"]
         )
         combined = build_combined_table(
             synthcity_results,
@@ -371,11 +391,11 @@ class TestBuildCombinedTable:
         synthcity_results = {
             "model_a": pd.DataFrame(
                 {"mean": [1.0, 0.0], "direction": ["maximize", "maximize"]},
-                index=["stats.utility_metric", "privacy.identifiability_score"],
+                index=["performance.utility_metric", "privacy.identifiability_score"],
             ),
             "model_b": pd.DataFrame(
                 {"mean": [0.0, 1.0], "direction": ["maximize", "maximize"]},
-                index=["stats.utility_metric", "privacy.identifiability_score"],
+                index=["performance.utility_metric", "privacy.identifiability_score"],
             ),
         }
         combined = build_combined_table(
@@ -397,7 +417,7 @@ class TestBuildCombinedTable:
         synthcity_results = {
             name: pd.DataFrame(
                 {"mean": [u, p], "direction": ["maximize", "maximize"]},
-                index=["stats.utility_metric", "privacy.identifiability_score"],
+                index=["performance.utility_metric", "privacy.identifiability_score"],
             )
             for name, (u, p) in {
                 "model_a": (1.0, 0.0),

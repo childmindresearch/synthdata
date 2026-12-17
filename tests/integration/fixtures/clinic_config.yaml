@@ -161,7 +161,7 @@ evaluation:
     { enabled: false, column: null, positive_classes: [], negative_classes: [] }
 
 
-  rank_weights: { utility: 1.0, privacy: 1.0, fairness: 1.0 }
+  rank_weights: { fidelity: 1.0, utility: 1.0, privacy: 1.0, fairness: 1.0 }
 
 # Two worker processes, one thread each: faster, and exercises the parallel
 # scheduler in generation and evaluation.

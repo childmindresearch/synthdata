@@ -4,6 +4,35 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.50.0 (2026-12-15)
+
+Fidelity is now its own evaluation dimension, next to utility, privacy and fairness. Until now every metric that was not privacy or fairness was filed as utility, so "does the data look like the real data" and "does work done on it give the real answer" shared one score. No metric's value changes; the type of about thirty metrics does, and with it every score built from the types. Results need a new experiment id and the golden run needs re-recording. Reasons for each choice are in `docs/verification.md`, row "Evaluation dimensions".
+
+### Changed
+
+- **Four metric types.** A metric that compares the synthetic data with the real data directly, without a task, is fidelity: the correlation and mutual-information differences, column distribution distances, PCA, propensity and detection scores, precision/recall/density/coverage, and the sanity checks. A metric that fits a model or runs an analysis and compares the result with real data stays utility: TSTR, TSTS, the libraries' classifier comparisons, feature-rank distance, augmentation. SynthEval labels all of its non-privacy results as utility, so the pipeline now files each result itself and stops with an error when SynthEval returns one it has no type for.
+- **Two metrics moved to privacy**: synthcity's authenticity score (`stats.alpha_precision.authenticity_OC`, ranked in the earlier composite) and its share of exactly copied rows (`sanity.common_rows_proportion`, unranked). Both measure closeness to training records.
+- **The ranking has four type scores.** `corr_mat_diff_holdout` is the primary fidelity metric and no longer counts in the utility score, which is now `tstr_macro_auprc` alone with the default primary set. The overall score is the weighted geometric mean of four scores. With the default equal weights privacy now carries a quarter of the weight, not a third, and a copy of the training rows scores 0.316 overall, up from 0.215 (its privacy score is at the 0.01 floor in both cases). To keep privacy at a third, set `rank_weights: {fidelity: 0.5, utility: 0.5, privacy: 1, fairness: 1}`.
+- **The Pareto front is three-way**: a model is on it unless another model is at least as good on fidelity, utility and privacy and better on one. More models are on the front than on the earlier utility-privacy front. Fairness is not a front dimension (its primary metric often has no scale on small data, and each added dimension makes the front less selective); it still counts in the overall score. `pareto_share` in `ranking_summary.csv` follows the same definition; a bootstrap draw in which a front dimension has no scale (its baselines swapped) is left out of the share.
+- **The earlier composite (`legacy` columns)** also has four types.
+- **`report.md` has eight sections**: a new section 3, "Fidelity", holds the real-against-synthetic column comparison, the relationships between columns, the valid-value checks and the plot of every fidelity metric; Utility, Privacy evidence, Fairness, Data and preparation and the File index are now sections 4 to 8. Model cards have a Fidelity section.
+- **`combined_evaluation.csv` is read back exactly** (`float_precision="round_trip"`). pandas' default parser can be one unit in the last place off, which was enough for the plot stage to draw a figure that differed from the one evaluation drew from the table in memory and to archive the first as replaced.
+- **Config: `evaluation.rank_weights` needs four keys** (`fidelity`, `utility`, `privacy`, `fairness`). A config with the three earlier keys still loads: fidelity gets weight 1 and a warning is logged. Any other set of keys is an error. The three example configs are updated.
+- **Config: `categories`** of `evaluation.synthcity`, `evaluation.syntheval` and `evaluation.custom` accepts `fidelity`. A config that lists `utility` without `fidelity` no longer runs the fidelity metrics and logs a warning saying so; an unknown category is an error.
+- **A primary metric named with its earlier type** (`custom/utility/corr_mat_diff_holdout`) is refused when the config is loaded, with the new path in the message; the short name keeps working.
+
+### Output files
+
+- `combined_evaluation.csv`: the middle header level of the moved metrics is `fidelity` (or `privacy` for the two above), and there are new `__all__/fidelity/rank` and `legacy/fidelity/rank` columns. Code that reads a column by `(source, "utility", metric)` must use the new type.
+- `ranking_summary.csv`: new `fidelity_mean`, `fidelity_ci_low`, `fidelity_ci_high` columns.
+- `checks.csv`: new check `train_copy_beats_marginals_on_fidelity`.
+- Plots: new `metrics_fidelity.png`; the trade-off plots are now one per pair of the four dimensions (`fidelity_vs_utility.png`, `fidelity_vs_privacy.png`, `fidelity_vs_fairness.png`, next to the three that existed), with the models on the three-way front ringed; the 3D plot's axes are fidelity, utility and privacy.
+
+### Notes
+
+- Evaluations from before this version can still be read (the dashboard and plots take the dimensions a table has), but their scores are not comparable with new ones.
+- The HPO objective is unchanged (TSTR on the tuning split).
+- The golden reference's column headers carry the metric types, so it needs re-recording on the Linux GPU machine even though no value moves.
 ## 0.49.0 (2026-12-15)
 
 Two generators with a differential privacy guarantee, MST and AIM. They are off by default and nothing else changes: existing experiments, results and the golden reference stay as they are.

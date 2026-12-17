@@ -1068,13 +1068,17 @@ class FrameworkSelectionConfig:
     """Partial-selection controls for one evaluation framework.
 
     ``metrics`` (explicit metric names) takes precedence over ``categories``
-    (utility/privacy/... groupings) when both are given.
+    (fidelity/utility/... groupings) when both are given.
     """
 
     #: Run this framework's metrics at all.
     enabled: bool = True
-    #: Metric types to run: any of "utility", "privacy", "fairness" (None =
-    #: all). synthcity has no fairness metrics.
+    #: Metric types to run: any of "fidelity", "utility", "privacy",
+    #: "fairness" (None = all). Fidelity holds the metrics that compare the
+    #: synthetic data with real data as distributions (they were part of
+    #: "utility" before 0.50.0, so a list with "utility" and without
+    #: "fidelity" no longer runs them; loading such a config logs a warning).
+    #: synthcity has no fairness metrics.
     categories: list | None = None
     #: Exact metric names to run (None = all in the selected categories); see
     #: synthdata/evaluation/catalog.py for the names.
@@ -1228,6 +1232,13 @@ class ComputeConfig:
     sync_envs: bool = True
 
 
+#: The metric types: keys of ``evaluation.rank_weights`` and values of a
+#: framework's ``categories``. The same tuple as
+#: synthdata.evaluation.catalog.METRIC_TYPES, repeated here because importing
+#: the evaluation package from this module would be circular (a unit test
+#: keeps the two in step).
+METRIC_TYPES = ("fidelity", "utility", "privacy", "fairness")
+
 #: Values of ``evaluation.class_averaging``.
 CLASS_AVERAGING = ("ovr_macro", "binary")
 
@@ -1235,8 +1246,9 @@ CLASS_AVERAGING = ("ovr_macro", "binary")
 #: synthdata.evaluation.baselines.
 EVALUATION_BASELINES = ("train_copy", "marginals")
 
-#: Default ``evaluation.primary_metrics``: holdout TSTR macro AUPRC and the
-#: mixed-type correlation difference against the holdout (utility), the holdout distance
+#: Default ``evaluation.primary_metrics``: the mixed-type correlation
+#: difference against the holdout (fidelity), holdout TSTR macro AUPRC
+#: (utility), the holdout distance
 #: membership attack and Anonymeter linkability and inference (privacy),
 #: and the holdout demographic parity gap error (fairness). Reasons in
 #: docs/verification.md ("Primary metric set").
@@ -1291,7 +1303,7 @@ class EvaluationConfig:
     models: list | None = None
     #: Fixed reference rows scored alongside the generators so every run has
     #: the same anchors (see synthdata.evaluation.baselines): "train_copy"
-    #: (real training rows: the utility ceiling and privacy floor) and
+    #: (real training rows: the fidelity and utility ceiling and privacy floor) and
     #: "marginals" (each column sampled independently: no joint structure).
     #: They are never recommended. Empty list = no baselines.
     baselines: list = dataclasses.field(default_factory=lambda: ["train_copy", "marginals"])
@@ -1386,23 +1398,26 @@ class EvaluationConfig:
         default_factory=RankingAgreementConfig
     )
 
-    #: Per-"type" (utility/privacy/fairness) weight applied when rolling up
-    #: type-level ranks into the overall rank, a weighted geometric mean (see
-    #: synthdata.evaluation.combine.build_combined_table). Keys must be
-    #: exactly {"utility","privacy","fairness"}; values must be non-negative.
-    #: Default is equal weight; raise "privacy" to make privacy count for more.
-    rank_weights: dict = dataclasses.field(
-        default_factory=lambda: {"utility": 1.0, "privacy": 1.0, "fairness": 1.0}
-    )
+    #: Per-"type" (fidelity/utility/privacy/fairness) weight applied when
+    #: rolling up type-level scores into the overall score, a weighted
+    #: geometric mean (see synthdata.evaluation.combine.build_combined_table).
+    #: Keys must be exactly those four; values must be non-negative. Default
+    #: is equal weight, so fidelity and utility together are half of the
+    #: overall score and privacy a quarter; raise "privacy" to make privacy
+    #: count for more (fidelity 0.5 and utility 0.5 give privacy the third it
+    #: had before 0.50.0, when the fidelity metrics were part of utility). A
+    #: config written before 0.50.0, without "fidelity", gets fidelity 1.0
+    #: and a warning.
+    rank_weights: dict = dataclasses.field(default_factory=lambda: dict.fromkeys(METRIC_TYPES, 1.0))
     #: The pre-registered primary metrics the ranking is built from (see
     #: synthdata.evaluation.primary). Each is a metric name as it appears in
     #: combined_evaluation.csv (``tstr_macro_auprc``), or
     #: ``framework/type/metric`` when a name is not unique. Every metric is
     #: scored against the two baselines: 1 = as good as ``baseline_train_copy``
-    #: on a utility or fairness metric (``baseline_marginals`` on a privacy
-    #: metric), 0 = as good as the other baseline. The metrics of one type are
-    #: averaged into the utility, privacy and fairness scores, and those into
-    #: the overall score with ``rank_weights``. Every other metric is still
+    #: on a fidelity, utility or fairness metric (``baseline_marginals`` on a
+    #: privacy metric), 0 = as good as the other baseline. The metrics of one
+    #: type are averaged into the fidelity, utility, privacy and fairness
+    #: scores, and those into the overall score with ``rank_weights``. Every other metric is still
     #: computed and reported as a diagnostic. Needs both baselines; without
     #: them, and with an empty list, the ranking is the earlier composite of
     #: every metric, min-max scaled across the models of the run. Changing it changes the ranking: use a new
@@ -1947,6 +1962,80 @@ def _validate_column_roles(data: DataConfig) -> None:
         )
 
 
+def _validate_primary_paths(primary: list) -> None:
+    """Check the type in each ``framework/type/metric`` primary metric.
+
+    At load, not when the ranking resolves the names: by then every metric
+    has run. A path from before 0.50.0 that files a fidelity metric under
+    utility is the case this catches.
+    """
+    from synthdata.evaluation.catalog import known_result_type  # needs this module
+
+    for name in primary:
+        parts = name.split("/")
+        if len(parts) != 3:
+            continue
+        framework, type_, metric = parts
+        if type_ not in METRIC_TYPES:
+            raise ValueError(
+                f"evaluation.primary_metrics: the type in {name!r} must be one of "
+                f"{list(METRIC_TYPES)}"
+            )
+        known = known_result_type(framework, metric)
+        if known is not None and known != type_:
+            raise ValueError(
+                f"evaluation.primary_metrics: {name!r} names a metric that is filed as "
+                f"{known} (since 0.50.0 distribution comparisons are fidelity, not utility): "
+                f"write {framework}/{known}/{metric}, or the metric name alone"
+            )
+
+
+def _validate_metric_types(evaluation: EvaluationConfig) -> None:
+    """Check ``rank_weights`` keys and each framework's ``categories`` against
+    :data:`METRIC_TYPES`, and carry configs written before the fidelity type
+    (0.50.0) over with a warning instead of a silent change."""
+    from synthdata.utils import get_logger
+
+    logger = get_logger(__name__)
+    weights = evaluation.rank_weights
+    if not isinstance(weights, dict):
+        raise ValueError(f"evaluation.rank_weights must be a mapping, got {weights!r}")
+    if set(weights) == set(METRIC_TYPES) - {"fidelity"}:
+        logger.warning(
+            "evaluation.rank_weights has no 'fidelity' weight (the config predates 0.50.0, "
+            "which split fidelity from utility); using fidelity: 1.0. Add the key to the "
+            "config to choose the weight and silence this warning."
+        )
+        weights = {**weights, "fidelity": 1.0}
+        evaluation.rank_weights = {t: weights[t] for t in METRIC_TYPES}
+    elif set(weights) != set(METRIC_TYPES):
+        raise ValueError(
+            f"evaluation.rank_weights must have exactly keys {set(METRIC_TYPES)}, "
+            f"got {sorted(weights)}"
+        )
+    for framework in ("synthcity", "syntheval", "custom"):
+        categories = getattr(evaluation, framework).categories
+        if categories is None:
+            continue
+        unknown = (
+            [c for c in categories if c not in METRIC_TYPES]
+            if isinstance(categories, list)
+            else [categories]
+        )
+        if unknown:
+            raise ValueError(
+                f"evaluation.{framework}.categories must be a list of {list(METRIC_TYPES)}, "
+                f"got {unknown}"
+            )
+        if "utility" in categories and "fidelity" not in categories:
+            logger.warning(
+                "evaluation.%s.categories lists 'utility' without 'fidelity': the metrics that "
+                "compare distributions (correlation difference, marginal distances, detection) "
+                "are fidelity since 0.50.0 and will not run. Add 'fidelity' to keep them.",
+                framework,
+            )
+
+
 def _validate(cfg: Config) -> None:
     if cfg.data.source not in ("uci", "csv", "parquet"):
         raise ValueError(f"data.source must be 'uci', 'csv', or 'parquet', got {cfg.data.source!r}")
@@ -2243,6 +2332,7 @@ def _validate(cfg: Config) -> None:
         raise ValueError(
             f"evaluation.primary_metrics must be a list of metric names, got {primary!r}"
         )
+    _validate_primary_paths(primary)
     boot = cfg.evaluation.ranking_bootstrap
     if isinstance(boot, bool) or not isinstance(boot, int) or boot < 0:
         raise ValueError(
@@ -2268,12 +2358,7 @@ def _validate(cfg: Config) -> None:
             "evaluation.ranking_agreement.ceiling_resamples must be a non-negative integer, "
             f"got {resamples!r}"
         )
-    rank_weight_keys = set(cfg.evaluation.rank_weights)
-    if rank_weight_keys != {"utility", "privacy", "fairness"}:
-        raise ValueError(
-            "evaluation.rank_weights must have exactly keys {'utility', 'privacy', 'fairness'}, "
-            f"got {sorted(rank_weight_keys)}"
-        )
+    _validate_metric_types(cfg.evaluation)
     negative_weights = {
         k: v
         for k, v in cfg.evaluation.rank_weights.items()

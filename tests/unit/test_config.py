@@ -145,7 +145,10 @@ class TestValidate:
             *(("imputation.method", m) for m in ["simple", "missforest", "tabimpute", "refidiff"]),
             *(("imputation.model_columns", m) for m in ["all", "needed"]),
             *(("imputation.refidiff.denoiser", d) for d in ["auto", "mamba", "mlp"]),
-            ("evaluation.rank_weights", {"utility": 1.0, "privacy": 0.0, "fairness": 1.0}),
+            (
+                "evaluation.rank_weights",
+                {"fidelity": 0.5, "utility": 1.0, "privacy": 0.0, "fairness": 1.0},
+            ),
         ],
     )
     def test_accepted_values_pass(self, path, value):
@@ -605,15 +608,87 @@ class TestValidate:
         cfg.evaluation.ranking_agreement.enabled = False
         _validate(cfg)
 
+    def test_a_primary_metric_path_with_the_type_it_had_before_fidelity_raises_at_load(self):
+        cfg = self._base_valid()
+        for stale, now in (
+            ("custom/utility/corr_mat_diff_holdout", "custom/fidelity/corr_mat_diff_holdout"),
+            ("syntheval/utility/corr_mat_diff", "syntheval/fidelity/corr_mat_diff"),
+            ("synthcity/utility/stats.prdc.precision", "synthcity/fidelity/stats.prdc.precision"),
+        ):
+            cfg.evaluation.primary_metrics = [stale]
+            with pytest.raises(ValueError, match=now):
+                _validate(cfg)
+            cfg.evaluation.primary_metrics = [now]
+            _validate(cfg)
+        cfg.evaluation.primary_metrics = ["custom/usefulness/tstr_macro_auprc"]
+        with pytest.raises(ValueError, match="must be one of"):
+            _validate(cfg)
+        # Types only the run knows are left to the ranking; short names pass.
+        cfg.evaluation.primary_metrics = ["custom/utility/tstr_macro_auprc", "hit_rate"]
+        _validate(cfg)
+
     def test_rank_weights_missing_key_raises(self):
         cfg = self._base_valid()
         cfg.evaluation.rank_weights = {"utility": 1.0, "privacy": 1.0}
         with pytest.raises(ValueError, match="rank_weights"):
             _validate(cfg)
 
+    def test_rank_weights_from_before_the_fidelity_type_get_the_default_and_a_warning(self):
+        import logging
+
+        cfg = self._base_valid()
+        cfg.evaluation.rank_weights = {"utility": 2.0, "privacy": 1.0, "fairness": 0.5}
+        records = []
+        handler = logging.Handler()
+        handler.emit = records.append
+        logger = logging.getLogger("synthdata.config")
+        logger.addHandler(handler)
+        try:
+            _validate(cfg)
+        finally:
+            logger.removeHandler(handler)
+        assert cfg.evaluation.rank_weights == {
+            "fidelity": 1.0,
+            "utility": 2.0,
+            "privacy": 1.0,
+            "fairness": 0.5,
+        }
+        assert any("fidelity" in r.getMessage() for r in records)
+        # With the key present nothing is logged.
+        records.clear()
+        logger.addHandler(handler)
+        try:
+            _validate(cfg)
+        finally:
+            logger.removeHandler(handler)
+        assert not records
+
+    def test_categories_are_checked_against_the_metric_types(self):
+        import logging
+
+        cfg = self._base_valid()
+        cfg.evaluation.syntheval.categories = ["fidelity", "privacy"]
+        _validate(cfg)
+        cfg.evaluation.syntheval.categories = ["stats"]
+        with pytest.raises(ValueError, match="categories"):
+            _validate(cfg)
+        # "utility" alone no longer covers the distribution metrics: say so.
+        cfg.evaluation.syntheval.categories = ["utility"]
+        records = []
+        handler = logging.Handler()
+        handler.emit = records.append
+        logger = logging.getLogger("synthdata.config")
+        logger.addHandler(handler)
+        try:
+            _validate(cfg)
+        finally:
+            logger.removeHandler(handler)
+        assert any("without 'fidelity'" in r.getMessage() for r in records)
+
     def test_rank_weights_extra_key_raises(self):
         cfg = self._base_valid()
         cfg.evaluation.rank_weights = {
+            "fidelity": 1.0,
             "utility": 1.0,
             "privacy": 1.0,
             "fairness": 1.0,

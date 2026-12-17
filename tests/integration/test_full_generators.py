@@ -83,5 +83,5 @@ def test_every_generator_was_evaluated(full_run):
     assert sorted(m for m in combined.index if not m.startswith("baseline_")) == [
         f"{m}__rep1" for m in EXPECTED
     ]
-    for dim in ("utility", "privacy", "fairness", "overall"):
+    for dim in ("fidelity", "utility", "privacy", "fairness", "overall"):
         assert np.isfinite(combined[("__all__", dim, "rank")].astype(float)).all(), dim

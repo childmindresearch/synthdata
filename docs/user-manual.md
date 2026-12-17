@@ -28,7 +28,8 @@ Two other documents complete this one:
 
 You give SynthData a real tabular dataset (for example, one row per hospital visit) with a target column you care about predicting. It produces synthetic datasets from several generative models, then scores each one on three questions:
 
-- **Utility**: does the synthetic data look and behave like the real data? Can a model trained on it predict well on real data?
+- **Fidelity**: does the synthetic data look like the real data, column by column and in the relationships between columns?
+- **Utility**: does work done on the synthetic data give the answer real data would give? Can a model trained on it predict well on real data?
 - **Privacy**: does the synthetic data leak information about the real people in the training data?
 - **Fairness**: does the synthetic data distort outcomes for protected groups, such as sex or age bands?
 
@@ -148,7 +149,7 @@ The settings you will most often change, by section:
 | `evaluation.primary_metrics` | The short, pre-registered metric set the ranking reads; every other metric is a diagnostic | the default six, see [Ranking](#ranking) |
 | `evaluation.ranking_bootstrap` | Bootstrap draws behind the ranking's intervals and ties | `1000`; `0` = t-intervals over seeds only |
 | `evaluation.ranking_agreement.*` | Whether predictive models rank on synthetic data as on real data: on or off, ceiling resamples, TabPFN in the panel | `{enabled: true, ceiling_resamples: 20, tabpfn: false}`; see [Does model ranking carry over?](#utility-does-model-ranking-carry-over) |
-| `evaluation.rank_weights` | How much utility, privacy and fairness count in the overall score | `{utility: 1, privacy: 2, fairness: 1}` |
+| `evaluation.rank_weights` | How much fidelity, utility, privacy and fairness count in the overall score. All four keys are required; a config from before 0.50.0 with three keys still loads, with fidelity at 1 and a warning | `{fidelity: 1, utility: 1, privacy: 1, fairness: 1}` |
 | `disclosure.min_cell_count` | Smallest count of real rows that the output files meant for sharing show exactly; see [What is safe to share](#what-is-safe-to-share) | `5` (default), `10`, `11` |
 
 The three example configs are templates, not defaults for your data:
@@ -665,10 +666,10 @@ Two fixed reference datasets are scored next to the generators, so every run has
 
 | Baseline | What it is | What it tells you |
 | --- | --- | --- |
-| `baseline_train_copy` | The real training rows, released as is | The best utility possible and the worst privacy possible |
-| `baseline_marginals` | Each column sampled independently from its real distribution | The utility of data with no relationships between columns |
+| `baseline_train_copy` | The real training rows, released as is | The best fidelity and utility possible and the worst privacy possible |
+| `baseline_marginals` | Each column sampled independently from its real distribution | The fidelity and utility of data with no relationships between columns |
 
-A useful generator beats `baseline_marginals` on utility and stays well above `baseline_train_copy` on privacy.
+A useful generator beats `baseline_marginals` on fidelity and utility and stays well above `baseline_train_copy` on privacy.
 
 ### Datasets made outside the pipeline
 
@@ -716,7 +717,7 @@ Every evaluation also checks that its output looks the way it must, and writes t
 | `screen_missing_classes`, `screen_category_coverage`, `screen_protected_coverage`, `screen_protected_share_gap`, `screen_dcr_closer_to_train` | The final dataset fails the HPO screen of that name (`generation.hpo.constraints`), measured with train as the fitted data and the holdout as the unseen rows. Reported whether or not the search enforced the screens. |
 | `rows_match_reference` | A dataset was supplied with another number of rows than the reference (`generation.n_samples`): it was scored on a subsample, or its size-dependent metrics are not comparable (see [Dataset size](#dataset-size)). Also when the train-copy baseline is smaller than the reference. |
 | `train_copy_has_the_lowest_privacy` | Some model scores lower on privacy than the copy of the real rows. |
-| `train_copy_beats_marginals_on_utility`, `..._on_tstr` | The copy of the real rows does not beat independently sampled columns on utility or holdout TSTR. |
+| `train_copy_beats_marginals_on_fidelity`, `..._on_utility`, `..._on_tstr` | The copy of the real rows does not beat independently sampled columns on fidelity, utility or holdout TSTR. |
 
 The limits match the HPO screens, so a model the search picked with the screens enforced should pass the first five and the `screen_` rows unless its final training drifted, and every generated dataset passes `rows_match_reference`. The last three test the metrics rather than the generators: the two baselines have known places, and a baseline in the wrong place means a metric is broken (or, for TSTR, that the target carries no signal in this data). Investigate before trusting the ranking.
 
@@ -724,7 +725,7 @@ Checks never stop the run. Add `--strict-checks` to `synthdata-evaluate` to exit
 
 ### Metric families
 
-Metrics come from three sources, each switched on in `evaluation.synthcity`, `evaluation.syntheval` and `evaluation.custom`. Each takes `categories` (any of `utility`, `privacy`, `fairness`) or an exact list of `metrics`; `null` runs everything. Metric names are listed in [`synthdata/evaluation/catalog.py`](../synthdata/evaluation/catalog.py).
+Metrics come from three sources, each switched on in `evaluation.synthcity`, `evaluation.syntheval` and `evaluation.custom`. Each takes `categories` (any of `fidelity`, `utility`, `privacy`, `fairness`; an unknown name stops the run, and `utility` without `fidelity` logs a warning, because before 0.50.0 `utility` also selected the fidelity metrics) or an exact list of `metrics`; `null` runs everything. Metric names are listed in [`synthdata/evaluation/catalog.py`](../synthdata/evaluation/catalog.py).
 
 | Source | Examples |
 | --- | --- |
@@ -733,6 +734,10 @@ Metrics come from three sources, each switched on in `evaluation.synthcity`, `ev
 | Custom (this project) | Holdout TSTR, the holdout correlation difference (`holdout_correlation`), Anonymeter attacks, holdout distance checks, holdout fairness gaps (`fairness_gaps`), log disparity, equalized odds and equal opportunity |
 
 Both libraries run from our pinned forks, which fix the bugs listed in [verification.md](verification.md). What every metric measures and which values are good is explained in [metrics-guide.md](metrics-guide.md).
+
+### Fidelity and utility
+
+Fidelity metrics compare the synthetic data with the real data directly (column distributions, relationships between columns, the joint distribution); utility metrics fit a model or run an analysis on the synthetic data and compare the result with real data. Each has its own score in the ranking. The split follows one rule, applied to every metric of the three sources (`synthdata/evaluation/catalog.py`; [verification.md](verification.md), row "Evaluation dimensions"): a direct comparison of distributions is fidelity, a fitted model is utility, closeness to training records is privacy. SynthEval labels all its non-privacy results as utility, so the pipeline files each of them itself and stops when SynthEval returns a result it has no type for. The values of the metrics are the same as before 0.50.0; only their type, and so the scores built from them, changed.
 
 ### Utility: holdout TSTR
 
@@ -825,7 +830,7 @@ The pipeline computes dozens of metrics, many of them measuring nearly the same 
 | Type | Primary metric | What it asks |
 | --- | --- | --- |
 | Utility | `tstr_macro_auprc` | Does a classifier trained on the synthetic data rank real holdout patients by outcome? Threshold-free, one score per class averaged. |
-| Utility | `corr_mat_diff_holdout` | Are the pairwise associations between columns kept (Pearson, correlation ratio, Cramér's V)? The distance between the association matrix of the synthetic data and that of the holdout. |
+| Fidelity | `corr_mat_diff_holdout` | Are the pairwise associations between columns kept (Pearson, correlation ratio, Cramér's V)? The distance between the association matrix of the synthetic data and that of the holdout. |
 | Privacy | `distance_mia_auc` | Can an attacker tell training patients from unseen ones by how close they are to a synthetic row? |
 | Privacy | `anonymeter_linkability_risk`, `anonymeter_inference_risk` | Can the synthetic data link records or reveal a sensitive value, above Anonymeter's control baseline? |
 | Fairness | `demographic_parity_gap_error` | Does a model trained on the synthetic data treat protected groups as one trained on real data does? |
@@ -834,10 +839,10 @@ The correlation metric is compared with the holdout, not with the train split as
 
 There is no marginal-fidelity metric in the set: both baselines reproduce every column's distribution, so such a metric cannot be placed on the baseline scale below (it stays a diagnostic, for example `ks_tvd_stat`). The team can change the list after reviewing the metrics on the clinical data; use a new experiment id when you do. `[]` brings back the earlier composite of every metric.
 
-1. **Anchored to the baselines.** Each primary metric is placed on the scale the two baselines span. For utility and fairness, 0 is `baseline_marginals` (each column kept, every relationship lost) and 1 is `baseline_train_copy` (real rows). For privacy it is the other way round: 0 is the train copy and 1 the marginals. A utility score of 0.6 reads "recovers 60% of what separates the real data from the marginals", and it does not change when you add or remove models. Scores can go below 0 (worse than a baseline) or above 1 (better than the train copy). Privacy values past the no-leak point earn nothing extra (an attack AUC below 0.5 counts as 0.5). A metric whose baselines are not in the expected order, or whose baselines differ by no more than noise (the bootstrap's one-sided 95% bound of their gap reaches 0), has no scale in that run; it is left out with a warning in the log and the report, and the scores are computed without it. On small data this can remove a whole type (often fairness): read its diagnostics instead.
-2. The anchored metrics of a type are averaged into the utility, privacy and fairness scores. A metric that failed for one model scores, for that model, the lowest value any dataset of the run obtained on it, and never more than 0 (the worse baseline): anchored scores can be negative, so a plain 0 would put a failed fit ahead of one that completed below the baseline. This is the one case where a model's score depends on the other datasets of the run.
-3. The overall score is the weighted geometric mean of the three, each clipped to [0.01, 1], with weights from `evaluation.rank_weights`. A near-zero score on one dimension cannot be made up by the others.
-4. **Pareto front.** The report lists the models no other model beats on both utility and privacy. The overall score picks one point on that front with your weights; read the front first when the weights are in question.
+1. **Anchored to the baselines.** Each primary metric is placed on the scale the two baselines span. For fidelity, utility and fairness, 0 is `baseline_marginals` (each column kept, every relationship lost) and 1 is `baseline_train_copy` (real rows). For privacy it is the other way round: 0 is the train copy and 1 the marginals. A utility score of 0.6 reads "recovers 60% of what separates the real data from the marginals", and it does not change when you add or remove models. Scores can go below 0 (worse than a baseline) or above 1 (better than the train copy). Privacy values past the no-leak point earn nothing extra (an attack AUC below 0.5 counts as 0.5). A metric whose baselines are not in the expected order, or whose baselines differ by no more than noise (the bootstrap's one-sided 95% bound of their gap reaches 0), has no scale in that run; it is left out with a warning in the log and the report, and the scores are computed without it. On small data this can remove a whole type (often fairness): read its diagnostics instead.
+2. The anchored metrics of a type are averaged into the fidelity, utility, privacy and fairness scores. A metric that failed for one model scores, for that model, the lowest value any dataset of the run obtained on it, and never more than 0 (the worse baseline): anchored scores can be negative, so a plain 0 would put a failed fit ahead of one that completed below the baseline. This is the one case where a model's score depends on the other datasets of the run.
+3. The overall score is the weighted geometric mean of the four, each clipped to [0.01, 1], with weights from `evaluation.rank_weights`. A near-zero score on one dimension cannot be made up by the others.
+4. **Pareto front.** The report lists the models no other model beats on fidelity, utility and privacy together: a model is on the front unless another is at least as good on all three and better on one. The overall score picks one point on that front with your weights; read the front first when the weights are in question. Fairness is not a front dimension: its primary metric often has no scale on small data (the baselines are not separated), and every further dimension puts more models on the front, so it would stop narrowing the choice. Fairness still counts in the overall score. When a run has no fidelity or no utility score, the front uses the dimensions it has.
 
 The earlier composite (every ranked metric min-max scaled across the run's models) is kept for one release as the `legacy` columns of `combined_evaluation.csv` and `legacy_overall_mean` in `ranking_summary.csv`, so the team can compare the two after the clinical run. `primary_metrics.csv` lists every primary metric per replicate with its raw value, the two anchors, the anchored score and `noise_model`, the noise that metric carries in the bootstrap below (`holdout resample`, `attack sampling`, `seed replicates only`, `none`, or `bootstrap off` with `ranking_bootstrap: 0`).
 
@@ -860,20 +865,21 @@ Evaluation scores several synthetic datasets at once, each in its own process, u
 `report.md` sits in the evaluation folder and is the one page to read after a run. Every table and figure it mentions is linked. A figure taller than 3000 pixels, such as a per-column grid of a wide dataset, is linked instead of shown so the page stays readable. Its seven sections:
 
 1. **At a glance.** Dataset, experiment, seed, the recommended model and its overall score, how it compares with the two baselines, the [output checks](#output-checks) count, and a "Read with care" list of warnings (for example, a single seed, a failed output check, a metric that failed for a model and is scored as its worst value, or an Anonymeter attack whose 95% interval is above 0).
-2. **Ranking.** One row per model with overall, utility, privacy and fairness scores, their intervals, the gap to the best model, "tied with best" and the Pareto front, then the anchored primary metrics, the earlier composite for comparison, and the trade-off plots (the utility-privacy plot draws the Pareto front).
-3. **Utility.** How far each model's columns are from the real ones (a table with each model's median and mean difference and its three worst columns; total variation distance for categorical columns, Kolmogorov-Smirnov statistic for continuous ones), a figure per model of its 12 columns that differ most, a link to its every-column figure and to `column_differences.csv` (every column and model). These compare the real values that were recorded with the synthetic values as released (blanked where the synthetic missing indicator says missing), so imputed values are on neither side; each panel title gives both sides' share of blanks. `plots/generation/<model>_filled` shows the filled data the metrics score. Then come the holdout TSTR and TSTS table (the `baseline_train_copy` rows are the real-data ceiling), and a plot of every utility metric.
-4. **Privacy evidence.** The attack and distance results next to the baselines, with how to read each column, and a plot of every privacy metric.
-5. **Fairness.** Subgroup gap metrics, log disparity (with links to sunburst pages that show which subgroups are over- or under-represented), privacy by protected group (the gap and worst-group columns, each group's membership AUC and its patient counts), and a plot of every fairness metric.
+2. **Ranking.** One row per model with overall, fidelity, utility, privacy and fairness scores, their intervals, the gap to the best model, "tied with best" and the Pareto front, then the anchored primary metrics, the earlier composite for comparison, and the trade-off plots: one per pair of dimensions (`fidelity_vs_utility.png`, `fidelity_vs_privacy.png`, `utility_vs_privacy.png` and the three with fairness), with the models on the three-way front ringed, and a 3D view of fidelity, utility and privacy.
+3. **Fidelity.** How far each model's columns are from the real ones (a table with each model's median and mean difference and its three worst columns; total variation distance for categorical columns, Kolmogorov-Smirnov statistic for continuous ones), a figure per model of its 12 columns that differ most, a link to its every-column figure and to `column_differences.csv` (every column and model). These compare the real values that were recorded with the synthetic values as released (blanked where the synthetic missing indicator says missing), so imputed values are on neither side; each panel title gives both sides' share of blanks. `plots/generation/<model>_filled` shows the filled data the metrics score. Then come the relationships between columns (the correlation difference against the holdout next to the baselines), the valid-value checks, and a plot of every fidelity metric.
+4. **Utility.** The holdout TSTR and TSTS table (the `baseline_train_copy` rows are the real-data ceiling), model-ranking agreement when it is on, and a plot of every utility metric.
+5. **Privacy evidence.** The attack and distance results next to the baselines, with how to read each column, and a plot of every privacy metric.
+6. **Fairness.** Subgroup gap metrics, log disparity (with links to sunburst pages that show which subgroups are over- or under-represented), privacy by protected group (the gap and worst-group columns, each group's membership AUC and its patient counts), and a plot of every fairness metric.
 
-With seed replicates, every table shows one row per model with the mean and its 95% interval (`seeds` counts the replicates). The `metrics_utility`, `metrics_privacy` and `metrics_fairness` plots, embedded in the report, show every metric in its own panel, most important first (the order is `METRIC_PRIORITY` in `synthdata/plotting/evaluation_plots.py`), with the models in the same order in every figure: the dot is the mean over seeds, the bar its 95% interval, the title says whether higher, lower or closer to 0 is better, and a green dashed line marks the ideal value where one exists. `metric_directions.csv` lists the direction and ideal of every metric; [metrics-guide.md](metrics-guide.md) explains what each one measures.
-6. **Data and preparation.** The split table, missingness, imputation checks and the HPO results.
-7. **File index.** Every output file with its [sensitivity tier](#what-is-safe-to-share) and a one-line description.
+With seed replicates, every table shows one row per model with the mean and its 95% interval (`seeds` counts the replicates). The `metrics_fidelity`, `metrics_utility`, `metrics_privacy` and `metrics_fairness` plots, embedded in the report, show every metric in its own panel, most important first (the order is `METRIC_PRIORITY` in `synthdata/plotting/evaluation_plots.py`), with the models in the same order in every figure: the dot is the mean over seeds, the bar its 95% interval, the title says whether higher, lower or closer to 0 is better, and a green dashed line marks the ideal value where one exists. `metric_directions.csv` lists the direction and ideal of every metric; [metrics-guide.md](metrics-guide.md) explains what each one measures.
+7. **Data and preparation.** The split table, missingness, imputation checks and the HPO results.
+8. **File index.** Every output file with its [sensitivity tier](#what-is-safe-to-share) and a one-line description.
 
 Next to it, `model_cards/<model>.md` holds one model card per candidate model, linked at the top of the report and from the dashboard. A card puts on one page what the model is (generator, tuned or not and the tuned settings, seeds, data version, code and package versions), what the synthetic data is for and not for, its rank, its primary metrics next to the two baselines, its TSTR/TSTS, Anonymeter and fairness-gap results next to the baselines, the output checks it warned on and the metrics it is missing, and caveats. It is the page to hand someone who asks "can we use this model's data?". Every value comes from the run's own files; the layout is in [model-card-template.md](model-card-template.md). Set `evaluation.model_cards: false` to skip the cards.
 
 How to interpret it:
 
-- **Start with the baselines.** A generator with utility close to `baseline_marginals` has not learned the relationships between columns. A generator with privacy close to `baseline_train_copy` is close to releasing the real rows.
+- **Start with the baselines.** A generator with fidelity or utility close to `baseline_marginals` has not learned the relationships between columns. A generator with privacy close to `baseline_train_copy` is close to releasing the real rows.
 - **Look at real numbers, not only ranks.** The anchored scores are relative to the baselines; the earlier composite is relative to this run. Check the TSTR table: a generator's macro AUPRC near the real-data ceiling means a model trained on it predicts real outcomes nearly as well as one trained on real data.
 - **Treat small gaps with suspicion.** With one seed there are no intervals. Use `n_replicates: 3` or more before choosing between close models.
 - **Privacy results are not a guarantee.** A low risk means these attacks, with these settings, did not find a leak. Any flagged attack deserves a closer look, and any real release needs a privacy review.

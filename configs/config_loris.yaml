@@ -182,7 +182,7 @@ generation:
 evaluation:
   positive_class: 0 # Used only if the target is naturally binary.
   # Fixed reference rows scored next to the generators: real train rows
-  # (utility ceiling, privacy floor) and independent column marginals.
+  # (fidelity and utility ceiling, privacy floor) and independent column marginals.
   baselines: [train_copy, marginals]
   # Datasets made outside the pipeline (several models' sets merged, another
   # tool's output) to score next to this experiment's own: {name: path} or
@@ -193,7 +193,7 @@ evaluation:
   # subsample of that size, so its size alone does not move the metrics.
   equalize_size: true
 
-  # Metric selection per framework: categories (utility/privacy/fairness) or
+  # Metric selection per framework: categories (fidelity/utility/privacy/fairness) or
   # exact metric names; null runs everything.
   synthcity: { enabled: true, categories: null, metrics: null }
   syntheval: { enabled: true, categories: null, metrics: null }
@@ -227,8 +227,8 @@ evaluation:
   # the baselines (0 = marginals, 1 = train copy; reversed for privacy).
   # Everything else is a diagnostic. [] = the earlier min-max composite.
   primary_metrics:
-    - tstr_macro_auprc
-    - corr_mat_diff_holdout
+    - tstr_macro_auprc # utility
+    - corr_mat_diff_holdout # fidelity
     - distance_mia_auc
     - anonymeter_linkability_risk
     - anonymeter_inference_risk
@@ -241,6 +241,6 @@ evaluation:
   # fitted again on real rows, resampled and re-split (the real-against-real
   # ceiling). tabpfn: add TabPFN to the panel (optional install, GPU).
   ranking_agreement: { enabled: true, ceiling_resamples: 20, tabpfn: false }
-  # Overall score = weighted geometric mean of the utility, privacy and
-  # fairness scores.
-  rank_weights: { utility: 1.0, privacy: 1.0, fairness: 1.0 }
+  # Overall score = weighted geometric mean of the fidelity, utility,
+  # privacy and fairness scores.
+  rank_weights: { fidelity: 1.0, utility: 1.0, privacy: 1.0, fairness: 1.0 }

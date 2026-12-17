@@ -18,7 +18,7 @@ from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC
 
 CAT = ["two", "two_b", "three", "five", "rare", "text"]
 NUM = ["x", "y", "z"]
-COLUMN = ("custom", "utility", HOLDOUT_CORRELATION_METRIC)
+COLUMN = ("custom", "fidelity", HOLDOUT_CORRELATION_METRIC)
 
 
 def _frame(n=400, seed=0, strength=1.0):
@@ -332,17 +332,17 @@ class TestBootstrap:
 
     def test_scores_are_centred_ordered_and_vary(self):
         raw, spec, rows, _, _ = self._setup()
-        point = primary.point_scores(raw, spec, {})["replicates"]["utility"]
+        point = primary.point_scores(raw, spec, {})["replicates"]["fidelity"]
         draws = primary.bootstrap_draws(raw, spec, {}, rows, 200, seed=0)
-        utility = draws["utility"]
-        assert utility["good"].std() > 0
+        fidelity = draws["fidelity"]
+        assert fidelity["good"].std() > 0
         # anchors stay at 0 and 1 in every draw, the models keep their order
-        assert np.allclose(utility["baseline_train_copy"], 1.0)
-        assert np.allclose(utility["baseline_marginals"], 0.0)
-        assert (utility["good"] > utility["weak"]).mean() > 0.95
+        assert np.allclose(fidelity["baseline_train_copy"], 1.0)
+        assert np.allclose(fidelity["baseline_marginals"], 0.0)
+        assert (fidelity["good"] > fidelity["weak"]).mean() > 0.95
         # centred: the draws' mean is near the point score, not below it
         for model in ("good", "weak"):
-            assert abs(utility[model].mean() - point[model]) < 2 * utility[model].std()
+            assert abs(fidelity[model].mean() - point[model]) < 2 * fidelity[model].std()
         assert primary.unseparated_metrics(draws["span"]) == {}
 
     def test_terms_add_up_to_the_metric_on_the_resample(self):
@@ -396,19 +396,19 @@ class TestBootstrap:
 
         monkeypatch.setattr(association, "mixed_association", fail)
         again = primary.bootstrap_draws(raw, spec, {}, rows, 30, seed=3)
-        pd.testing.assert_frame_equal(first["utility"], again["utility"])
+        pd.testing.assert_frame_equal(first["fidelity"], again["fidelity"])
         # The ranking sorts the table again before its second bootstrap.
         reordered = primary.bootstrap_draws(raw.iloc[::-1], spec, {}, rows, 30, seed=3)
         assert len(rows.association.cache) == 30
         pd.testing.assert_frame_equal(
-            reordered["utility"][first["utility"].columns], first["utility"]
+            reordered["fidelity"][first["fidelity"].columns], first["fidelity"]
         )
 
     def test_the_bootstrap_scores_are_the_anchored_second_order_draws(self):
         # One replicate per model, so a draw's score is the anchored metric draw:
         # pins each model's linear term to its own column.
         raw, spec, rows, _, _ = self._setup(n=200)
-        draws = primary.bootstrap_draws(raw, spec, {}, rows, 40, seed=5)["utility"]
+        draws = primary.bootstrap_draws(raw, spec, {}, rows, 40, seed=5)["fidelity"]
         names = list(rows.association.synthetic)
         terms = np.stack(list(rows.association.cache.values()))
         metric = pd.DataFrame(
@@ -447,9 +447,10 @@ class TestBootstrap:
             both[[AUPRC]], _spec_utility(both[[AUPRC]]), {}, tstr_rows, 40, seed=7
         )
         pd.testing.assert_frame_equal(alone["utility"], only_tstr["utility"])
-        # the shared resamples make the two metrics' draws paired, and the
-        # second metric moves the type score
-        assert not np.allclose(together["utility"]["good"], alone["utility"]["good"])
+        # the correlation metric is a fidelity metric: on the shared resamples
+        # it gets its own type score and leaves the utility draws as they were
+        pd.testing.assert_frame_equal(together["utility"], alone["utility"])
+        assert together["fidelity"]["good"].std() > 0
 
     def test_a_ranked_dataset_without_a_matrix_turns_the_resampling_off(self, caplog):
         raw, spec, rows, _, _ = self._setup(replicates=2)
@@ -462,7 +463,7 @@ class TestBootstrap:
             primary.NOISE_SEEDS
         )
         draws = primary.bootstrap_draws(raw, spec, {}, rows, 20, seed=0)
-        assert np.isfinite(draws["utility"].to_numpy()).all()
+        assert np.isfinite(draws["fidelity"].to_numpy()).all()
         assert not rows.association.cache and "no matrix for weak__rep1" in caplog.text
         # left out of the table (not ranked), it no longer matters
         kept = raw.drop(index=[n for n in names if n.startswith("weak")])
