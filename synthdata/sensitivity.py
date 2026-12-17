@@ -329,6 +329,21 @@ RULES: tuple[Rule, ...] = (
     Rule("generation", "*.lock", NO_DATA, "Lock file", export=False),
     Rule("generation", "*.csv", SYNTHETIC_ROWS, "Synthetic rows, imputed (what evaluation scores)"),
     # -- evaluation -----------------------------------------------------------
+    # First: whatever an earlier evaluation left is of unknown age, so it can
+    # predate the suppression of small counts.
+    Rule(
+        "evaluation",
+        "superseded/*",
+        REAL_DETAIL,
+        "Files of earlier evaluations that the current one no longer produces, kept as evidence",
+        export=False,
+    ),
+    Rule(
+        "evaluation",
+        "dataset_sizes.csv",
+        AGGREGATE,
+        "Each scored dataset's origin, rows supplied, rows scored and the reference row count",
+    ),
     Rule(
         "evaluation",
         "report.md",
@@ -399,6 +414,7 @@ RULES: tuple[Rule, ...] = (
             "privacy_attacks.csv",
             "ranking_summary.csv",
             "tstr_holdout.csv",
+            "unranked_datasets.csv",
         )
     ),
     # -- experiment plots -------------------------------------------------------

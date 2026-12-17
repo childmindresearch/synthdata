@@ -110,13 +110,49 @@ def main() -> None:
 
     check_data(dataset, cfg.generation.output_dir)
     synthetic_datasets = _load_synthetic_datasets(cfg, dataset.full_df)
+    from synthdata.evaluation.external import (
+        ExternalDatasetError,
+        load_external_datasets,
+        recorded_sources,
+    )
+    from synthdata.evaluation.sizes import EXTERNAL
+    from synthdata.generation.record import read_record
+
+    record = read_record(cfg.generation.output_dir)
+    recorded_rows = ((record or {}).get("settings") or {}).get(
+        "n_samples", cfg.generation.n_samples
+    )
+    if record is not None and "settings" in record and recorded_rows != cfg.generation.n_samples:
+        # The reference size every dataset is scored on, and the baselines'
+        # size, come from this key: with another value than the experiment
+        # was generated with, its own datasets would be cut or left short.
+        raise SystemExit(
+            f"generation.n_samples is {cfg.generation.n_samples!r} in this config, but experiment "
+            f"{experiment.id!r} was generated with {recorded_rows!r}. Evaluate it with the value "
+            "it was generated with (it sets the number of rows every dataset is scored on)."
+        )
+    sources = recorded_sources(synthetic_datasets, record)
+    try:
+        external, external_info = load_external_datasets(
+            cfg.evaluation.external_datasets,
+            dataset.full_df,
+            list(dataset.train_imputed_df.columns),
+            set(synthetic_datasets),
+        )
+    except ExternalDatasetError as exc:
+        raise SystemExit(str(exc)) from exc
+    synthetic_datasets.update(external)
+    sources.update(dict.fromkeys(external, EXTERNAL))
     if not synthetic_datasets:
         raise SystemExit(
             f"No synthetic datasets found in {cfg.generation.output_dir}. "
-            "Run `synthdata-generate --config <path>` first."
+            "Run `synthdata-generate --config <path>` first, or name files made elsewhere in "
+            "evaluation.external_datasets."
         )
 
-    combined, extras = run_evaluation(cfg, dataset, synthetic_datasets, experiment=experiment)
+    combined, extras = run_evaluation(
+        cfg, dataset, synthetic_datasets, experiment=experiment, sources=sources
+    )
     logger.info(
         "Combined evaluation summary (ranked, higher=better):\n%s",
         simple_rank_summary(combined).to_string(),
@@ -159,6 +195,7 @@ def main() -> None:
             **({"report": extras["report_path"]} if "report_path" in extras else {}),
         },
         n_models=len(synthetic_datasets),
+        external_datasets=external_info,
         xgboost_params=tstr_xgb_params(cfg.evaluation.xgboost_params),
     )
 

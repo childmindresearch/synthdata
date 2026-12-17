@@ -10,6 +10,7 @@ ranking summary with its bootstrap intervals among them) are read back from
 the evaluation directory, so both writes give the same page.
 """
 
+import contextlib
 import os
 from pathlib import Path
 from typing import cast
@@ -20,8 +21,10 @@ import pandas as pd
 from synthdata import sensitivity
 from synthdata.config import Config
 from synthdata.data import Dataset
+from synthdata.evaluation import sizes
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.combine import (
+    UNRANKED_FILENAME,
     mean_and_interval,
     simple_rank_summary,
     summarize_replicates,
@@ -43,7 +46,7 @@ from synthdata.evaluation.privacy_attacks import (
 )
 from synthdata.experiment import dataset_version_scope
 from synthdata.sensitivity import band_count, drop_small_groups
-from synthdata.utils import get_logger, split_replicate_name
+from synthdata.utils import SUPERSEDED_DIRNAME, get_logger, split_replicate_name
 
 logger = get_logger(__name__)
 
@@ -229,6 +232,8 @@ def _load_extras(evaluation_dir: Path, combined: pd.DataFrame, extras: dict) -> 
         "privacy_attacks": ("privacy_attacks.csv", {}),
         "privacy_subgroups": ("privacy_subgroups.csv", {}),
         "checks": ("checks.csv", {}),
+        "dataset_sizes": (sizes.SIZES_FILENAME, {}),
+        "unranked": (UNRANKED_FILENAME, {"index_col": 0, "header": [0, 1, 2]}),
     }
     for key, (name, kwargs) in readers.items():
         path = evaluation_dir / name
@@ -379,6 +384,129 @@ def _privacy_flags(attacks) -> list[str]:
     return flags
 
 
+def _off_size_text(dataset_sizes) -> str:
+    """Datasets supplied with another number of rows than the reference, for the header."""
+    off = sizes.mismatched(dataset_sizes)
+    if off.empty:
+        return ""
+    parts = [
+        f"`{row['model']}` {int(row['rows_supplied'])}"
+        + (
+            f" (scored on {int(row['rows_scored'])})"
+            if int(row["rows_scored"]) != int(row["rows_supplied"])
+            else " (scored as supplied)"
+        )
+        for row in off.to_dict("records")
+    ]
+    return "; supplied with another number of rows: " + ", ".join(parts)
+
+
+def _unranked_names(unranked) -> list[str]:
+    """Models in the table of datasets left out of the ranking, without replicate suffix."""
+    if unranked is None or unranked.empty:
+        return []
+    return list(dict.fromkeys(split_replicate_name(str(m))[0] for m in unranked.index))
+
+
+def _without_unranked(extras: dict) -> dict:
+    """Drop the datasets left out of the ranking from the per-model evidence tables.
+
+    The files (``tstr_holdout.csv`` and the like) hold every scored dataset,
+    but in the report a left-out dataset appears in its own table only: next
+    to the ranked models, unmarked, its values would be read as comparable.
+    """
+    left_out = set(_unranked_names(extras.get("unranked")))
+    if not left_out:
+        return extras
+    extras = dict(extras)
+
+    def kept(name) -> bool:
+        return split_replicate_name(str(name))[0] not in left_out
+
+    for key in ("tstr_table", "fairness_gaps", "ovr_per_class"):
+        table = extras.get(key)
+        if table is not None and not table.empty:
+            extras[key] = table[[kept(m) for m in table.index]]
+    for key in ("privacy_attacks", "privacy_subgroups"):
+        table = extras.get(key)
+        if table is not None and not table.empty and "model" in table.columns:
+            extras[key] = table[[kept(m) for m in table["model"]]]
+    reports = extras.get("log_disparity_reports")
+    if reports:
+        extras["log_disparity_reports"] = {m: r for m, r in reports.items() if kept(m)}
+    return extras
+
+
+def _unranked_lines(unranked, dataset_sizes) -> list[str]:
+    """The datasets scored but left out of the ranking, as their own labelled table."""
+    if unranked is None or unranked.empty:
+        return []
+    table = unranked.apply(pd.to_numeric, errors="coerce")
+    bases = [split_replicate_name(str(m))[0] for m in table.index]
+    dims = [d for d in _DIMS if ("__all__", d, "rank") in table.columns]
+    rows = []
+    for model in dict.fromkeys(bases):
+        own = table[[b == model for b in bases]]
+        entry: dict = {"dataset": model, "files": len(own)}
+        if dataset_sizes is not None and not dataset_sizes.empty:
+            sized = dataset_sizes[dataset_sizes["model"].isin(own.index)]
+            if not sized.empty:
+                low, high = int(sized["rows_supplied"].min()), int(sized["rows_supplied"].max())
+                entry["rows"] = str(low) if low == high else f"{low} to {high}"
+                entry["reference rows"] = int(sized["reference_rows"].iloc[0])
+        for dim in dims:
+            entry[dim] = f"{own[('__all__', dim, 'rank')].mean():.3f}"
+        rows.append(entry)
+    lines = [
+        "",
+        "### Scored but not ranked: another number of rows than the reference",
+        "",
+        "These datasets were not scored on the number of rows every ranked dataset was scored "
+        "on: they have fewer rows, and rows cannot be added without the generator (or they "
+        "have more and `evaluation.equalize_size` is off). Many metrics move with the number "
+        "of synthetic rows alone (a classifier trained on fewer rows scores lower, "
+        "record-matching privacy risks are lower with fewer rows), so they are kept out of "
+        "the ranking above and out of the tables of the sections below: they have no rank, "
+        "interval, tie or model card, and they do not enter the recommendation. "
+        + (
+            "The scores below use the same baselines and primary metrics as the ranking, "
+            "**but are not comparable with it**. "
+            if dims
+            else ""
+        )
+        + f"Every metric value is in `{UNRANKED_FILENAME}` and the per-metric files. To rank "
+        "such a dataset, supply it with at least the reference number of rows.",
+        "",
+        _dataframe_to_markdown(pd.DataFrame(rows)),
+    ]
+    return lines
+
+
+def _origin_lines(dataset_sizes) -> list[str]:
+    """Header lines naming the datasets this experiment's generate stage cannot vouch for."""
+    if dataset_sizes is None or dataset_sizes.empty:
+        return []
+    lines = []
+    external = dataset_sizes.loc[dataset_sizes["source"] == sizes.EXTERNAL, "model"]
+    if len(external):
+        lines.append(
+            "- **Made outside this experiment** (`evaluation.external_datasets`): "
+            + ", ".join(
+                f"`{m}`" for m in dict.fromkeys(split_replicate_name(str(m))[0] for m in external)
+            )
+            + ". The pipeline did not generate them and cannot check that they were made "
+            "from this train split; their scores are only valid if they were."
+        )
+    unrecorded = dataset_sizes.loc[dataset_sizes["source"] == sizes.UNRECORDED, "model"]
+    if len(unrecorded):
+        lines.append(
+            f"- **No generation record**: the generation folder has no verified `generation_record.json`, "
+            f"so nothing says which run or tool wrote its {len(unrecorded)} CSV(s), or from "
+            "which data and settings. They are scored as found."
+        )
+    return lines
+
+
 def _glance_section(cfg, dataset, combined, extras, model_names, experiment, paths, links) -> str:
     summary = _summary(combined, extras.get("ranking_summary"))
     lines = ["## 1. At a glance", ""]
@@ -393,9 +521,18 @@ def _glance_section(cfg, dataset, combined, extras, model_names, experiment, pat
     meta += [
         f"- **Seed**: `{cfg.seed}`; **seed replicates per model**: {replicates}; "
         f"**synthetic rows per model**: {cfg.generation.rows_for(len(dataset.train_df))}"
-        + (" (train size)" if cfg.generation.n_samples is None else ""),
+        + (" (train size)" if cfg.generation.n_samples is None else "")
+        + _off_size_text(extras.get("dataset_sizes")),
         f"- **Models evaluated ({len(model_names)})**: " + ", ".join(f"`{m}`" for m in model_names),
+        *_origin_lines(extras.get("dataset_sizes")),
     ]
+    left_out = _unranked_names(extras.get("unranked"))
+    if left_out:
+        meta.append(
+            "- **Scored but not ranked** (not scored on the reference number of rows): "
+            + ", ".join(f"`{m}`" for m in left_out)
+            + ". See the end of [Ranking](#2-ranking)."
+        )
     lines += meta + [""]
 
     best, tied = _recommendation(summary)
@@ -756,6 +893,7 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
             "reach, and the privacy it must stay well above. `baseline_marginals` samples each "
             "column independently: the utility floor a useful generator must beat.",
         ]
+    lines += _unranked_lines(extras.get("unranked"), extras.get("dataset_sizes"))
     weights = ", ".join(f"{k} {v:g}" for k, v in cfg.evaluation.rank_weights.items())
     if _anchored(combined):
         lines += ["", *_primary_lines(combined, ranking_summary, weights, paths, links)]
@@ -1318,6 +1456,15 @@ _FILE_DESCRIPTIONS = {
     "privacy_subgroups.csv": "Distance membership AUC per protected group, with patient counts and standard error; groups under the minimum count are left out.",
     "privacy_subgroups_detail.csv": "The same for every protected group, with exact patient counts.",
     "checks.csv": "Output sanity checks: pass or warn per model, with value and limit.",
+    UNRANKED_FILENAME: (
+        "Datasets scored but left out of the ranking (not scored on the reference number of "
+        "rows): every "
+        "metric value, and their anchored scores, not comparable with the ranked models'"
+    ),
+    "dataset_sizes.csv": (
+        "Each scored dataset's origin, the rows supplied, the rows scored and the reference "
+        "number of rows."
+    ),
     "split_report.csv": "Rows, patients and class balance of each split.",
     "imputation_drift.csv": "Per-column drift between the HPO-phase and final imputation.",
     "imputation_validation_report.csv": "Per-column check that imputed values are plausible.",
@@ -1413,6 +1560,12 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
             add(path)
     for directory, description in (
         (paths.evaluation / CARDS_DIRNAME, "One model card per candidate model."),
+        (
+            paths.evaluation / SUPERSEDED_DIRNAME,
+            "Files of earlier evaluations in this folder that this one no longer produces "
+            "(model cards of models no longer ranked), kept as evidence, each batch with a "
+            "README.txt saying why.",
+        ),
         (paths.evaluation / "syntheval_benchmark", "SynthEval's raw benchmark output."),
         (paths.evaluation_plots / "syntheval_plots", "SynthEval's per-metric diagnostic plots."),
     ):
@@ -1422,9 +1575,22 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
     # Only the sets evaluation read (see record.current_csvs); a folder
     # without a record is listed whole, as it was evaluated.
     scored = latest_datasets(paths.generation)
+    sizes_path = paths.evaluation / sizes.SIZES_FILENAME
+    subsampled = {}
+    if sizes_path.exists():
+        with contextlib.suppress(ValueError, KeyError, pd.errors.ParserError):
+            table = pd.read_csv(sizes_path)
+            table = table[table["rows_scored"] != table["rows_supplied"]]
+            subsampled = dict(zip(table["model"], table["rows_scored"], strict=True))
     for path in sorted(paths.generation.glob("*.csv")):
         if scored is None or path.stem in scored:
-            add(path, f"Synthetic data from `{path.stem}` (imputed, as scored).")
+            add(
+                path,
+                f"Synthetic data from `{path.stem}` (imputed; the scores are for a "
+                f"{int(subsampled[path.stem])}-row subsample of it)."
+                if path.stem in subsampled
+                else f"Synthetic data from `{path.stem}` (imputed, as scored).",
+            )
     released = paths.generation / "released"
     add(
         released,
@@ -1495,7 +1661,7 @@ def build_evaluation_report(
     also where tables missing from ``extras`` are read from.
     """
     report_dir = Path(report_dir) if report_dir else Path(cfg.evaluation.output_dir)
-    extras = _load_extras(report_dir, combined, extras)
+    extras = _without_unranked(_load_extras(report_dir, combined, extras))
     # The evaluated datasets, baselines included: the caller's
     # ``selected_datasets`` is the generation folder when synthdata-plot
     # rewrites the report, which is not the same list.
