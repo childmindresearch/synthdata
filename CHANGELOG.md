@@ -4,6 +4,28 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.38.0 (2026-12-10)
+
+Fix: evaluation looked patients up for the wrong rows whenever it read the imputed data from the cache, which is what `synthdata-evaluate` always does. Only datasets with `data.patient_id_column` set are affected. Metric values computed per row are unchanged; the results listed below change, so reports from earlier versions are not comparable for them. Re-run evaluation (no need to re-run imputation or generation; SynthEval recomputes its cached results once, because the cache is keyed on the frames including their row labels).
+
+### Fixed
+
+- **Row labels of the cached imputed frames** (`data.load_imputed_splits`): the imputed CSVs are saved without their row labels, and on reload only the HPO frame got them back. The train, holdout and full frames came back numbered from 0, so every lookup of `patient_ids` by those labels returned the patients of other rows, without an error. The loader now restores the labels of the split each frame fills (or of its complete cases when `imputation.enabled: false`) and ignores a cache whose row counts fit neither, with a warning. What this corrects:
+  - **Ranking bootstrap** (`evaluation.ranking_bootstrap`): holdout rows were resampled in clusters that were not the holdout's patients, so the rank intervals, rank probabilities and score intervals did not reflect the patient-level resampling they are documented to use.
+  - **TSTS of `baseline_train_copy`**: the patient-grouped split of the train copy used the wrong patient of each row, so one patient's rows could land on both sides. Its `tsts_*` values change.
+  - **`evaluation.privacy_attacks.unit: patient`** (not the default): the one-encounter-per-patient draw for the Anonymeter attacks and for DOMIAS (`domias_mia_auc`), and the per-patient distance membership scores and subgroup gap, used the wrong patients. With the default `unit: row` these are unchanged; the row draws now pick rows by position so that they do not depend on the row labels.
+  - **`scripts/tune_tstr_xgboost.py`** on a config without a tuning split: its patient-grouped folds used the wrong patients. Parameters tuned that way should be tuned again.
+- The imputation stage now returns the holdout frame in holdout order explicitly, the order the reload relies on.
+- **`imputation.enabled: false` with HPO and a tuning split**: the cache recorded an HPO imputation file that is never written when imputation is off, so later stages ignored the cached complete cases and stopped asking for imputation to be run. No such file is expected any more. Found by the new property test.
+
+### Added
+
+- **Property test** (`tests/unit/test_properties.py`): saves and reloads the imputation cache for generated splits with unsorted row labels, with and without imputation, and checks that every reloaded frame has the rows, labels and patients it was saved with.
+
+### Golden reference
+
+- The golden runs hold `baseline_train_copy`'s TSTS values, so they need re-recording on the Linux GPU box (see `tests/integration/README.md`).
+
 ## 0.37.0 (2026-12-09)
 
 The distance privacy scores now handle exact ties as their definitions say. Scores change only where rows coincide exactly, or almost, across train, test and synthetic data; elsewhere results stay comparable. No config key or output file changes.
