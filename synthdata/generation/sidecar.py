@@ -166,13 +166,16 @@ def run_in_env(
     spec: dict,
     model: str,
     scratch_dir: str | Path | None = None,
+    report_name: str | None = None,
 ) -> pd.DataFrame:
     """Run ``<env_dir>/<runner>`` on ``train_df`` with ``spec`` and return its synthetic rows.
 
     The train rows are written under ``scratch_dir`` (the pipeline passes
     :func:`scratch_dir_for` of the data folder) in a folder only this user can
     read, removed when the fit ends. With no ``scratch_dir`` the system temp
-    folder is used, which suits tests and data that is not sensitive.
+    folder is used, which suits tests and data that is not sensitive. With
+    ``report_name``, the JSON file of that name the runner wrote next to its
+    output is returned as ``df.attrs["report"]``.
     """
     env = resolve_env_dir(env_dir)
     script = env / runner
@@ -242,4 +245,7 @@ def run_in_env(
                 f"{model} subprocess failed (exit {proc.returncode}); if its packages are "
                 f"missing, run `uv sync --project {env_dir}` first:\n" + "\n".join(tail)
             )
-        return pd.read_parquet(tmp / "synthetic.parquet")
+        synthetic = pd.read_parquet(tmp / "synthetic.parquet")
+        if report_name is not None:
+            synthetic.attrs["report"] = json.loads((tmp / report_name).read_text(encoding="utf-8"))
+        return synthetic
