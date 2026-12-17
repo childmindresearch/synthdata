@@ -4,6 +4,32 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.39.0 (2026-12-10)
+
+A reused experiment id can no longer mix outputs made from different data or settings. **A rerun that used to carry on may now stop**: if you changed the seed, the split, the imputation or a generation setting and reran under the same `--experiment-id`, generation stops and names what changed; start a new experiment id. Results of a clean run are unchanged and no golden re-record is needed. No config key changes.
+
+### Fixed
+
+- **Stale cached outputs on a rerun.** Synthetic CSVs, Optuna studies and best params were found again by file name only, so a rerun under the same experiment id after changing the seed, the split, the imputation, `generation.n_samples`, `match_class_prior`, the HPO objective, screens or search space silently reused the old ones next to new ones. The generate stage now writes `generation_record.json` in the experiment's generation folder (fingerprints of the splits and the imputed data, a digest of the column roles, the run-wide settings and each model's fit and search settings) and checks it at the start of every rerun. On a difference it stops with `StaleOutputsError` before fitting anything, lists each difference as recorded -> current, and leaves the folder untouched. Trial and time budgets, the model list, `n_replicates`, `force_retrain`, `compute` and paths may still change between runs. See "What a rerun checks" in the user manual.
+- **Evaluation scored every CSV in the folder.** After lowering `n_replicates` or removing a model, the older sets were still evaluated and averaged in; after a failed forced refit, the model's earlier set was scored while the report listed the model as failed. Evaluation, `synthdata-plot` and the report's file index now read only the recorded sets that belong to the latest generation run's models and replicates, and name the ones they skip. Sets an interrupted rerun had not reached yet are still read.
+- **Evaluation on a split the synthetic data was not made from.** `synthdata-evaluate` stops when the split or the imputed data it loads differ from those recorded at generation, since a holdout drawn afterwards can contain rows the generators were fitted on.
+- **A crashed or timed-out search was cached as "none passed".** A search that ended without one completed trial (every trial crashed or was pruned, or `stage_time_limit_hours` left it no time) stored empty best params, so it was never resumed and the model was reported as if its trials had failed the screens. It now counts as a failed search: `<model>_hpo` is listed in `generation_failures.json` with the reason (`SearchIncomplete`), nothing is cached and a rerun resumes the search (when every trial of the budget ran and failed, the message says to fix the cause and raise `n_trials` instead). A search that is out of time before its first trial stores nothing, so the rerun starts it as a new search, library defaults first. With `generation.continue_on_model_failure: false` the run stops there. The TabPFGen searches are now skipped on failure like the synthcity ones, instead of ending the stage. An empty entry left by an older version is dropped when its study has no completed trial and no headroom skip.
+- **Shortened or altered synthetic CSVs.** Each CSV is written to a temporary file and moved into place, so an interrupted run cannot leave a shortened file that reads as a smaller dataset. Its SHA-256 is recorded; generation refits a cached CSV whose bytes changed, and evaluation refuses it. A CSV the record does not list (a set whose refit failed or was interrupted, or a file copied into the folder) is not taken for cached data either: generation fits that set again, with a warning that says why. The exception is a CSV that was already in a folder taken over from an older version (see Limits). The shareable copy in `released/` of a set that is fitted again is removed before the fit, so a failed refit does not leave the earlier copy there.
+
+### Added
+
+- **`generation_record.json`** (generation folder of each experiment; listed in the report's file index and in the `generation` entry of `manifest.json`). It holds fingerprints and settings only: no column names, levels or data values.
+- **`search_fingerprint`** attribute on each Optuna study, so a `hpo.storage` shared between experiments is checked too.
+
+### Limits
+
+- An experiment started with an older version has no record: its outputs are reused as they are, with a warning, and the record is marked `unverified`. This covers the CSVs in the folder at that moment (listed under `adopted`), not files added later.
+- Resuming with a newer synthdata version is warned about and recorded, not refused.
+- A `hpo.best_params_path` you set yourself is used as given, and the device or machine is not part of the check.
+
+### Changed
+
+- **AGENTS.md**: the "stale Optuna studies" pitfall is replaced by the rule the code now enforces, with what to do when adding a setting or reading synthetic CSVs; the layout lists `generation/record.py`.
 ## 0.38.0 (2026-12-10)
 
 Fix: evaluation looked patients up for the wrong rows whenever it read the imputed data from the cache, which is what `synthdata-evaluate` always does. Only datasets with `data.patient_id_column` set are affected. Metric values computed per row are unchanged; the results listed below change, so reports from earlier versions are not comparable for them. Re-run evaluation (no need to re-run imputation or generation; SynthEval recomputes its cached results once, because the cache is keyed on the frames including their row labels).
