@@ -161,8 +161,12 @@ def _fit_and_apply(
 
 
 def runs_search_phase(cfg: Config, dataset: Dataset) -> bool:
-    """Whether HPO needs its own imputation fitted on train minus tuning."""
-    return cfg.generation.hpo.enabled and not dataset.tuning_index.empty
+    """Whether HPO needs its own imputation fitted on train minus tuning.
+
+    Not when imputation is disabled: nothing is fitted, and HPO reads the
+    complete cases of its rows (``Dataset._imputed_rows``).
+    """
+    return cfg.imputation.enabled and cfg.generation.hpo.enabled and not dataset.tuning_index.empty
 
 
 def _impute_splits(
@@ -189,7 +193,13 @@ def _impute_splits(
     train_imputed, test_imputed = _fit_and_apply(
         cfg, dataset, dataset.train_df, dataset.test_df, device
     )
-    return train_imputed.loc[dataset.train_df.index], test_imputed, search_imputed
+    # Both in split order: the CSV cache drops the row labels and
+    # ``data.imputed_row_labels`` restores them by position.
+    return (
+        train_imputed.loc[dataset.train_df.index],
+        test_imputed.loc[dataset.test_df.index],
+        search_imputed,
+    )
 
 
 def imputation_drift(
