@@ -23,6 +23,7 @@ from synthdata.evaluation import run_evaluation
 from synthdata.evaluation.combine import simple_rank_summary
 from synthdata.evaluation.tstr import tstr_xgb_params
 from synthdata.experiment import load_experiment
+from synthdata.sensitivity import write_index_safely
 from synthdata.utils import get_logger, set_global_seed, split_replicate_name
 
 logger = get_logger("run_evaluation")
@@ -161,6 +162,7 @@ def main() -> None:
         xgboost_params=tstr_xgb_params(cfg.evaluation.xgboost_params),
     )
 
+    write_index_safely(cfg, experiment, dataset.data_dir)
     logger.info("Done. Combined table saved under %s", cfg.evaluation.output_dir)
 
     checks = extras.get("checks")

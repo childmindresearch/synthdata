@@ -657,3 +657,27 @@ def test_enabled_generators_lists_the_families_that_will_run():
     assert gen.enabled_generators() == []
     gen.cdtd.enabled = True
     assert gen.enabled_generators() == ["cdtd"]
+
+
+def test_disclosure_min_cell_count_defaults_to_five_and_is_validated(tmp_path):
+    import yaml
+
+    from synthdata.config import Config, _validate, load_config
+
+    assert Config().disclosure.min_cell_count == 5
+    base = {
+        "name": "d",
+        "data": {"source": "csv", "path": "x.csv", "target_column": "y"},
+    }
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({**base, "disclosure": {"min_cell_count": 10}}))
+    assert load_config(path).disclosure.min_cell_count == 10
+    path.write_text(yaml.safe_dump({**base, "disclosure": {"min_cells": 10}}))
+    with pytest.raises(ValueError, match="Unknown config key 'min_cells'"):
+        load_config(path)
+    for bad in (0, -1, 2.5, True, None):
+        cfg = Config()
+        cfg.data.source, cfg.data.path, cfg.data.target_column = "csv", "x.csv", "y"
+        cfg.disclosure.min_cell_count = bad
+        with pytest.raises(ValueError, match=r"disclosure\.min_cell_count"):
+            _validate(cfg)

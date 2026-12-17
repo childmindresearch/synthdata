@@ -1,6 +1,6 @@
 [project]
 name = "synthdata"
-version = "0.42.0"
+version = "0.43.0"
 description = "Sandbox for synthetic data generation and evaluation"
 authors = [
     {name = "Alp Erkent", email = "alp.erkent@childmind.org"},
@@ -50,6 +50,7 @@ synthdata-evaluate = "scripts.run_evaluation:main"
 synthdata-plot = "scripts.run_plots:main"
 synthdata-run = "scripts.run_pipeline:main"
 synthdata-dashboard = "scripts.run_dashboard:main"
+synthdata-export = "scripts.export_outputs:main"
 
 [project.optional-dependencies]
 tabpfn = [

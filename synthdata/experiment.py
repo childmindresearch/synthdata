@@ -82,9 +82,12 @@ def imputation_output_dir(cfg: Config) -> Path:
     of ``generation.output_dir``. The imputed data itself stays under
     ``data.data_dir`` (see :meth:`synthdata.data.Dataset.paths`).
     """
-    return ensure_dir(
-        Path(cfg.generation.output_dir).parent / "imputation" / dataset_version_scope(cfg)
-    )
+    return ensure_dir(imputation_output_path(cfg))
+
+
+def imputation_output_path(cfg: Config) -> Path:
+    """:func:`imputation_output_dir` without creating the folder, for read-only commands."""
+    return Path(cfg.generation.output_dir).parent / "imputation" / dataset_version_scope(cfg)
 
 
 def _experiments_root(cfg: Config) -> Path:
@@ -164,7 +167,8 @@ def config_hash(cfg: Config) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def _build_experiment(experiment_id: str, cfg: Config) -> Experiment:
+def _build_experiment(experiment_id: str, cfg: Config, read_only: bool = False) -> Experiment:
+    """The experiment's folders and record. ``read_only`` creates and writes nothing."""
     scope = dataset_version_scope(cfg)
     experiment_scope = f"exp_v_{experiment_id}"
     experiment_root = _experiments_root(cfg) / experiment_scope
@@ -181,10 +185,12 @@ def _build_experiment(experiment_id: str, cfg: Config) -> Experiment:
                 f"not {expected_identity[0]!r}@{expected_identity[1]!r}."
             )
 
-    generation_dir = ensure_dir(Path(cfg.generation.output_dir) / scope / experiment_scope)
-    evaluation_dir = ensure_dir(Path(cfg.evaluation.output_dir) / scope / experiment_scope)
-    plots_dir = ensure_dir(Path(cfg.plots.output_dir) / scope / experiment_scope)
-    ensure_dir(experiment_root)
+    generation_dir = Path(cfg.generation.output_dir) / scope / experiment_scope
+    evaluation_dir = Path(cfg.evaluation.output_dir) / scope / experiment_scope
+    plots_dir = Path(cfg.plots.output_dir) / scope / experiment_scope
+    if not read_only:
+        for folder in (generation_dir, evaluation_dir, plots_dir, experiment_root):
+            ensure_dir(folder)
 
     experiment = Experiment(
         id=experiment_id,
@@ -197,9 +203,12 @@ def _build_experiment(experiment_id: str, cfg: Config) -> Experiment:
         manifest_path=manifest_path,
         created_at=datetime.now(UTC).isoformat(),
         git_commit=git_commit(),
-        imputation_dir=imputation_output_dir(cfg),
+        imputation_dir=imputation_output_path(cfg) if read_only else imputation_output_dir(cfg),
         config_sha256=config_hash(cfg),
     )
+
+    if read_only:
+        return experiment
 
     # The first stage's config is the snapshot; a later stage resumed with a
     # different config keeps its own copy, named by its hash, next to it.
@@ -240,6 +249,20 @@ def _read_latest_pointer(cfg: Config) -> str | None:
         return json.load(f).get("experiment_id")
 
 
+def existing_experiment_id(cfg: Config) -> str | None:
+    """The id :func:`load_experiment` would load, if that experiment has a manifest.
+
+    For read-only commands (``synthdata-export``): :func:`load_experiment`
+    creates the folders of an id it is given, so a mistyped id would leave an
+    empty experiment behind.
+    """
+    experiment_id = cfg.experiment.id or _read_latest_pointer(cfg)
+    if experiment_id is None:
+        return None
+    manifest = _experiments_root(cfg) / f"exp_v_{experiment_id}" / "manifest.json"
+    return experiment_id if manifest.exists() else None
+
+
 def start_experiment(cfg: Config) -> Experiment:
     """Start (or explicitly resume) an experiment; used by `synthdata-generate`.
 
@@ -260,12 +283,13 @@ def start_experiment(cfg: Config) -> Experiment:
     return experiment
 
 
-def load_experiment(cfg: Config) -> Experiment:
+def load_experiment(cfg: Config, read_only: bool = False) -> Experiment:
     """Load a previously-started experiment; used by `synthdata-evaluate`/`synthdata-plot`.
 
     Resolution order: ``cfg.experiment.id`` if explicitly set, else the
     "latest" experiment started by `synthdata-generate` for this dataset's
-    output directory. Raises if neither is available.
+    output directory. Raises if neither is available. ``read_only`` (for
+    ``synthdata-export``) creates no folder and writes no config snapshot.
     """
     experiment_id = cfg.experiment.id or _read_latest_pointer(cfg)
     if experiment_id is None:
@@ -273,7 +297,7 @@ def load_experiment(cfg: Config) -> Experiment:
             "No experiment found to load. Run `synthdata-generate` first, or pass "
             "--experiment-id to target a specific past experiment."
         )
-    experiment = _build_experiment(experiment_id, cfg)
+    experiment = _build_experiment(experiment_id, cfg, read_only=read_only)
     logger.info(
         "Loaded experiment '%s' (tag=%s, dataset=%s@%s)",
         experiment.id,

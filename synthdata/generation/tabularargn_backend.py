@@ -49,6 +49,7 @@ def run_tabularargn(
     n_samples: int | None = None,
     target_column: str | None = None,
     labels: np.ndarray | None = None,
+    scratch_dir: str | Path | None = None,
 ) -> pd.DataFrame:
     """Fit TabularARGN on ``train_df`` in its environment and return the raw synthetic rows."""
     spec = {
@@ -61,7 +62,9 @@ def run_tabularargn(
         "target_column": target_column,
         "labels": None if labels is None else [str(v) for v in labels],
     }
-    return sidecar.run_in_env(env_dir, RUNNER, train_df, spec, "tabularargn")
+    return sidecar.run_in_env(
+        env_dir, RUNNER, train_df, spec, "tabularargn", scratch_dir=scratch_dir
+    )
 
 
 def generate_tabularargn(
@@ -76,6 +79,7 @@ def generate_tabularargn(
     params: dict | None = None,
     sample_params: dict | None = None,
     class_prior: pd.Series | None = None,
+    scratch_dir: str | Path | None = None,
 ) -> pd.DataFrame:
     """One TabularARGN fit on ``train_df`` and ``n_samples`` synthetic rows.
 
@@ -100,6 +104,7 @@ def generate_tabularargn(
             n_samples=count,
             target_column=target_column,
             labels=labels,
+            scratch_dir=scratch_dir,
         )
         return sidecar.decode_categories(raw, train_df, value_maps, "tabularargn")
 
