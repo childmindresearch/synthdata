@@ -143,6 +143,7 @@ class TestValidate:
             ("compute.workers", 3),
             ("generation.tabpfn.data_variants", ["raw", "imputed"]),
             *(("imputation.method", m) for m in ["simple", "missforest", "tabimpute", "refidiff"]),
+            *(("imputation.model_columns", m) for m in ["all", "needed"]),
             *(("imputation.refidiff.denoiser", d) for d in ["auto", "mamba", "mlp"]),
             ("evaluation.rank_weights", {"utility": 1.0, "privacy": 0.0, "fairness": 1.0}),
         ],
@@ -363,6 +364,12 @@ class TestValidate:
         cfg = self._base_valid()
         cfg.imputation.method = "bogus"
         with pytest.raises(ValueError, match="imputation.method"):
+            _validate(cfg)
+
+    def test_bad_imputation_model_columns_raises(self):
+        cfg = self._base_valid()
+        cfg.imputation.model_columns = "gaps"
+        with pytest.raises(ValueError, match="imputation.model_columns"):
             _validate(cfg)
 
     def test_bad_refidiff_denoiser_raises(self):
