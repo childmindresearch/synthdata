@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from synthdata.evaluation import transfer_gap
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.catalog import (
     HOLDOUT_CORRELATION_METRIC,
@@ -190,7 +191,10 @@ def _tstr_frames(
     Macro AUPRC and Cohen's kappa are ranked; macro-F1 and balanced accuracy
     are reported, not ranked (S12, docs/verification.md). TSTS scores (train
     and test on synthetic rows) are reported next to them but unranked: a high TSTS is not better in itself, only its gap to TSTR
-    says something (docs/verification.md).
+    says something (docs/verification.md). The transfer gap's terms
+    (:data:`transfer_gap.GAP_METRICS`, lower is better) are raw columns too:
+    reported in every run and outside the composite, ranked only when
+    ``evaluation.primary_metrics`` names one.
     """
     scores = (tstr_result or {}).get("scores") or {}
     if not scores:
@@ -212,6 +216,9 @@ def _tstr_frames(
     oriented = raw[list(TSTR_METRICS)].copy()
     if tsts:
         raw = pd.concat([raw, pd.DataFrame(_scores("tsts", tsts)).reindex(model_names)], axis=1)
+    gaps = transfer_gap.gap_table(tstr_result)
+    if not gaps.empty:
+        raw = pd.concat([raw, gaps[list(transfer_gap.GAP_METRICS)].reindex(model_names)], axis=1)
     raw.columns = pd.MultiIndex.from_tuples([("custom", "utility", c) for c in raw.columns])
     oriented.columns = pd.MultiIndex.from_tuples(
         [("custom", "utility", c) for c in oriented.columns]
