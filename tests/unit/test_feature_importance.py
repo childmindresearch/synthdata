@@ -392,6 +392,23 @@ class TestTables:
         del runs["real_half_1_b"]
         table, ceiling = fi.agreement_tables(runs, 2, ["m1", "m2", "m3"], 0)
         assert "real_half_split_1" not in set(table["dataset"])
+        # A later split keeps its number: its row names the halves it compares.
+        full = dict(runs)
+        full["real_half_2_a"], full["real_half_2_b"] = runs["real_half_0_b"], runs["real_half_0_a"]
+        kept, _ = fi.agreement_tables(full, 3, ["m1", "m2", "m3"], 0)
+        assert [d for d in kept["dataset"].unique() if d.startswith(fi.SPLIT_PREFIX)] == [
+            "real_half_split_0",
+            "real_half_split_2",
+        ]
+        by = kept.set_index(["dataset", "scope"])
+        direct = fi.compare(
+            fi.consensus(full["real_half_2_a"].importance, ["m1", "m2", "m3"]),
+            fi.consensus(full["real_half_2_b"].importance, ["m1", "m2", "m3"]),
+            fi._tie_rng(0, "real_half_2_a|real_half_2_b", fi.CONSENSUS),
+        )
+        assert by.loc[("real_half_split_2", fi.CONSENSUS), "rank_biased_overlap"] == pytest.approx(
+            direct["rank_biased_overlap"]
+        )
         assert (ceiling["n_splits"] == 1).all()
         copy = table[table["dataset"] == "baseline_train_copy"]
         assert (copy["n_comparisons"] == 2).all()

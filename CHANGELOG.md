@@ -34,6 +34,10 @@ The model-ranking agreement step now also reports whether predictive models rely
 
 - On test data the measure told a dataset with about a third of its relationships destroyed from a sound one and did not detect a tenth. A first run with three fitted generators is in `docs/verification.md`: one seed and one replicate, so their order is not established. Agreement has not been measured on tables beyond about 350 features (only the cost has).
 
+### Fixed
+
+- **Model-ranking agreement no longer stops for every dataset when one dataset lacks a real column** (possible for an external dataset). That dataset is left out with a warning in the log and the others keep their tables, as in the feature-importance part.
+
 ## 0.50.0 (2026-12-15)
 
 Fidelity is now its own evaluation dimension, next to utility, privacy and fairness. Until now every metric that was not privacy or fairness was filed as utility, so "does the data look like the real data" and "does work done on it give the real answer" shared one score. No metric's value changes; the type of about thirty metrics does, and with it every score built from the types. Results need a new experiment id and the golden run needs re-recording. Reasons for each choice are in `docs/verification.md`, row "Evaluation dimensions".
