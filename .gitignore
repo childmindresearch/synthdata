@@ -224,3 +224,10 @@ __marimo__/
 
 # SynthEval writes its metric settings here when run verbosely.
 SE_metrics_config.json
+
+# Claude Code: per-machine settings and the worktrees of running sessions.
+.claude/settings.local.json
+.claude/worktrees/
+
+# Private terms for scripts/check_wording.py (never publish the terms).
+.repo-rules-local.txt

@@ -1,0 +1,12 @@
+# Files that check the work (agent settings and hooks, CI, tests, the check
+# scripts and the review rules) need the maintainer's review. GitHub requests
+# the review automatically; it only blocks a merge once a ruleset on main
+# requires code-owner review.
+/.claude/                 @alperkent
+/.github/                 @alperkent
+/tests/                   @alperkent
+/.pre-commit-config.yaml  @alperkent
+/scripts/check.sh         @alperkent
+/scripts/check_wording.py @alperkent
+/REVIEW.md                @alperkent
+/AGENTS.md                @alperkent

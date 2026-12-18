@@ -44,4 +44,27 @@ repos:
         files: '\.(csv|tsv|parquet|feather|xlsx?|pkl|pickle|sav|dta|sas7bdat)$'
         exclude: '^(tests/integration/fixtures/|configs/schemas/)'
 
+  # Wording and files the repository rules forbid (AGENTS.md, Rules). The
+  # commit-msg hook matters most: a message cannot be fixed after a push
+  # without rewriting history, which is not allowed here. The script needs
+  # only the standard library, so it runs without the project environment.
+  - repo: local
+    hooks:
+      - id: forbidden-wording
+        name: forbidden wording and files
+        entry: uv run --no-project python scripts/check_wording.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: forbidden-wording-commit-msg
+        name: forbidden wording in the commit message
+        entry: uv run --no-project python scripts/check_wording.py --message-file
+        language: system
+        stages: [commit-msg]
+
+# `pre-commit install` then installs both hook types; hooks without `stages`
+# run before a commit only, not on the message.
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+
 exclude: ^submodules/

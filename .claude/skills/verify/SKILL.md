@@ -9,12 +9,13 @@ The goal is that CI passes on the first push and that a change to pipeline behav
 
 ## Checks, cheapest first
 
-These are the commands in `.github/workflows/ci.yml`. If that file and this list disagree, the workflow is right: follow it and fix this file in the same PR.
+These are the commands in `.github/workflows/ci.yml` and `.github/workflows/repo-rules.yml`. If that file and this list disagree, the workflow is right: follow it and fix this file in the same PR.
 
 ```bash
 uv run ruff check .
 uv run ruff format --check .
 uv run pre-commit run no-data-files --all-files
+uv run python scripts/check_wording.py   # forbidden wording and files; CI also reads commit messages and PR text
 uv run ty check                      # only errors fail; warnings are tolerated
 uv run pytest -m "not integration and not slow and not network"
 uv run --with catboost==1.2.10 pytest tests/integration \
@@ -22,6 +23,8 @@ uv run --with catboost==1.2.10 pytest tests/integration \
 ```
 
 Run all of them for every push, including docs-only changes to code files: the type check and the integration tier are the two that have been skipped and then failed in CI.
+
+`scripts/check.sh` runs all of these except the integration tier, and the Stop hook runs it for you after a turn that changed files. It is the quick subset: the integration tier is still needed before a push.
 
 ## When a check fails
 
