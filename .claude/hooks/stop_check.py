@@ -11,8 +11,9 @@ Rules that keep it from getting in the way:
 
 * **Only when something changed.** The working tree (tracked and new files,
   not ignored ones) is hashed; a tree that already passed, or that is as it
-  was when the session started (recorded by the SessionStart hook, which runs
-  this file with ``--session-start``), is not checked. A question-only turn
+  was when this session started (recorded by the SessionStart hook, which
+  runs this file with ``--session-start`` for new sessions only, not after a
+  resume or a compaction), is not checked. A question-only turn
   therefore costs nothing, and a failure that was there before the session is
   not handed to the agent.
 * **Where the work is.** Sessions on the GPU box start in a worktree but often
@@ -48,18 +49,28 @@ TAIL_LINES = 60
 STATE_FILE = "claude-stop-check.json"
 LOG_FILE = "claude-stop-check.log"
 LOCK_FILE = "claude-stop-check.lock"
+MAX_SESSIONS = 50  # session starts remembered per checkout
+
+
+def _run_git(checkout: Path, *args: str, env: dict[str, str] | None = None) -> tuple[bool, str]:
+    """Run git; (succeeded, output). A git that cannot start or hangs has failed."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(checkout), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False, ""
+    return result.returncode == 0, result.stdout.strip()
 
 
 def _git(checkout: Path, *args: str, env: dict[str, str] | None = None) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(checkout), *args],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-        timeout=120,
-    )
-    return result.stdout.strip() if result.returncode == 0 else ""
+    ok, out = _run_git(checkout, *args, env=env)
+    return out if ok else ""
 
 
 def git_dir(checkout: Path) -> Path | None:
@@ -81,10 +92,11 @@ def tree_hash(checkout: Path) -> str:
             # file edited in the same second the index was written.
             shutil.copy2(index, copy)
         env = {**os.environ, "GIT_INDEX_FILE": str(copy)}
-        # Worktrees of other sessions live under .claude/worktrees; they are
-        # separate checkouts and are looked at on their own.
-        _git(checkout, "add", "-A", "--", ".", ":(exclude).claude/worktrees", env=env)
-        return _git(checkout, "write-tree", env=env)
+        # Worktrees of other sessions (.claude/worktrees) are git-ignored and
+        # so left out; they are separate checkouts, looked at on their own.
+        added, _ = _run_git(checkout, "add", "-A", env=env)
+        # Without a complete `add` the hash would describe an older state.
+        return _git(checkout, "write-tree", env=env) if added else ""
 
 
 def baseline_tree(checkout: Path) -> str:
@@ -114,15 +126,22 @@ def _save_state(path: Path, state: dict) -> None:
     os.replace(temporary, path)
 
 
-def record_session_start(checkout: Path) -> None:
-    """Remember the tree a session starts from, so only later changes are checked."""
+def record_session_start(checkout: Path, session: str) -> None:
+    """Remember the tree a session starts from, so only later changes are checked.
+
+    Kept per session: another session starting in the same checkout must not
+    make this one's unfinished edits look like the starting point.
+    """
     folder = git_dir(checkout)
     tree = tree_hash(checkout)
     if folder is None or not tree:
         return
     with _locked(folder):
         state = load_state(folder / STATE_FILE)
-        state["start"] = tree
+        starts = {k: v for k, v in dict(state.get("starts") or {}).items() if k != session}
+        starts = dict(list(starts.items())[-(MAX_SESSIONS - 1) :])
+        starts[session] = tree
+        state["starts"] = starts
         _save_state(folder / STATE_FILE, state)
 
 
@@ -165,7 +184,7 @@ def run_checks(checkout: Path, log: Path) -> bool:
     return result.returncode == 0
 
 
-def review(checkout: Path, new_turn: bool, runner=run_checks) -> tuple[str, str]:
+def review(checkout: Path, new_turn: bool, runner=run_checks, session: str = "") -> tuple[str, str]:
     """Check one checkout. Returns (outcome, message).
 
     Outcomes: ``ok`` (nothing to do or checks pass), ``block`` (send the agent
@@ -175,16 +194,19 @@ def review(checkout: Path, new_turn: bool, runner=run_checks) -> tuple[str, str]
     if folder is None or not (checkout / "scripts" / "check.sh").is_file():
         return "ok", ""
     with _locked(folder):
-        return _review_locked(checkout, folder, new_turn, runner)
+        return _review_locked(checkout, folder, new_turn, runner, session)
 
 
-def _review_locked(checkout: Path, folder: Path, new_turn: bool, runner) -> tuple[str, str]:
+def _review_locked(
+    checkout: Path, folder: Path, new_turn: bool, runner, session: str
+) -> tuple[str, str]:
     state_path = folder / STATE_FILE
     state = load_state(state_path)
     tree = tree_hash(checkout)
     if not tree:
-        return "ok", ""
-    known = {state.get("passed"), state.get("start")} - {None, ""}
+        return "warn", f"The fast checks did not run in {checkout}: git could not read its files."
+    start = dict(state.get("starts") or {}).get(session)
+    known = {state.get("passed"), start} - {None, ""}
     if tree in (known or {baseline_tree(checkout)}):
         return "ok", ""
     if not (checkout / ".venv").is_dir():
@@ -200,7 +222,7 @@ def _review_locked(checkout: Path, folder: Path, new_turn: bool, runner) -> tupl
         )
     log = folder / LOG_FILE
     if runner(checkout, log):
-        _save_state(state_path, {"passed": tree, "start": state.get("start", "")})
+        _save_state(state_path, {"passed": tree, "starts": state.get("starts") or {}})
         return "ok", ""
     lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
     tail = "\n".join(lines[-TAIL_LINES:])
@@ -231,14 +253,15 @@ def main() -> int:
     if os.environ.get("SYNTHDATA_SKIP_STOP_CHECK") == "1":
         return 0
     project_dir = Path(os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or ".")
+    session = str(event.get("session_id") or "")
     if "--session-start" in sys.argv[1:]:
         for checkout in candidate_checkouts(project_dir):
-            record_session_start(checkout)
+            record_session_start(checkout, session)
         return 0
     new_turn = not event.get("stop_hook_active", False)
     warnings = []
     for checkout in candidate_checkouts(project_dir):
-        outcome, message = review(checkout, new_turn)
+        outcome, message = review(checkout, new_turn, session=session)
         if outcome == "block":
             print(json.dumps({"decision": "block", "reason": message}))
             return 0

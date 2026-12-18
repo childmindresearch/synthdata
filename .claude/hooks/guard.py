@@ -22,7 +22,8 @@ Guarded files, in any checkout or worktree of this repository:
 * asks the person first: everything else under ``tests/``.
 
 Both file rules also apply to shell commands that plainly write a file
-(a redirection, ``sed -i``, ``tee``, ``mv``, ``rm``, ``git checkout -- path``).
+(a redirection, ``sed -i``, ``tee``, ``mv``, ``rm``, ``cp``,
+``git checkout -- path``).
 
 Why this exists next to the deny rules in the settings file: a deny rule
 matches the command text from its start, so ``git -C . push --force`` or
@@ -77,22 +78,36 @@ _CHECKED_PROGRAMS = {"git", "gh", "eval"} | _SHELLS
 _GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 _SEPARATORS = set("();|&\n")
 # Programs that change the files named on their command line.
-_FILE_WRITERS = {"tee", "mv", "rm", "truncate"}
+_FILE_WRITERS = {"tee", "mv", "rm", "truncate", "touch"}
+# Programs that write only their last argument.
+_DESTINATION_WRITERS = {"cp", "install", "ln"}
 _MERGE_REASON = "Merging a pull request is the maintainer's step, not an agent's."
 
 
 def _strip_heredocs(command: str) -> str:
-    """Drop the bodies of here-documents: they are text, not commands."""
+    """Drop the bodies of here-documents: they are text, not commands.
+
+    A body fed to a shell (``bash <<EOF``) is a script and is kept. A ``<<``
+    with no closing line (a here-string, a bit shift) drops nothing.
+    """
+    command = re.sub(r"\\\n", " ", command)  # a line continued with a backslash
     lines = command.split("\n")
     kept: list[str] = []
-    waiting: list[str] = []
-    for line in lines:
-        if waiting:
-            if line.strip() == waiting[0]:
-                waiting.pop(0)
-            continue
+    index = 0
+    while index < len(lines):
+        line = lines[index]
         kept.append(line)
-        waiting = [m.group(1) for m in re.finditer(r"<<-?\s*['\"]?([A-Za-z_][\w-]*)['\"]?", line)]
+        index += 1
+        for match in re.finditer(r"(?<!<)<<(?!<)-?\s*['\"]?([A-Za-z_][\w-]*)['\"]?", line):
+            closing = next(
+                (n for n in range(index, len(lines)) if lines[n].strip() == match.group(1)), None
+            )
+            if closing is None:
+                continue
+            feeds_shell = re.search(r"(^|[\s;|&(/])(bash|sh|zsh|dash)\b[^|;&]*<<", line)
+            if feeds_shell:
+                kept.extend(lines[index:closing])
+            index = closing + 1
     return "\n".join(kept)
 
 
@@ -146,9 +161,12 @@ def _strip_prefixes(words: list[str]) -> list[str]:
                 index += 1
             if index == len(words):
                 # No checked program follows: keep what the wrapper runs, for
-                # the file rules (`sudo rm ...`, `xargs rm ...`).
-                rest = [w for w in words[1:] if not w.startswith("-")]
-                return rest
+                # the file rules (`sudo rm ...`, `timeout 5 rm ...`).
+                rest = words[1:]
+                for position, word in enumerate(rest):
+                    if _basename(word) in _FILE_WRITERS | _DESTINATION_WRITERS | {"sed", "dd"}:
+                        return rest[position:]
+                return [w for w in rest if not w.startswith("-")]
             words = words[index:]
         else:
             break
@@ -208,11 +226,13 @@ def _check_git(words: list[str], cwd: str | None, frozen_checked_out: bool) -> s
 
 def _check_gh(words: list[str]) -> str | None:
     args = [word for word in words[1:] if not word.startswith("-")]
-    if any(pair == ("pr", "merge") for pair in zip(args, args[1:], strict=False)):
+    # `merge` within two words of `pr` allows for an option value in between
+    # (`gh pr --repo o/r merge 12`).
+    if "pr" in args and "merge" in args[args.index("pr") + 1 :][:2]:
         return _MERGE_REASON
     if "api" in args:
         joined = " ".join(words[1:])
-        if "mergePullRequest" in joined:
+        if re.search(r"mergePullRequest|enablePullRequestAutoMerge", joined):
             return _MERGE_REASON
         writes = re.search(r"(-X\s*|--method[ =])(PUT|POST)", joined, re.IGNORECASE)
         if writes and re.search(r"pulls/[^/\s]+/merge\b", joined):
@@ -220,16 +240,31 @@ def _check_gh(words: list[str]) -> str | None:
     return None
 
 
-def written_paths(command: str) -> list[str]:
+def _shell_script(words: list[str]) -> str | None:
+    """The command string of ``bash -c '...'`` (also ``-lc``, ``-ce``), if any."""
+    for index, word in enumerate(words[1:-1], start=1):
+        if re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", word):
+            return words[index + 1]
+    return None
+
+
+def written_paths(command: str, _depth: int = 0) -> list[str]:
     """Paths a command line plainly writes: redirection targets and the
-    arguments of ``sed -i``, ``tee``, ``mv``, ``rm``, ``truncate`` and of
-    ``git checkout/restore/rm/mv``. Other ways of writing a file (a script, an
-    editor) are not seen; the Edit rules in the settings file and review cover
-    those.
+    arguments of ``sed -i``, ``tee``, ``mv``, ``rm``, ``cp`` and the like, and
+    of ``git checkout/restore/rm/mv``. Other ways of writing a file (a script,
+    an editor) are not seen; the Edit rules in the settings file and review
+    cover those.
     """
     text = _strip_heredocs(command)
-    unquoted = re.sub(r"'[^']*'|\"[^\"]*\"", " ", text)
-    paths = [m.group(1) for m in re.finditer(r"(?<![<>&\d])\d?>>?\|?\s*([^\s;|&()<>]+)", unquoted)]
+
+    def mask(match: re.Match[str]) -> str:
+        # A quoted string is text, unless it is the target of a redirection.
+        before = text[: match.start()].rstrip()
+        return match.group(0) if before.endswith(">") else " "
+
+    visible = re.sub(r"'[^']*'|\"[^\"]*\"", mask, text)
+    target = r"(?<![<>\d])\d?>>?\|?\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s;|&()<>'\"]+))"
+    paths = [next(g for g in m.groups() if g) for m in re.finditer(target, visible)]
     try:
         commands = split_commands(text)
     except ValueError:
@@ -242,12 +277,22 @@ def written_paths(command: str) -> list[str]:
         args = [w for w in words[1:] if not w.startswith("-")]
         if program in _FILE_WRITERS:
             paths.extend(args)
+        elif program in _DESTINATION_WRITERS:
+            paths.extend(args[-1:])
+        elif program == "dd":
+            paths.extend(w[3:] for w in words[1:] if w.startswith("of="))
         elif program == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", w) for w in words[1:]):
             paths.extend(args[1:])
         elif program == "git":
             subcommand, git_args, _ = _git_parts(words)
             if subcommand in {"checkout", "restore", "rm", "mv"}:
                 paths.extend(w for w in git_args if not w.startswith("-"))
+        elif program in _SHELLS and _depth < 3:
+            script = _shell_script(words)
+            if script:
+                paths.extend(written_paths(script, _depth + 1))
+        elif program == "eval" and _depth < 3:
+            paths.extend(written_paths(" ".join(words[1:]), _depth + 1))
     return paths
 
 
@@ -284,10 +329,9 @@ def check_command(command: str, cwd: str | None = None, _depth: int = 0) -> str 
         elif program == "gh":
             reason = _check_gh(words)
         elif program in _SHELLS and _depth < 3:
-            for index, word in enumerate(words[1:-1], start=1):
-                if re.fullmatch(r"-[A-Za-z]*c", word):
-                    reason = check_command(words[index + 1], cwd, _depth + 1)
-                    break
+            script = _shell_script(words)
+            if script:
+                reason = check_command(script, cwd, _depth + 1)
         elif program == "eval" and _depth < 3:
             reason = check_command(" ".join(words[1:]), cwd, _depth + 1)
         if reason:
@@ -297,7 +341,7 @@ def check_command(command: str, cwd: str | None = None, _depth: int = 0) -> str 
 
 def _toplevel(path: Path) -> Path | None:
     """The checkout that holds ``path``: the nearest parent with a ``.git`` entry."""
-    for parent in path.parents:
+    for parent in (path, *path.parents):
         if (parent / ".git").exists():
             return parent
     return None
@@ -320,18 +364,26 @@ def _common_dir(checkout: Path) -> str:
 def classify_path(relative: str) -> str | None:
     """ "deny", "ask" or None for a path relative to the repository root.
 
-    Case is ignored, because macOS file systems ignore it too.
+    Case is ignored, because macOS file systems ignore it too. A folder counts
+    like the guarded files in or below it (``rm -r tests``, ``mv .claude x``).
     """
-    lowered = relative.lower().rstrip("/")
-    if "__pycache__" in lowered or ".pytest_cache" in lowered:
+    lowered = relative.lower().strip("/")
+    if lowered in {"", "."}:
+        return "deny"
+
+    def matches(patterns: tuple[str, ...]) -> bool:
+        return any(
+            fnmatch.fnmatchcase(lowered, pattern.lower())
+            or pattern.lower().startswith(lowered + "/")
+            for pattern in patterns
+        )
+
+    if matches(DENY_PATHS):
+        return "deny"
+    # Caches pytest and Python write next to the tests are not tests.
+    if {"__pycache__", ".pytest_cache"} & set(lowered.split("/")):
         return None
-    for patterns, decision in ((DENY_PATHS, "deny"), (ASK_PATHS, "ask")):
-        for pattern in patterns:
-            pattern = pattern.lower()
-            # A folder itself counts like the files in it (`rm -r tests`).
-            if fnmatch.fnmatchcase(lowered, pattern) or lowered == pattern.removesuffix("/*"):
-                return decision
-    return None
+    return "ask" if matches(ASK_PATHS) else None
 
 
 def check_path(
@@ -341,8 +393,12 @@ def check_path(
 
     Only files in a checkout or worktree of this repository are guarded.
     """
-    path = Path(file_path.replace("\\", "/")).expanduser()
-    path = (path if path.is_absolute() else Path(cwd or Path.cwd()) / path).resolve()
+    try:
+        path = Path(file_path.replace("\\", "/")).expanduser()
+        path = (path if path.is_absolute() else Path(cwd or Path.cwd()) / path).resolve()
+    except (OSError, RuntimeError, ValueError):
+        # Not a path this machine can resolve (`~nouser/x`): nothing to guard.
+        return None
     checkout = _toplevel(path)
     if checkout is None:
         return None
@@ -392,7 +448,10 @@ def main() -> int:
         event = json.load(sys.stdin)
     except ValueError:
         return 0
-    result = decide(event, Path(__file__).resolve().parents[2])
+    try:
+        result = decide(event, Path(__file__).resolve().parents[2])
+    except Exception as error:  # noqa: BLE001 - a broken guard must not wave calls through
+        result = ("ask", f"The guard hook failed on this call ({error!r}); approve it by hand.")
     if result:
         decision, reason = result
         answer = {

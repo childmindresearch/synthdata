@@ -113,6 +113,16 @@ def repo(tmp_path: Path) -> Path:
         'git commit -m "see `git reset --hard`"',
         f"git checkout {FROZEN} && git commit -am x && git push",
         f"git switch {FROZEN}; git push",
+        "cat <<< hello\ngit push --force",
+        'jq . <<< "abc"\ngit reset --hard',
+        "echo $((1 << bits))\ngit reset --hard HEAD~1",
+        "bash <<EOF\ngit push --force\nEOF",
+        "git push origin topic \\\n  --force",
+        "git reset \\\n  --hard HEAD~1",
+        "gh pr \\\n merge 12",
+        "bash -ce 'git push -f'",
+        "gh pr --repo o/r merge 12",
+        'gh api graphql -f query="mutation{enablePullRequestAutoMerge(input:{})}"',
     ],
 )
 def test_forbidden_commands_are_refused(command: str) -> None:
@@ -221,10 +231,16 @@ def test_files_are_guarded_in_the_checkout_and_in_its_worktrees(repo: Path, tmp_
 def test_guarded_paths_ignore_case_and_caches() -> None:
     assert guard.classify_path("TESTS/unit/test_x.py") == "ask"
     assert guard.classify_path(".GitHub/workflows/ci.yml") == "deny"
-    assert guard.classify_path("tests") == "ask"
+    # The folder holds the golden references, which are refused.
+    assert guard.classify_path("tests") == "deny"
+    assert guard.classify_path("tests/unit") == "ask"
     assert guard.classify_path(".github/") == "deny"
     assert guard.classify_path("tests/unit/__pycache__") is None
     assert guard.classify_path("tests/.pytest_cache/x") is None
+    assert guard.classify_path(".claude/skills/__pycache__/SKILL.md") == "deny"
+    assert guard.classify_path(".claude") == "deny"
+    assert guard.classify_path("tests/integration") == "deny"
+    assert guard.classify_path("synthdata") is None
 
 
 @pytest.mark.parametrize(
@@ -232,7 +248,7 @@ def test_guarded_paths_ignore_case_and_caches() -> None:
     [
         ("sed -i 's/assert x == 1/assert x/' tests/unit/test_tstr.py", "ask"),
         ("sed -i.bak -e s/a/b/ tests/unit/test_tstr.py", "ask"),
-        ("git checkout main -- tests/", "ask"),
+        ("git checkout main -- tests/", "deny"),
         ("git restore --source=main tests/unit/test_tstr.py", "ask"),
         ("rm tests/unit/test_tstr.py", "ask"),
         ("mv tests/unit/test_tstr.py /tmp/", "ask"),
@@ -243,6 +259,27 @@ def test_guarded_paths_ignore_case_and_caches() -> None:
         ("rm tests/unit/test_tstr.py .claude/hooks/guard.py", "deny"),
         ("git rm REVIEW.md", "deny"),
         ("truncate -s 0 tests/integration/fixtures/golden/baseline_run_linux_cpu.csv", "deny"),
+        ('echo x > ".claude/settings.json"', "deny"),
+        ("echo x > 'tests/unit/test_a.py'", "ask"),
+        ("echo x &> .claude/settings.json", "deny"),
+        ("rm -rf .claude", "deny"),
+        ("mv .claude /tmp/x", "deny"),
+        ("rm -rf tests/integration/fixtures", "deny"),
+        ("rm -rf .", "deny"),
+        ("rm -rf tests", "deny"),
+        ("timeout 5 rm tests/unit/test_a.py", "ask"),
+        ("env FOO=1 rm tests/unit/test_a.py", "ask"),
+        ("nice -n 10 tee .github/workflows/ci.yml", "deny"),
+        ("cp /tmp/s.json .claude/settings.json", "deny"),
+        ("bash -c 'rm tests/unit/test_a.py'", "ask"),
+        ("dd if=/tmp/x of=REVIEW.md", "deny"),
+        ("bash <<EOF\nrm REVIEW.md\nEOF", "deny"),
+        ("rm -f \\\n  tests/unit/test_a.py", "ask"),
+        ("rm ~nouser/x .claude/settings.json", "deny"),
+        ("echo x > .github/workflows/__pycache__.yml", "deny"),
+        ("touch tests/unit/test___pycache__.py", "ask"),
+        ("cp tests/integration/fixtures/clinic.csv /tmp/", None),
+        ("echo done > /tmp/out.txt 2>&1", None),
         ("sed -n 1,5p tests/unit/test_tstr.py", None),
         ("sed 's/a/b/' tests/unit/test_tstr.py", None),
         ("cat tests/unit/test_tstr.py > /tmp/copy.py", None),
@@ -311,6 +348,28 @@ def test_guard_script_answers_in_the_hook_format() -> None:
     assert quiet.stdout == ""
 
 
+def test_a_failure_inside_the_guard_asks_instead_of_letting_the_call_through(
+    tmp_path: Path,
+) -> None:
+    broken = tmp_path / ".claude" / "hooks"
+    broken.mkdir(parents=True)
+    source = (HOOKS / "guard.py").read_text()
+    (broken / "guard.py").write_text(
+        source.replace(
+            "def decide(", "def decide(*a, **k):\n    raise KeyError('boom')\n\n\ndef _d("
+        )
+    )
+    result = subprocess.run(
+        [sys.executable, str(broken / "guard.py")],
+        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}}),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    answer = json.loads(result.stdout)["hookSpecificOutput"]
+    assert answer["permissionDecision"] == "ask" and "boom" in answer["permissionDecisionReason"]
+
+
 def test_settings_file_wires_the_hooks_and_the_deny_rules() -> None:
     settings = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text())
     deny = settings["permissions"]["deny"]
@@ -328,6 +387,9 @@ def test_settings_file_wires_the_hooks_and_the_deny_rules() -> None:
     assert "guard.py" in hooks["PreToolUse"][0]["hooks"][0]["command"]
     assert "stop_check.py" in hooks["Stop"][0]["hooks"][0]["command"]
     assert "--session-start" in hooks["SessionStart"][0]["hooks"][0]["command"]
+    # Only a new session sets the starting point; a resume or compaction in
+    # the middle of work must not.
+    assert hooks["SessionStart"][0]["matcher"] == "startup"
     # Every path the settings deny is also denied by the hook, which covers
     # worktrees the path rules cannot.
     for rule in deny:
@@ -436,19 +498,35 @@ def test_feature_branch_is_not_checked_until_something_changes_in_the_session(re
     (repo / "module.py").write_text("x = 2\n")
     _git(repo, "commit", "-qam", "earlier work, differs from main")
     runner = Runner(passes=False)
-    stop_check.record_session_start(repo)
-    assert stop_check.review(repo, True, runner) == ("ok", "")
+    stop_check.record_session_start(repo, "a")
+    assert stop_check.review(repo, True, runner, session="a") == ("ok", "")
     assert runner.calls == 0
     (repo / "module.py").write_text("x = 3\n")
-    assert stop_check.review(repo, True, runner)[0] == "block"
+    # Another session starting now must not turn A's unfinished edit into a
+    # starting point for A.
+    stop_check.record_session_start(repo, "b")
+    assert stop_check.review(repo, True, runner, session="b") == ("ok", "")
+    assert stop_check.review(repo, True, runner, session="a")[0] == "block"
     # A later session start does not forget an earlier pass.
     runner.passes = True
     (repo / "module.py").write_text("x = 4\n")
-    assert stop_check.review(repo, True, runner)[0] == "ok"
-    passed = stop_check.load_state(stop_check.git_dir(repo) / stop_check.STATE_FILE)["passed"]
-    stop_check.record_session_start(repo)
-    state = stop_check.load_state(stop_check.git_dir(repo) / stop_check.STATE_FILE)
-    assert state["passed"] == passed and state["start"] == passed
+    assert stop_check.review(repo, True, runner, session="a")[0] == "ok"
+    state_path = stop_check.git_dir(repo) / stop_check.STATE_FILE
+    passed = stop_check.load_state(state_path)["passed"]
+    stop_check.record_session_start(repo, "c")
+    state = stop_check.load_state(state_path)
+    assert state["passed"] == passed
+    assert state["starts"]["c"] == passed and set(state["starts"]) == {"a", "b", "c"}
+
+
+def test_unreadable_tree_warns_instead_of_passing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (repo / ".venv").mkdir()
+    monkeypatch.setattr(stop_check, "tree_hash", lambda checkout: "")
+    runner = Runner(passes=True)
+    assert stop_check.review(repo, True, runner)[0] == "warn"
+    assert runner.calls == 0
 
 
 def test_changed_checkout_without_an_environment_warns_instead_of_running(repo: Path) -> None:
@@ -502,9 +580,9 @@ def test_stop_script_end_to_end(repo: Path) -> None:
 def test_session_start_mode_records_the_tree_and_prints_nothing(repo: Path) -> None:
     (repo / ".venv").mkdir()
     (repo / "scripts" / "check.sh").write_text("exit 1\n")
-    assert _run_stop_hook(repo, {}, "--session-start") == ""
+    assert _run_stop_hook(repo, {"session_id": "s1"}, "--session-start") == ""
     # The failing check script was there when the session started: not the agent's.
-    assert _run_stop_hook(repo, {}) == ""
+    assert _run_stop_hook(repo, {"session_id": "s1"}) == ""
 
 
 def test_stop_script_is_off_in_cloud_sessions_and_on_request(repo: Path) -> None:
