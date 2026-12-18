@@ -83,7 +83,7 @@ Two generators with a differential privacy guarantee, MST and AIM. They are off 
 - Every dataset released from the same rows spends its own epsilon, replicates included. A run logs a warning when `n_replicates` is above 1 and when `delta` is above 1 divided by the square of the training rows.
 - **Not repeatable.** The library's noise takes no seed, so two runs of the same settings differ. These models are therefore not part of the golden reference.
 - **Pinned to a pre-release build of OpenDP** (`0.16.0a20261213001`): the stable releases up to 0.16.0 stop with "insufficient budget for query" on most tables of more than about ten columns (a rounding error in the library's bookkeeping that raises instead of overspending). The pin moves to the first stable release that passes the new tests.
-- Run time grows faster than the square of the number of columns. Measured on generated tables on the Linux GPU box (v0.51.0): MST 6 minutes at 60 columns and 38 minutes at 120; AIM 39 minutes at 30 columns and not finished after two hours at 60. Time a run before planning on a wide table.
+- Run time grows faster than the square of the number of columns. Measured on generated tables on the Linux GPU box (v0.51.0): MST 6 minutes at 60 columns, 38 minutes at 120 and 5.2 hours with 69 GB of RAM at 240; AIM 39 minutes at 30 columns and not finished after two hours at 60. Time a run before planning on a wide table.
 - New tests with the real mechanisms in `tests/integration/test_dp_generators.py` (`-m slow`, run by `scripts/scheduled_tests.sh`). The Hepatitis schema does not have the new fields yet.
 - Why this implementation, every difference from the papers, and what the guarantee does not cover are in [docs/verification.md](docs/verification.md), row "mst, aim".
 
