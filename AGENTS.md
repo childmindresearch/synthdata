@@ -83,3 +83,14 @@ Break any of these and results are invalid even if every test runs. When you cha
 - Never force-push or rewrite history on a shared branch, since others add commits to PR branches; bring a branch up to date by merging `main`. Never modify `feat/final-release-evaluation` (old refactor, kept only as reference).
 - Describe what a reader would see change, state the assumptions behind the change, and link the verification.md row for metric or generator changes.
 - Every PR bumps `version` in `pyproject.toml` (and the `synthdata` entry in `uv.lock`) and adds an entry to [CHANGELOG.md](CHANGELOG.md): minor for new features, changed results or config edits users must make, patch for fixes that don't. The entry says what users see change, which config keys or output files moved, and whether a new experiment id or golden re-record is needed.
+
+## Guardrails
+
+Some rules above are enforced, so a slip is stopped instead of found later. When you change a rule, change its guard in the same PR.
+
+- `scripts/check_wording.py` fails on wording that says where the target dataset comes from and on build scripts of the simulated data, in files, paths, commit messages and PR text (CI job "Repository rules", the pre-commit and commit-msg hooks, `scripts/check.sh`). Never write the forbidden term out, not even in a check or a test. A commit message cannot be fixed after a push, so run `uv run pre-commit install` once per clone. Private terms for one machine go in the git-ignored `.repo-rules-local.txt`.
+- `.claude/settings.json` and `.claude/hooks/guard.py` refuse forced pushes, any push to `feat/final-release-evaluation`, `git reset --hard` and merging a PR. Do not look for another spelling: ask the maintainer.
+- Agents do not edit the files that check their work: `.claude/` settings, hooks and skills, `.github/`, `.pre-commit-config.yaml`, `REVIEW.md`, `scripts/check.sh`, `scripts/check_wording.py` and the golden references (re-record those with the command under Commands). Editing anything else under `tests/` asks the person first. If a test looks wrong, say why and let the person decide; never skip or loosen it to get a pass.
+- `scripts/check.sh` runs the fast checks (ruff, wording, data files, ty, unit tests). The Stop hook runs it when a turn ends with changed files and sends you back if it fails, at most three times a turn. It does not replace the `verify` skill before a push.
+- A new metric starts with its tests: write the known-answer and property tests against the reference (paper formula, library, or an independent computation), have the person review them, then write the code until they pass. A metric whose tests were written to fit its output has not been verified.
+- `REVIEW.md` tells `/code-review` what counts as a real finding here.

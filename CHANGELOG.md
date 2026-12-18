@@ -4,6 +4,23 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.51.2 (2026-12-18)
+
+Guardrails for people and coding agents working on the repository. Nothing in the pipeline changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.
+
+### Added
+
+- **A check for forbidden wording and files** (`scripts/check_wording.py`). It fails when a file, a path, a commit message or a pull request's title or text says where the target dataset comes from, or when a build script of the simulated data is committed. It runs in a new CI workflow ("Repository rules", also when a pull request's text is edited), as pre-commit and commit-msg hooks, and in `scripts/check.sh`. A machine can add private terms in the git-ignored `.repo-rules-local.txt`.
+- **`scripts/check.sh`**, the fast checks in one command: ruff, the wording and data-file checks, the type check and the unit tests. The integration tier, and the GPU and golden checks, are unchanged and still needed before a push.
+- **Claude Code settings and hooks** (`.claude/settings.json`, `.claude/hooks/`). Forced pushes, pushes to `feat/final-release-evaluation`, `git reset --hard` and merging a pull request are refused. Agents cannot edit the files that check their work (agent settings, hooks and skills, CI, the check scripts, the pre-commit config, the review rules, the golden references), and an edit to any other test asks the person first. When an agent's turn ends with changed files, `scripts/check.sh` runs and the agent is sent back to fix a failure. These apply to Claude Code sessions started in a clone; CI remains the check for everything else.
+- **`.github/CODEOWNERS`**: changes to agent settings, CI, tests, the check scripts, `REVIEW.md` and `AGENTS.md` request the maintainer's review.
+- **`REVIEW.md`**: what a code review should treat as a real finding here (leakage, unbalanced weights, undocumented deviations, hidden data problems, exposed sensitive content, weakened checks), with other remarks capped at five.
+- **AGENTS.md, "Guardrails"**: the above in short, and the rule that a new metric's tests against its reference are written and reviewed before its code.
+
+### Changed
+
+- `uv run pre-commit install` now also installs the commit-msg hook. Run it again in an existing clone.
+- ruff and ty also cover `.claude/hooks/`.
 ## 0.51.1 (2026-12-18)
 
 Documentation for coding agents only. No code, config key, output file or result changes; no new experiment id or golden re-record is needed.
