@@ -14,6 +14,7 @@ RUNNER = Path(__file__).resolve().parents[2] / "envs" / "opendp" / "run_opendp.p
 
 def _runner():
     spec = importlib.util.spec_from_file_location("run_opendp", RUNNER)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
