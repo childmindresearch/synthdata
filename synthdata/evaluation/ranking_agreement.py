@@ -841,6 +841,15 @@ def run_ranking_agreement(
         # holds, and that lowers the agreement (docs/verification.md).
         tasks[f"{RESPLIT_PREFIX}{i}"] = (reference_df, reference_groups, seed + 1 + i, False, True)
     for name, syn_df in synthetic_datasets.items():
+        missing = [c for c in train_df.columns if c not in syn_df.columns]
+        if missing:
+            # The output checks report the columns; the other datasets keep their tables.
+            logger.warning(
+                "[ranking agreement] %s is left out: it lacks %d of the real columns",
+                name,
+                len(missing),
+            )
+            continue
         groups = None
         if patient_ids is not None and split_replicate_name(name)[0] == baseline_name("train_copy"):
             groups = copy_patient_groups(syn_df, train_df, patient_ids)
