@@ -1,16 +1,18 @@
 """Full-generator end-to-end run, for a GPU workstation (``-m slow``).
 
-Enables every SynthCity plugin plus TabPFN and TabPFGen on the clinic fixture
-with HPO on. Needs the ``tabpfn`` extra and TabPFN model access (a TabPFN
+Enables every SynthCity plugin plus TabPFN on the clinic fixture with HPO on
+(TabPFGen is off in every config, as its output is near-copies of training
+rows, and is not run here; TabularARGN, CDTD and the differentially private
+generators have their own slow tests). Needs the ``tabpfn`` extra and TabPFN model access (a TabPFN
 token in the repository's ``.env``). Not run in CI:
 
     uv run --with catboost==1.2.10 pytest tests/integration/test_full_generators.py -m slow
 
-Fourteen generators with three search trials each on 140 train rows do not
+Twelve generators with three search trials each on 140 train rows do not
 all come out whole, and the pipeline is built to say so instead of stopping:
 a class a model never makes stays short (``generation.match_class_prior``),
 and a search without a passing trial gives no tuned model. The tests
-therefore do not ask for 26 perfect datasets. They ask that every generator
+therefore do not ask for 20 perfect datasets. They ask that every generator
 ran, that every shortfall is recorded where the manual says it is, and that
 everything that was scored has the metrics the pipeline reports today.
 """
@@ -37,10 +39,9 @@ TABPFN = [
     "tabpfn_standard_imputed",
     "tabpfn_custom_imputed",
 ]
-TABPFGEN = ["tabpfgen_standard", "tabpfgen_custom"]
-UNTUNED = [*SYNTHCITY, *TABPFN, *TABPFGEN]
+UNTUNED = [*SYNTHCITY, *TABPFN]
 #: Models with a search; TabPFN's unsupervised generator has none.
-SEARCHED = [*SYNTHCITY, *TABPFGEN]
+SEARCHED = SYNTHCITY
 BASELINES = ["baseline_marginals__rep1", "baseline_train_copy__rep1"]
 
 OVERRIDES = {
@@ -53,17 +54,10 @@ OVERRIDES = {
             "variants": ["standard", "custom"],
             "data_variants": ["raw", "imputed"],
         },
-        "tabpfgen": {
-            "enabled": True,
-            "variants": ["standard", "custom"],
-            "standard_params": {},
-            "custom_params": {"n_sgld_steps": 200, "sgld_noise_scale": 0.1},
-        },
         "hpo": {
             "n_trials": 3,
             "epoch_ranges": {name: [10, 50, 10] for name in ("ctgan", "tvae", "adsgan", "rtvae")}
-            | {"pategan": [1, 5, 1], "tabpfgen_standard": [100, 200, 100]}
-            | {"tabpfgen_custom": [100, 200, 100]},
+            | {"pategan": [1, 5, 1]},
             "final_n_iter_override": 50,
         },
     },
@@ -78,7 +72,6 @@ OVERRIDES = {
 def full_run(tmp_path_factory):
     pytest.importorskip("catboost", reason="RefiDiff imputation needs catboost")
     pytest.importorskip("tabpfn", reason="needs the tabpfn extra: uv sync --extra tabpfn")
-    pytest.importorskip("tabpfgen", reason="needs the tabpfn extra: uv sync --extra tabpfn")
     return run_full_pipeline(new_run(tmp_path_factory, "full", overrides=OVERRIDES))
 
 
@@ -107,9 +100,9 @@ def _checks(run) -> pd.DataFrame:
 def test_every_generator_produced_valid_output(full_run):
     synthetic = full_run.synthetic()
     tuned = {f"{m}_hpo" for m in SEARCHED}
-    # Every untuned model, and a tuned one for every search with a passing trial.
-    assert set(_evaluated(full_run)) <= set(synthetic)
-    assert set(synthetic) <= set(_datasets([*UNTUNED, *tuned]))
+    # Every untuned model, and a tuned one only for a search with a passing trial.
+    assert sorted(synthetic) == _evaluated(full_run)
+    assert _without_passing_trial(full_run) <= tuned
     n_samples = full_run.cfg.generation.n_samples
     sampling = pd.read_csv(full_run.generation_dir / "diagnostics" / "class_sampling.csv")
     assert set(sampling["model"]) == set(synthetic)
