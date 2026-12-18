@@ -257,12 +257,9 @@ class TestBootstrap:
         np.testing.assert_allclose(draws["span"], full["span"])
         np.testing.assert_allclose(draws["utility"]["fresh"], full["utility"]["fresh"])
         assert not np.allclose(draws["utility"]["clean"], full["utility"]["clean"])
-        # anchored = 1 - (value - copy) / span for a lower-is-better metric,
-        # so with the value fixed, (1 - anchored) * span + copy's draw is the
-        # table value; the copy's draw is recovered from the fresh dataset's
-        # in the full run only up to its own noise, so check through the
-        # copy's point value being the only moving part left: the product
-        # (1 - anchored) * span has the spread of the copy's draws alone.
+        # anchored = 1 - (value - copy) / span for a lower-is-better metric, so
+        # (1 - anchored) * span = value - copy. With the value fixed, only the
+        # copy's draws move it; resampled, the value's own noise adds to that.
         fixed = (1 - draws["utility"]["clean"]) * draws["span"][GAP]
         moving = (1 - full["utility"]["clean"]) * full["span"][GAP]
         assert fixed.std() < moving.std()
@@ -297,3 +294,34 @@ def test_run_tstr_evaluation_fits_one_size_matched_reference(make_dataset):
     assert all_rows["reference"].kappa == pytest.approx(whole.kappa, abs=1e-12)
     table = build_tstr_table(result)
     assert table.loc["half", "trtr_kappa"] == pytest.approx(expected.kappa, abs=1e-12)
+
+
+def test_a_failed_reference_fit_costs_the_gap_only(make_dataset, monkeypatch, caplog):
+    """The reference is one fit for the whole run. When it fails, the
+    datasets keep their TSTR and TSTS and the gap columns are left out."""
+    from synthdata.evaluation import custom_eval
+
+    frame = _draw(300, 7).rename(columns={"y": "target"})
+    dataset = make_dataset(df=frame)
+    dataset.train_imputed_df, dataset.test_imputed_df = dataset.train_df, dataset.test_df
+
+    def boom(*args, **kwargs):
+        raise ValueError("no reference rows")
+
+    monkeypatch.setattr(custom_eval, "size_matched_real_rows", boom)
+    with caplog.at_level("WARNING"):
+        result = run_tstr_evaluation(
+            {"copy": dataset.train_df}, dataset, FrameworkSelectionConfig(), 1, 0
+        )
+    assert result["reference"] is None
+    assert "real reference of the transfer gap could not be fitted" in caplog.text
+    table = build_tstr_table(result)
+    assert np.isfinite(table.loc["copy", "tstr_kappa"])
+    assert np.isfinite(table.loc["copy", "tsts_kappa"])
+    assert not set(transfer_gap.GAP_METRICS) & set(table.columns)
+    assert (
+        primary.holdout_rows(
+            np.arange(len(dataset.test_df)), result, None, None, False
+        ).reference_proba
+        is None
+    )

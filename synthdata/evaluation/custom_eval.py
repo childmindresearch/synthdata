@@ -374,7 +374,8 @@ def run_tstr_evaluation(
 
     Returns ``{"scores": {model: TSTRScores}, "tsts": {model: TSTRScores},
     "part_tstr": {model: TSTRScores}, "own_keys": {model: array},
-    "reference": TSTRScores, "classes": [...]}``, or ``{}`` when TSTR is not selected, the target is
+    "reference": TSTRScores or None when its fit failed (logged; the gap is
+    then left out), "classes": [...]}``, or ``{}`` when TSTR is not selected, the target is
     not categorical, or there is no test split. A model whose fit fails is
     logged and left out (its row is NaN in the combined table).
     ``xgb_params`` overrides the classifier's defaults
@@ -410,17 +411,28 @@ def run_tstr_evaluation(
                         "[custom] %s: rows not found in train; its TSTS is split by row", name
                     )
                 groups[name] = found
-    reference = tstr_scores(
-        size_matched_real_rows(train_df, reference_rows, seed, target),
-        test_df,
-        target,
-        dataset.nominal_columns,
-        classes,
-        seeds,
-        ordinal=ordinal,
-        xgb_params=xgb_params,
-        keep_rows=True,
-    )
+    # A failed reference costs the transfer gap only, as a failed model costs
+    # that model only: the datasets' TSTR does not need it.
+    try:
+        reference = tstr_scores(
+            size_matched_real_rows(train_df, reference_rows, seed, target),
+            test_df,
+            target,
+            dataset.nominal_columns,
+            classes,
+            seeds,
+            ordinal=ordinal,
+            xgb_params=xgb_params,
+            keep_rows=True,
+        )
+    except Exception as err:  # noqa: BLE001 -- reported metric; must not stop the evaluation
+        logger.warning(
+            "[custom] the real reference of the transfer gap could not be fitted (%s: %s); "
+            "the transfer gap is left out",
+            type(err).__name__,
+            err,
+        )
+        reference = None
     run = run_per_model(
         functools.partial(dataset_tstr_scores, ordinal=ordinal, xgb_params=xgb_params),
         {
