@@ -561,6 +561,20 @@ class TestRun:
         assert set(result["models"]["dataset"]) == {ra.REAL}
         assert ra.baseline_checks(result) == []
 
+    def test_a_dataset_short_of_a_column_costs_only_itself(self, dataset, monkeypatch):
+        monkeypatch.setattr(ra, "panel", _fast_panel)
+        train = dataset.train_imputed_df
+        result = ra.run_ranking_agreement(
+            {"sound": train, "short_of_a_column": train.drop(columns="d")},
+            dataset,
+            RankingAgreementConfig(ceiling_resamples=1),
+            0,
+            0,
+        )
+        assert "sound" in set(result["agreement"]["dataset"])
+        assert "short_of_a_column" not in set(result["agreement"]["dataset"])
+        assert "short_of_a_column" not in set(result["models"]["dataset"])
+
     def test_off_or_without_what_it_needs(self, dataset):
         off = RankingAgreementConfig(enabled=False)
         assert ra.run_ranking_agreement({}, dataset, off, 10, 0) == {}
