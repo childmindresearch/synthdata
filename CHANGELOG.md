@@ -4,6 +4,18 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.51.1 (2026-12-18)
+
+Documentation for coding agents only. No code, config key, output file or result changes; no new experiment id or golden re-record is needed.
+
+### Changed
+
+- **AGENTS.md** is cut to what the code cannot show: rules with their reasons, the pipeline invariants and the traps that give wrong results without failing a test. Every remaining line was checked against the code.
+  - Removed the Layout and Config sections (module, script and key lists that the code, `pyproject.toml` and the docstrings of `synthdata/config.py` already give, and that had fallen behind: several modules and four CLI commands were missing). Removed three pitfalls that the pipeline enforces or documents itself (the run lock, the opt-in status of `DomiasMIA_prior`, the legacy notebooks note that README.md carries).
+  - The pre-push check commands are no longer repeated: they are listed once, in `.claude/skills/verify/SKILL.md`, and AGENTS.md points there.
+  - Each rule now gives its reason in a sentence, and details that a function's docstring already holds (tier definitions, helper names, how the generation record is built, the functions of `synthdata/layout.py`) are replaced by the name of the place to read. The two statements of "outputs are evidence" are one rule.
+  - Four rules that were in force but not written down here are added: fitted generators are not saved for sharing or taken out of the data environment; a change to a rule, command or trap updates AGENTS.md in the same PR and stale lines are deleted; a branch is brought up to date by merging `main`, not rebasing; column types come only from the variable schema (moved from the removed Config section).
+
 ## 0.51.0 (2026-12-16)
 
 The model-ranking agreement step now also reports whether predictive models rely on the same features when they are trained on a synthetic dataset as when they are trained on real data. It is a reported diagnostic: no metric value, score or rank changes. Evaluation takes longer (see Cost). An existing experiment can be evaluated again under the same id; the golden run does not move, as the combined table is unchanged. Reasons and measurements are in `docs/verification.md`, row "Feature-importance agreement".
