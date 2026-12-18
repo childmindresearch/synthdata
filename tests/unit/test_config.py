@@ -583,7 +583,17 @@ class TestValidate:
 
     @pytest.mark.parametrize(
         ("key", "value"),
-        [("enabled", "yes"), ("tabpfn", 1), ("ceiling_resamples", -1), ("ceiling_resamples", 2.5)],
+        [
+            ("enabled", "yes"),
+            ("tabpfn", 1),
+            ("ceiling_resamples", -1),
+            ("ceiling_resamples", 2.5),
+            ("feature_importance", "yes"),
+            ("importance_repeats", 0),
+            ("importance_repeats", True),
+            ("importance_splits", 0),
+            ("importance_splits", 1.5),
+        ],
     )
     def test_bad_ranking_agreement_settings_raise(self, key, value):
         cfg = self._base_valid()

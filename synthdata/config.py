@@ -827,6 +827,7 @@ class HPOConfig:
     #: only vouches for the default file in the experiment folder.
     best_params_path: str | None = None
     #: Override n_iter for the final "optimized" build of iterative models (None = no override).
+    #: A search without a passing trial gives no tuned model, with or without it.
     final_n_iter_override: int | None = None
 
 
@@ -1291,6 +1292,27 @@ class RankingAgreementConfig:
     #: docs/verification.md). Off by default so that the panel is the same
     #: on every machine unless the config says otherwise.
     tabpfn: bool = False
+    #: Feature-importance agreement (synthdata.evaluation.feature_importance):
+    #: do the panel's models rely on the same features when fitted on a
+    #: synthetic dataset as when fitted on real rows? Permutation importance
+    #: of every panel model (without TabPFN) on the real holdout, compared
+    #: with a top-weighted measure. Reported, not part of the generator
+    #: ranking. Needs ``enabled``. Its cost is one panel fit plus
+    #: ``features x importance_repeats`` predictions of the holdout per panel
+    #: model, for every dataset and for ``2 x importance_splits`` halves of
+    #: the real rows: by far the longest part of the step on a wide table.
+    #: false = skip it; nothing else changes.
+    feature_importance: bool = True
+    #: Times each feature is shuffled; the importance is the mean drop in
+    #: score. More shuffles give steadier importances for more predictions.
+    importance_repeats: int = 5
+    #: Times the real rows are split into two halves that share no patient.
+    #: The agreement of the two halves of a split is the real-against-real
+    #: ceiling, and every dataset is compared with all the halves. More
+    #: splits give a steadier ceiling and steadier values per dataset at the
+    #: cost of two more panel importances each; they never filter or change
+    #: what is measured.
+    importance_splits: int = 5
 
 
 @dataclasses.dataclass
@@ -2358,6 +2380,17 @@ def _validate(cfg: Config) -> None:
             "evaluation.ranking_agreement.ceiling_resamples must be a non-negative integer, "
             f"got {resamples!r}"
         )
+    if not isinstance(agreement.feature_importance, bool):
+        raise ValueError(
+            "evaluation.ranking_agreement.feature_importance must be true or false, "
+            f"got {agreement.feature_importance!r}"
+        )
+    for key in ("importance_repeats", "importance_splits"):
+        value = getattr(agreement, key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(
+                f"evaluation.ranking_agreement.{key} must be a positive integer, got {value!r}"
+            )
     _validate_metric_types(cfg.evaluation)
     negative_weights = {
         k: v

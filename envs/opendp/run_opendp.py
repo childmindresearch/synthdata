@@ -60,6 +60,8 @@ def rho_for(dp, epsilon: float, delta: float) -> float:
 
 #: Check the process's memory mappings every this many model projections.
 MAPPING_CHECK_EVERY = 50
+#: Drop the compiled programs above this many mappings, whatever the kernel allows.
+MAX_MAPPINGS = 30_000
 
 
 def _mapping_count() -> tuple[int, int] | None:
@@ -72,33 +74,67 @@ def _mapping_count() -> tuple[int, int] | None:
         return None
 
 
-def keep_compiled_programs_bounded() -> None:
-    """Drop JAX's compiled programs before their memory mappings reach the kernel's limit.
+class MappingBound:
+    """When to drop the compiled programs, from the process's mapping count.
+
+    Two limits: half the kernel's ``vm.max_map_count``, which must never be
+    passed (the process dies there), and ``bound``, which keeps the memory the
+    compiled programs hold in check on a machine whose kernel limit is far
+    away. ``bound`` starts at ``MAX_MAPPINGS`` and moves up when dropping the
+    programs leaves the count above half of it: mappings that are not compiled
+    programs (arrays, libraries) would otherwise trigger a drop at every
+    check, and the fit would compile every program again and again.
+    """
+
+    def __init__(self, bound: int = MAX_MAPPINGS):
+        self.bound = bound
+        self.clears = 0
+
+    def due(self, count: int, kernel_limit: int) -> bool:
+        """Whether to drop the compiled programs at this count."""
+        return count > min(kernel_limit // 2, self.bound)
+
+    def cleared(self, count_after: int) -> None:
+        """Record a drop and the count it left behind."""
+        self.clears += 1
+        if count_after > self.bound // 2:
+            self.bound = 2 * count_after
+
+
+def keep_compiled_programs_bounded() -> MappingBound:
+    """Drop JAX's compiled programs before their memory mappings get out of hand.
 
     mbi compiles a small program for every marginal it projects, and MST and
     AIM project every pair of columns. Each compiled program holds a few
     memory mappings, and a Linux process may hold ``vm.max_map_count`` of them
     (65,530 on many systems): at 60 columns a fit stopped with "LLVM
     compilation error: Cannot allocate memory" with most of the RAM free.
-    Dropping the compiled programs only makes JAX compile them again; it
-    changes no number. Done when the count passes half the limit, so a
-    machine with a high limit is not slowed down.
+    The programs also hold memory: with a kernel limit of 1,048,576 a
+    120-column fit grew to 97 GB of RAM, and peaked at 16 GB in the same
+    time once the programs were dropped above 30,000 mappings
+    (docs/verification.md, row "mst, aim"). Dropping the compiled programs
+    only makes JAX compile them again; it changes no number. When it is done
+    is :class:`MappingBound`'s rule; the returned object counts the drops.
     """
     import jax
     from mbi import MarkovRandomField
 
     project = MarkovRandomField.project
     calls = [0]
+    bound = MappingBound()
 
     def bounded(self, *args, **kwargs):
         calls[0] += 1
         if calls[0] % MAPPING_CHECK_EVERY == 0:
             counted = _mapping_count()
-            if counted is not None and counted[0] > counted[1] // 2:
+            if counted is not None and bound.due(*counted):
                 jax.clear_caches()
+                after = _mapping_count()
+                bound.cleared(after[0] if after is not None else 0)
         return project(self, *args, **kwargs)
 
     MarkovRandomField.project = bounded
+    return bound
 
 
 def main() -> None:
@@ -123,7 +159,7 @@ def main() -> None:
     # AIM, MST and the contingency table are "contrib" features of OpenDP:
     # implemented and tested, not yet through its proof-vetting process.
     dp.enable_features("contrib")
-    keep_compiled_programs_bounded()
+    mapping_bound = keep_compiled_programs_bounded()
 
     columns = list(spec["domain"])
     sizes = {c: int(spec["domain"][c]) for c in columns}
@@ -168,6 +204,7 @@ def main() -> None:
         "model_total": float(table.model.total),
         "model_cliques": sum(len(clique) > 1 for clique in table.model.cliques),
         "fit_seconds": round(fit_seconds, 1),
+        "compiled_program_drops": mapping_bound.clears,
     }
     Path(args.out).with_name("report.json").write_text(json.dumps(report), encoding="utf-8")
 
