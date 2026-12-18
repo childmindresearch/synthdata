@@ -790,7 +790,7 @@ The synthetic-only ranking is the one a user of the released data can compute, s
 
 `ranking_agreement_models.csv` holds every panel model's scores per dataset, and an `error` column (the kind of error; the message is in the log) for a model that could not be fitted on a dataset. Such a model is left out of every dataset's comparison, so that all datasets are ranked on the same models, and `n_models` drops for all. The step is reported, not ranked: it does not change any generator's score.
 
-**TabPFN in the panel.** `tabpfn: true` adds TabPFN's classifier as a seventeenth model. It needs the optional install and, beyond about 1,000 rows, a GPU. TabPFN takes no row weights, so it uses its own `balance_probabilities` option instead; it is the one panel model for which that differs. It is off by default so that the panel is the same on every machine.
+**TabPFN in the panel.** `tabpfn: true` adds TabPFN's classifier as a seventeenth model. It needs the optional install and, beyond about 1,000 rows, a GPU. Every evaluation worker loads it on the GPU at once: at about 10,000 rows and 360 features each held 13 to 15 GB, so six workers need a 96 GB card; on a smaller one lower `compute.max_workers`. TabPFN takes no row weights, so it uses its own `balance_probabilities` option instead; it is the one panel model for which that differs. It is off by default so that the panel is the same on every machine.
 
 **Cost.** Two panel fits for the real rows and for each dataset, and two for each of the `ceiling_resamples`. `enabled: false` skips the step; `ceiling_resamples: 0` skips the ceiling and its two checks.
 
@@ -827,7 +827,7 @@ A dataset that lacks a real column, or whose piece holds fewer than two target c
 
 **How much it can tell.** On test data the measure separated a dataset with about a third of its relationships destroyed from a sound one, and did not detect a tenth (`docs/verification.md`, row "Feature-importance agreement"). It is a diagnostic to read next to the ranking, and it does not change any generator's score. Permutation importance also has a known blind spot: when two features carry the same information, shuffling one costs the model little, so both look less important than they are together.
 
-**Cost.** This is the longest part of the step on a wide table: for every dataset and for each of the `2 x importance_splits` real halves, one panel fit and `features x importance_repeats` predictions of the holdout per panel model (about 20 core-minutes per dataset at 350 features and 10,000 rows). `feature_importance: false` skips it and leaves the ranking agreement as it is. The optional TabPFN panel model takes no part in it.
+**Cost.** This is the longest part of the step on a wide table: for every dataset and for each of the `2 x importance_splits` real halves, one panel fit and `features x importance_repeats` predictions of the holdout per panel model (about 20 to 30 core-minutes per dataset at 350 features and 5,000 to 10,000 rows, and about an hour at 680 features; on the simulated clinical dataset the whole part took 48 minutes with 6 workers). `feature_importance: false` skips it and leaves the ranking agreement as it is. The optional TabPFN panel model takes no part in it.
 
 ### Privacy: evidence, not a verdict
 

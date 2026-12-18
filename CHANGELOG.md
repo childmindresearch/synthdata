@@ -6,6 +6,8 @@ Each entry says what a user sees change, which config keys or output files are n
 
 ## 0.51.0 (2026-12-16)
 
+Also in this release: the golden references (Linux CUDA and CPU) are re-recorded for the changes of 0.38.0 to 0.48.0, and the runner of the differentially private generators no longer lets its compiled programs fill the memory on machines with a high `vm.max_map_count` (97 GB at 120 columns before, 16 GB after; no number changes). Timings from the first runs on the Linux GPU box are in `docs/verification.md` (rows "mst, aim", "Model-ranking agreement" and "Feature-importance agreement").
+
 The model-ranking agreement step now also reports whether predictive models rely on the same features when they are trained on a synthetic dataset as when they are trained on real data. It is a reported diagnostic: no metric value, score or rank changes. Evaluation takes longer (see Cost). An existing experiment can be evaluated again under the same id; the golden run does not move, as the combined table is unchanged. Reasons and measurements are in `docs/verification.md`, row "Feature-importance agreement".
 
 ### Added
@@ -26,11 +28,11 @@ The model-ranking agreement step now also reports whether predictive models rely
 
 ### Cost
 
-- For every dataset and each of the `2 x importance_splits` real halves: one panel fit and `features x importance_repeats` predictions of the holdout per panel model. Measured at about 20 core-minutes per dataset with 350 features and 10,000 rows. It runs through the same workers as the rest of the step.
+- For every dataset and each of the `2 x importance_splits` real halves: one panel fit and `features x importance_repeats` predictions of the holdout per panel model. Measured at about 20 to 30 core-minutes per dataset with 350 features and 5,000 to 10,000 rows, and about an hour at 680 features. On the simulated clinical dataset (16 tasks, 6 workers) the part took 48 minutes. It runs through the same workers as the rest of the step.
 
 ### Limits
 
-- On test data the measure told a dataset with about a third of its relationships destroyed from a sound one and did not detect a tenth. It has not been measured on fitted generators or on tables beyond about 350 features.
+- On test data the measure told a dataset with about a third of its relationships destroyed from a sound one and did not detect a tenth. A first run with three fitted generators is in `docs/verification.md`: one seed and one replicate, so their order is not established. Agreement has not been measured on tables beyond about 350 features (only the cost has).
 
 ## 0.50.0 (2026-12-15)
 
@@ -77,7 +79,7 @@ Two generators with a differential privacy guarantee, MST and AIM. They are off 
 - Every dataset released from the same rows spends its own epsilon, replicates included. A run logs a warning when `n_replicates` is above 1 and when `delta` is above 1 divided by the square of the training rows.
 - **Not repeatable.** The library's noise takes no seed, so two runs of the same settings differ. These models are therefore not part of the golden reference.
 - **Pinned to a pre-release build of OpenDP** (`0.16.0a20261213001`): the stable releases up to 0.16.0 stop with "insufficient budget for query" on most tables of more than about ten columns (a rounding error in the library's bookkeeping that raises instead of overspending). The pin moves to the first stable release that passes the new tests.
-- Run time grows with the square of the number of columns and has only been measured up to 60 generated columns. Time a run before planning on a wide table.
+- Run time grows faster than the square of the number of columns. Measured on generated tables on the Linux GPU box (v0.51.0): MST 6 minutes at 60 columns and 38 minutes at 120; AIM 39 minutes at 30 columns and not finished after two hours at 60. Time a run before planning on a wide table.
 - New tests with the real mechanisms in `tests/integration/test_dp_generators.py` (`-m slow`, run by `scripts/scheduled_tests.sh`). The Hepatitis schema does not have the new fields yet.
 - Why this implementation, every difference from the papers, and what the guarantee does not cover are in [docs/verification.md](docs/verification.md), row "mst, aim".
 
