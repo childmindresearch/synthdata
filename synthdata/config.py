@@ -827,6 +827,7 @@ class HPOConfig:
     #: only vouches for the default file in the experiment folder.
     best_params_path: str | None = None
     #: Override n_iter for the final "optimized" build of iterative models (None = no override).
+    #: A search without a passing trial gives no tuned model, with or without it.
     final_n_iter_override: int | None = None
 
 

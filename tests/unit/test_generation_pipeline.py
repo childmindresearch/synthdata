@@ -300,10 +300,15 @@ def test_a_valid_cached_set_is_reused(make_config, make_dataset, mocker):
     fit.assert_not_called()
 
 
-def test_hpo_without_a_feasible_trial_skips_the_tuned_model(make_config, make_dataset, mocker):
+@pytest.mark.parametrize("override", [None, 50])
+def test_hpo_without_a_feasible_trial_skips_the_tuned_model(
+    make_config, make_dataset, mocker, override
+):
+    # With a training-length override the fallback used to be fitted at that
+    # length and then left out of the evaluation, which reported it as not fitted.
     cfg, dataset, fit = _one_synthcity_model(make_config, make_dataset, mocker)
     cfg.generation.hpo.enabled = True
-    cfg.generation.hpo.final_n_iter_override = None
+    cfg.generation.hpo.final_n_iter_override = override
     cfg.generation.n_replicates = 2
     dataset.tuning_index = dataset.train_df.index[:5]
     dataset.full_imputed_df = dataset.full_df

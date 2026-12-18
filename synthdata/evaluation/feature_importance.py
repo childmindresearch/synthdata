@@ -410,15 +410,17 @@ def agreement_tables(
     as a real half}`` (a dataset it does not name counts as matched).
     """
     size_matched = size_matched or {}
+    # A split keeps its own number when an earlier one is left out, so that
+    # ``real_half_split_<k>`` always names the halves ``real_half_<k>_a/_b``.
     halves = [
-        (f"{HALF_PREFIX}{k}_a", f"{HALF_PREFIX}{k}_b")
+        (k, f"{HALF_PREFIX}{k}_a", f"{HALF_PREFIX}{k}_b")
         for k in range(n_splits)
         if f"{HALF_PREFIX}{k}_a" in runs and f"{HALF_PREFIX}{k}_b" in runs
     ]
-    real_names = [name for pair in halves for name in pair]
+    real_names = [name for _, a, b in halves for name in (a, b)]
     scope_order = [CONSENSUS, SINGLE_MODEL_MEAN, *models]
     rows = []
-    for k, (a, b) in enumerate(halves):
+    for k, a, b in halves:
         scopes = _scopes(runs[a], runs[b], models, seed, f"{a}|{b}")
         spread = float(np.mean([between_models(runs[name], models, seed, name) for name in (a, b)]))
         for scope in scope_order:
