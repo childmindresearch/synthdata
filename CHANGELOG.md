@@ -6,7 +6,7 @@ Each entry says what a user sees change, which config keys or output files are n
 
 ## 0.52.0 (2026-12-18)
 
-A new utility metric, the transfer gap. It is reported in every run; no existing metric value, score or rank changes, and no new experiment id is needed. The golden references gain columns and need re-recording on the Linux GPU box.
+A new utility metric, the transfer gap. It is reported in every run; no existing metric value, score or rank changes, and no new experiment id is needed. The golden references (Linux CUDA and CPU) are re-recorded with the six new columns; every value they held before is unchanged.
 
 ### Added
 
