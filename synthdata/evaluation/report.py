@@ -1393,7 +1393,13 @@ def _utility_section(cfg, extras, paths: _Paths, links: _Links) -> str:
             "training rows (train on real, test on real): the ceiling. `tsts_*` columns fit "
             "and score the classifier inside each synthetic dataset (80/20 split, by patient for the train copy): a TSTS far "
             "above TSTR means the synthetic data holds a signal that does not carry over to "
-            "real rows; TSTS is reported, not ranked.",
+            "real rows; TSTS is reported, not ranked. The transfer gap columns measure that: "
+            "`tstr_gap_*` is |TRTR - TSTR| (`trtr_*` is the classifier fitted on as many real "
+            "training rows as the datasets have), `tsts_gap_*` is |TSTS - the same 80% fit scored "
+            "on the test split| (`part_tstr_*`), and `transfer_gap_*` their sum: 0 means "
+            "modelling on the dataset behaves like modelling on real data. A gap is not exactly 0 "
+            "even for real rows (compare with the `baseline_train_copy` row), and it is ranked "
+            "only when `evaluation.primary_metrics` names it.",
             "",
             _dataframe_to_markdown(table),
             "",

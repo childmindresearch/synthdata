@@ -348,6 +348,7 @@ def run_evaluation(
         cfg.seed,
         compute_cfg=cfg.compute,
         xgb_params=eval_cfg.xgboost_params,
+        reference_rows=reference_rows,
     )
     tstr_table = custom_eval.build_tstr_table(tstr_result)
     _write_table(tstr_table, output_dir / "tstr_holdout.csv")
