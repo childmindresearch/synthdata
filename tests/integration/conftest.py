@@ -19,6 +19,7 @@ import dataclasses
 import json
 import os
 import pickle
+import shutil
 import subprocess
 import sys
 import threading
@@ -346,17 +347,31 @@ def after_run(run_name: str):
 
 
 def run_planted_case(run: PipelineRun, case: str):
-    """Score one case of ``planted.py`` in its own process; return what the case returns."""
-    folder = run.root / "planted" / case
+    """Score one case of ``planted.py`` in its own process; return what the case returns.
+
+    The case reads its own byte copy of the run's data folder. Loading a
+    dataset refreshes ``dataset_manifest.json`` in its data folder (and
+    archives it when the column roles differ, as two cases make them), so
+    processes that load from one folder at the same moment could meet a
+    half-written manifest.
+    """
+    case_root = run.root / "planted" / case
+    folder = case_root / "evaluation"
     folder.mkdir(parents=True)
-    result_path = folder.parent / f"{case}.pkl"
+    raw = yaml.safe_load(run.config_path.read_text())
+    data_dir = Path(raw["data"]["data_dir"])
+    raw["data"]["data_dir"] = str(case_root / "data" / data_dir.name)
+    shutil.copytree(data_dir, raw["data"]["data_dir"])
+    config_path = case_root / "config.yaml"
+    config_path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    result_path = case_root / "result.pkl"
     result = subprocess.run(
         [
             sys.executable,
             "-m",
             "tests.integration.planted",
             case,
-            str(run.config_path),
+            str(config_path),
             str(folder),
             str(result_path),
         ],
