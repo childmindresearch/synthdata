@@ -18,6 +18,7 @@ from synthdata.evaluation import (
     custom_eval,
     fairness_gaps,
     primary,
+    ranking_agreement,
     report,
     sizes,
     synthcity_eval,
@@ -390,6 +391,7 @@ def run_evaluation(
         cfg.seed,
         compute_cfg=cfg.compute,
         xgb_params=eval_cfg.xgboost_params,
+        reference_rows=reference_rows,
     )
     fairness_gap_table = fairness_gaps.build_fairness_gap_table(fairness_gap_result)
     _write_table(fairness_gap_table, output_dir / "fairness_gaps.csv")
@@ -398,6 +400,35 @@ def run_evaluation(
         if not fairness_gap_table.empty
         else None,
         output_dir / "fairness_gaps_by_group.csv",
+        index=False,
+    )
+
+    # Reported next to the ranking, never part of it: the combined table
+    # does not read this result.
+    try:
+        agreement_result = ranking_agreement.run_ranking_agreement(
+            selected_datasets,
+            dataset,
+            eval_cfg.ranking_agreement,
+            eval_cfg.ranking_bootstrap,
+            cfg.seed,
+            compute_cfg=cfg.compute,
+            reference_rows=reference_rows,
+        )
+    except Exception as exc:  # noqa: BLE001 -- a reported step must not cost the ranked results
+        logger.exception("[ranking agreement] failed and is left out of this evaluation: %s", exc)
+        agreement_result = {}
+    _write_table(
+        agreement_result.get("agreement"),
+        output_dir / ranking_agreement.AGREEMENT_FILENAME,
+        index=False,
+    )
+    _write_table(
+        agreement_result.get("models"), output_dir / ranking_agreement.MODELS_FILENAME, index=False
+    )
+    _write_table(
+        agreement_result.get("ceiling"),
+        output_dir / ranking_agreement.CEILING_FILENAME,
         index=False,
     )
 
@@ -524,6 +555,12 @@ def run_evaluation(
                 )
             except Exception as exc:  # noqa: BLE001 -- a check must never stop the evaluation
                 logger.warning("[checks] dependency rules could not be scored: %s", exc)
+        agreement_rows = ranking_agreement.baseline_checks(agreement_result)
+        if agreement_rows:
+            checks_table = pd.concat(
+                [checks_table, pd.DataFrame(agreement_rows, columns=checks_table.columns)],
+                ignore_index=True,
+            )
     _write_table(checks_table, output_dir / "checks.csv", index=False)
 
     artifact_manifest = artifacts.persist_evaluation_artifacts(
@@ -544,6 +581,8 @@ def run_evaluation(
         "fairness_gaps": fairness_gap_table,
         "ovr_per_class": ovr_per_class,
         "ranking_summary": ranking_summary,
+        "ranking_agreement": agreement_result.get("agreement"),
+        "ranking_agreement_ceiling": agreement_result.get("ceiling"),
         "checks": checks_table,
         "dataset_sizes": dataset_sizes,
         "unranked": unranked_table,

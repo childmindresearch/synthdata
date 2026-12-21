@@ -437,6 +437,7 @@ def run_generation(
             protected_bins=dataset.protected_bins,
             ordinal_target=dataset.target_column in dataset.ordinal_columns,
             xgb_params=cfg.evaluation.xgboost_params,
+            n_samples=hpo_n_samples,
         )
 
     def _cached_or_build(name, build_fn, top_up=True):

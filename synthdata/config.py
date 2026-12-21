@@ -15,6 +15,7 @@ or pass absolute paths).
 """
 
 import dataclasses
+import importlib.util
 import re
 from pathlib import Path
 from typing import Any
@@ -1106,6 +1107,37 @@ DEFAULT_PRIMARY_METRICS = (
 
 
 @dataclasses.dataclass
+class RankingAgreementConfig:
+    """Model-ranking agreement: whether a panel of predictive models ranks on
+    each synthetic dataset as it does on the real data (see
+    synthdata.evaluation.ranking_agreement). Reported, not part of the
+    generator ranking. Needs a categorical target and a test split."""
+
+    #: Fit the panel (16 fixed classifiers, class-balanced row weights, macro
+    #: AUPRC) on the real training rows and on every dataset, twice per
+    #: dataset: on all its rows (scored on the holdout) and on 80% of them
+    #: (scored on the other 20%). The intervals use
+    #: ``evaluation.ranking_bootstrap`` draws. false = skip the step.
+    enabled: bool = True
+    #: Real-against-real ceiling runs of each kind: the panel fitted on that
+    #: many patient-bootstrap resamples of the real training rows (ceiling of
+    #: the TSTR ranking) and on that many other 80/20 splits of them (ceiling
+    #: of the synthetic-only ranking). Their agreement with the real ranking
+    #: is what a synthetic dataset is compared against, and the limit of the
+    #: two baseline checks in ``checks.csv``. More runs give a steadier
+    #: ceiling at the cost of two panel fits each; they never filter or
+    #: change a dataset's own values. 0 = no ceiling and no baseline checks.
+    ceiling_resamples: int = 20
+    #: Add TabPFN's classifier to the panel as a seventeenth model. Needs the
+    #: optional install (``uv sync --extra tabpfn``) and, beyond about 1,000
+    #: rows, a GPU. TabPFN takes no row weights; its
+    #: ``balance_probabilities`` option stands in for them (see
+    #: docs/verification.md). Off by default so that the panel is the same
+    #: on every machine unless the config says otherwise.
+    tabpfn: bool = False
+
+
+@dataclasses.dataclass
 class EvaluationConfig:
     #: Only locates experiments written before 0.46.0, whose evaluation tree is
     #: ``<output_dir>/data_v_<data.version>/exp_v_<experiment-id>/``. New
@@ -1205,6 +1237,10 @@ class EvaluationConfig:
     xgboost_params: dict | None = None
     #: Anonymeter attacks and holdout-referenced DCR/NNDR (custom privacy).
     privacy_attacks: PrivacyAttacksConfig = dataclasses.field(default_factory=PrivacyAttacksConfig)
+    #: Model-ranking agreement between real and synthetic data (see RankingAgreementConfig).
+    ranking_agreement: RankingAgreementConfig = dataclasses.field(
+        default_factory=RankingAgreementConfig
+    )
 
     #: Per-"type" (utility/privacy/fairness) weight applied when rolling up
     #: type-level ranks into the overall rank, a weighted geometric mean (see
@@ -1465,6 +1501,7 @@ _NESTED_DATACLASSES = {
     (EvaluationConfig, "log_disparity"): LogDisparityConfig,
     (EvaluationConfig, "binary_target"): BinaryTargetConfig,
     (EvaluationConfig, "privacy_attacks"): PrivacyAttacksConfig,
+    (EvaluationConfig, "ranking_agreement"): RankingAgreementConfig,
     (PrivacyAttacksConfig, "anonymeter"): AnonymeterConfig,
     (PrivacyAttacksConfig, "domias"): DomiasConfig,
 }
@@ -2063,6 +2100,26 @@ def _validate(cfg: Config) -> None:
     if isinstance(boot, bool) or not isinstance(boot, int) or boot < 0:
         raise ValueError(
             f"evaluation.ranking_bootstrap must be a non-negative integer, got {boot!r}"
+        )
+    agreement = cfg.evaluation.ranking_agreement
+    if not isinstance(agreement.enabled, bool):
+        raise ValueError(
+            f"evaluation.ranking_agreement.enabled must be true or false, got {agreement.enabled!r}"
+        )
+    if not isinstance(agreement.tabpfn, bool):
+        raise ValueError(
+            f"evaluation.ranking_agreement.tabpfn must be true or false, got {agreement.tabpfn!r}"
+        )
+    if agreement.enabled and agreement.tabpfn and importlib.util.find_spec("tabpfn") is None:
+        raise ValueError(
+            "evaluation.ranking_agreement.tabpfn is on but TabPFN is not installed: "
+            "run `uv sync --group dev --extra tabpfn`, or turn it off"
+        )
+    resamples = agreement.ceiling_resamples
+    if isinstance(resamples, bool) or not isinstance(resamples, int) or resamples < 0:
+        raise ValueError(
+            "evaluation.ranking_agreement.ceiling_resamples must be a non-negative integer, "
+            f"got {resamples!r}"
         )
     rank_weight_keys = set(cfg.evaluation.rank_weights)
     if rank_weight_keys != {"utility", "privacy", "fairness"}:

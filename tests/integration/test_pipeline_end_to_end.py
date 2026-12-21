@@ -503,6 +503,42 @@ def test_every_kept_primary_metric_names_its_noise_model(pipeline_run):
     assert (counts["n_success"] <= counts["n_attacks"]).all()
 
 
+def test_model_ranking_agreement_is_reported_for_every_dataset(pipeline_run):
+    folder = pipeline_run.evaluation_dir
+    table = pd.read_csv(folder / "ranking_agreement.csv")
+    models = pd.read_csv(folder / "ranking_agreement_models.csv")
+    ceiling = pd.read_csv(folder / "ranking_agreement_ceiling.csv")
+    scored = set(pipeline_run.combined().index)
+    resamples = {f"real_{kind}_{i}" for kind in ("resample", "resplit") for i in range(3)}
+    # Every evaluated dataset both ways, and the fixture's three ceiling runs of each kind.
+    assert set(table["dataset"]) == scored | resamples
+    assert set(table["comparison"]) == {"tstr", "synthetic_only"}
+    both = table[table["dataset"].isin(scored)].groupby("dataset")["comparison"].nunique()
+    assert (both == 2).all()
+    assert set(models["dataset"]) == scored | resamples | {"real_train"}
+    assert models["panel_model"].nunique() == 16
+    assert models["error"].isna().all()
+    assert (table["n_models"] == 16).all()
+    assert table["size_matched"].all()
+    assert table[["kendall_tau", "spearman_rho"]].abs().le(1).all().all()
+    assert table["ranking_agreement"].between(0, 1).all()
+    assert (table["selection_regret"] >= 0).all()
+    tau = table.dropna(subset=["kendall_tau_low"])
+    assert not tau.empty
+    assert (tau["kendall_tau_low"] <= tau["kendall_tau_high"]).all()
+    assert (ceiling["n_resamples"] == 3).all()
+    # Reported, never ranked: no column of the combined table comes from it.
+    columns = [str(c[-1]) for c in pipeline_run.combined().columns]
+    assert not any("ranking_agreement" in c or "kendall" in c for c in columns)
+    checks = pd.read_csv(folder / "checks.csv")
+    names = set(checks["check"])
+    assert "ranking_agreement_copy_at_ceiling" in names
+    assert "ranking_agreement_marginals_below_ceiling" in names
+    report = pipeline_run.report_path.read_text()
+    assert "Does the ranking of predictive models carry over?" in report
+    assert "ranking_agreement.csv" in report
+
+
 def test_copying_training_rows_does_not_pay_off_overall(pipeline_run):
     # The copy has the best utility and the worst privacy; a sum of the two
     # ranked it above every generator but one. Its privacy must now keep it

@@ -387,6 +387,43 @@ def _size_checks(sizes: pd.DataFrame | None) -> list:
     return rows
 
 
+def _real_reference_size_check(sizes: pd.DataFrame | None, train: pd.DataFrame | None) -> list:
+    """One ``library_real_reference_rows`` warning when the datasets have fewer
+    rows than the real training split.
+
+    The pipeline's own real-trained references are fitted on as many real
+    rows as the synthetic datasets have (the train-copy baseline for TSTR,
+    ``sizes.size_matched_real_rows`` for the fairness gaps and the HPO
+    ceiling, the ranking-agreement reference). SynthEval's and synthcity's
+    metrics that train a model on real rows are handed the whole training
+    split, which their privacy and fidelity metrics need, so with
+    ``generation.n_samples`` below the train size their real-trained model
+    has more rows than the synthetic-trained one. No row otherwise.
+    """
+    if sizes is None or sizes.empty or train is None:
+        return []
+    reference = int(sizes["reference_rows"].iloc[0])
+    if reference >= len(train):
+        return []
+    return [
+        _row(
+            "library_real_reference_rows",
+            # Named, not empty: an empty model reads back from checks.csv as a
+            # missing value, and a report written again from the file differed.
+            "every dataset",
+            False,
+            len(train),
+            reference,
+            "generation.n_samples is below the train size: SynthEval's and synthcity's utility "
+            "metrics that train a model on real rows (classification accuracy and AUROC "
+            "differences, synthcity's performance scores) fit it on every train row and the "
+            "synthetic-trained one on fewer, so part of their gap is the row count. The "
+            "pipeline's own scores (holdout TSTR, fairness gaps, ranking agreement) are "
+            "size-matched",
+        )
+    ]
+
+
 def run_output_checks(
     dataset,
     synthetic_datasets: dict[str, pd.DataFrame],
@@ -437,6 +474,7 @@ def run_output_checks(
             logger.warning("[checks] %s: could not run the data checks: %s", name, exc)
             rows.append(_row("data_checks_ran", name, False, np.nan, np.nan, str(exc)))
     rows += _size_checks(sizes)
+    rows += _real_reference_size_check(sizes, train)
     if not combined.empty:
         rows += _baseline_checks(combined, baselines)
     table = pd.DataFrame(rows, columns=COLUMNS)
