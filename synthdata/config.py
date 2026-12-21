@@ -1444,6 +1444,11 @@ class EvaluationConfig:
     #: them, and with an empty list, the ranking is the earlier composite of
     #: every metric, min-max scaled across the models of the run. Changing it changes the ranking: use a new
     #: experiment id.
+    #: Metrics that are computed in every run but only ranked when named here:
+    #: ``tstr_kappa``, and the transfer gap ``transfer_gap_kappa`` or
+    #: ``transfer_gap_macro_auprc`` (|TRTR - TSTR| + |TSTS - TSTR of the same
+    #: fit|, synthdata.evaluation.transfer_gap), meant to replace
+    #: ``tstr_macro_auprc``, whose shortfall it already counts.
     primary_metrics: list = dataclasses.field(default_factory=lambda: list(DEFAULT_PRIMARY_METRICS))
     #: Draws of the hierarchical bootstrap behind the ranking's intervals and
     #: ties: each draw resamples the holdout patients (shared by every model)

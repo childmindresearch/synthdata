@@ -11,6 +11,7 @@ imbalance-aware scores (macro-F1, balanced accuracy, macro AUPRC, per-class
 F1) that the libraries' own classifier metrics do not.
 """
 
+import dataclasses
 import functools
 import warnings
 
@@ -20,7 +21,7 @@ import pandas as pd
 from synthdata.compute import run_per_model
 from synthdata.config import ComputeConfig
 from synthdata.data import Dataset
-from synthdata.evaluation import association
+from synthdata.evaluation import association, transfer_gap
 from synthdata.evaluation.baselines import baseline_name
 from synthdata.evaluation.catalog import (
     FAIRNESS_GAPS_NAME,
@@ -197,7 +198,23 @@ def copy_patient_groups(
     return pd.Series(lookup.loc[copy_hash].to_numpy(), index=copy_df.index)
 
 
-def tstr_and_tsts_scores(
+@dataclasses.dataclass
+class DatasetTSTRScores:
+    """The fixed classifier's fits of one dataset (see :func:`dataset_tstr_scores`)."""
+
+    #: Fitted on every row, scored on the real test split.
+    tstr: TSTRScores
+    #: Fitted on 80% of the rows, scored on the other 20%. None when the
+    #: dataset cannot be split or the fit failed.
+    tsts: TSTRScores | None = None
+    #: The same 80% fit scored on the real test split (None with ``tsts``).
+    part_tstr: TSTRScores | None = None
+    #: Resampling unit of each row ``tsts`` was scored on: its patient when
+    #: the rows are real (the train copy), else the row itself.
+    own_keys: np.ndarray | None = None
+
+
+def dataset_tstr_scores(
     synthetic_df: pd.DataFrame,
     test_df: pd.DataFrame,
     target: str,
@@ -207,17 +224,21 @@ def tstr_and_tsts_scores(
     groups: pd.Series | None = None,
     ordinal: bool = False,
     xgb_params: dict | None = None,
-) -> tuple[TSTRScores, TSTRScores | None]:
-    """TSTR (fit on all synthetic rows, score on the real test split) and TSTS.
+) -> DatasetTSTRScores:
+    """TSTR (fit on all synthetic rows, score on the real test split), TSTS
+    and the TSTS fit's score on the real test split.
 
     TSTS (train on synthetic, test on synthetic) fits the same classifier on
     80% of the synthetic rows and scores it on the other 20%, split stratified
     by the target with the first seed (unstratified when a class has fewer
     than two rows). It says how learnable the target is inside the synthetic
-    data; next to TSTR it shows whether that signal carries over to real rows.
-    None when the synthetic data has too few rows to split, holds a single
-    class, or the TSTS fit fails: TSTS is an unranked diagnostic and never
-    costs a model its TSTR (see :func:`_tsts_scores`).
+    data. That 80% fit is also scored on the real test split (``part_tstr``):
+    the two scores of one fit show whether validating a model on the
+    synthetic rows tells what it does on real rows
+    (:mod:`synthdata.evaluation.transfer_gap`).
+    ``tsts`` and ``part_tstr`` are None when the synthetic data has too few
+    rows to split, holds a single class, or the fit fails: they never cost a
+    model its TSTR (see :func:`_tsts_scores`).
 
     ``groups`` (one patient id per row, aligned with ``synthetic_df``) keeps
     each patient on one side of the split. Only real rows have patients (the
@@ -236,21 +257,51 @@ def tstr_and_tsts_scores(
         keep_rows=True,
     )
     try:
-        tsts = _tsts_scores(
-            synthetic_df, target, nominal_columns, classes, seeds, groups, ordinal, xgb_params
+        own = _tsts_scores(
+            synthetic_df,
+            target,
+            nominal_columns,
+            classes,
+            seeds,
+            groups,
+            ordinal,
+            xgb_params,
+            test_df,
         )
     except Exception as err:  # noqa: BLE001 -- an unranked diagnostic must not cost the ranked TSTR
         logger.warning(
             "[custom] TSTS could not be scored (%s: %s); TSTR is kept", type(err).__name__, err
         )
-        tsts = None
-    return tstr, tsts
+        own = None
+    if own is None:
+        return DatasetTSTRScores(tstr)
+    return DatasetTSTRScores(tstr, *own)
+
+
+def tstr_and_tsts_scores(
+    synthetic_df: pd.DataFrame,
+    test_df: pd.DataFrame,
+    target: str,
+    nominal_columns: list,
+    classes: list,
+    seeds: list,
+    groups: pd.Series | None = None,
+    ordinal: bool = False,
+    xgb_params: dict | None = None,
+) -> tuple[TSTRScores, TSTRScores | None]:
+    """The ``tstr`` and ``tsts`` scores of :func:`dataset_tstr_scores`."""
+    fits = dataset_tstr_scores(
+        synthetic_df, test_df, target, nominal_columns, classes, seeds, groups, ordinal, xgb_params
+    )
+    return fits.tstr, fits.tsts
 
 
 def _tsts_scores(
-    synthetic_df, target, nominal_columns, classes, seeds, groups, ordinal, xgb_params
-) -> TSTRScores | None:
-    """TSTS of one synthetic dataset; None when it cannot be split or says nothing.
+    synthetic_df, target, nominal_columns, classes, seeds, groups, ordinal, xgb_params, test_df
+) -> tuple[TSTRScores, TSTRScores, np.ndarray] | None:
+    """TSTS of one synthetic dataset, its fit's score on ``test_df`` and the
+    resampling unit of each row TSTS was scored on; None when the dataset
+    cannot be split or says nothing.
 
     Rows whose target is outside ``classes`` are left out first, as TSTR
     leaves them out of its fit. With one class left there is nothing to
@@ -269,20 +320,28 @@ def _tsts_scores(
     stratify = synthetic_df[target] if counts.min() >= 2 else None
     if groups is not None:
         fit_df, score_df = _grouped_split(synthetic_df, target, groups, seeds[0])
+        own_keys = np.asarray(groups.loc[score_df.index])
     else:
         fit_df, score_df = train_test_split(
             synthetic_df, test_size=TSTS_SCORE_FRACTION, random_state=seeds[0], stratify=stratify
         )
-    return tstr_scores(
-        fit_df,
-        score_df,
-        target,
-        nominal_columns,
-        classes,
-        seeds,
-        ordinal=ordinal,
-        xgb_params=xgb_params,
+        own_keys = np.arange(len(score_df))
+    # The classifier is deterministic for a seed, so the two calls score one fit.
+    tsts, part_tstr = (
+        tstr_scores(
+            fit_df,
+            scored,
+            target,
+            nominal_columns,
+            classes,
+            seeds,
+            ordinal=ordinal,
+            xgb_params=xgb_params,
+            keep_rows=True,
+        )
+        for scored in (score_df, test_df)
     )
+    return tsts, part_tstr, own_keys
 
 
 def run_tstr_evaluation(
@@ -293,6 +352,7 @@ def run_tstr_evaluation(
     seed: int,
     compute_cfg=None,
     xgb_params: dict | None = None,
+    reference_rows: int | None = None,
 ) -> dict:
     """Holdout TSTR and TSTS: the fixed XGBoost fitted on each dataset.
 
@@ -301,9 +361,21 @@ def run_tstr_evaluation(
     The real-data reference is the ``baseline_train_copy`` row: its TSTR is
     the classifier fitted on real training rows (train on real, test on real),
     on as many rows as each synthetic dataset. TSTS (see
-    :func:`tstr_and_tsts_scores`) is reported next to it, unranked.
+    :func:`dataset_tstr_scores`) is reported next to it, unranked.
+
+    The transfer gap (:mod:`synthdata.evaluation.transfer_gap`) needs two
+    more fits, made here: the TSTS fit scored on the test rows
+    (``part_tstr``), and one real reference for every dataset
+    (``reference``): the classifier fitted on the real training rows, on as
+    many as the datasets have (``reference_rows``, as for the fairness gaps;
+    None, or at least the train size: all rows). The reference is a fit of
+    its own, not the ``baseline_train_copy`` row, so the gap is defined in a
+    run without baselines and every dataset is compared with the same fit.
+
     Returns ``{"scores": {model: TSTRScores}, "tsts": {model: TSTRScores},
-    "classes": [...]}``, or ``{}`` when TSTR is not selected, the target is
+    "part_tstr": {model: TSTRScores}, "own_keys": {model: array},
+    "reference": TSTRScores or None when its fit failed (logged; the gap is
+    then left out), "classes": [...]}``, or ``{}`` when TSTR is not selected, the target is
     not categorical, or there is no test split. A model whose fit fails is
     logged and left out (its row is NaN in the combined table).
     ``xgb_params`` overrides the classifier's defaults
@@ -339,8 +411,30 @@ def run_tstr_evaluation(
                         "[custom] %s: rows not found in train; its TSTS is split by row", name
                     )
                 groups[name] = found
+    # A failed reference costs the transfer gap only, as a failed model costs
+    # that model only: the datasets' TSTR does not need it.
+    try:
+        reference = tstr_scores(
+            size_matched_real_rows(train_df, reference_rows, seed, target),
+            test_df,
+            target,
+            dataset.nominal_columns,
+            classes,
+            seeds,
+            ordinal=ordinal,
+            xgb_params=xgb_params,
+            keep_rows=True,
+        )
+    except Exception as err:  # noqa: BLE001 -- reported metric; must not stop the evaluation
+        logger.warning(
+            "[custom] the real reference of the transfer gap could not be fitted (%s: %s); "
+            "the transfer gap is left out",
+            type(err).__name__,
+            err,
+        )
+        reference = None
     run = run_per_model(
-        functools.partial(tstr_and_tsts_scores, ordinal=ordinal, xgb_params=xgb_params),
+        functools.partial(dataset_tstr_scores, ordinal=ordinal, xgb_params=xgb_params),
         {
             name: (
                 syn_df[train_df.columns],
@@ -357,9 +451,13 @@ def run_tstr_evaluation(
         n_columns=train_df.shape[1],
         label="holdout TSTR",
     )
+    with_own = {name: fits for name, fits in run.results.items() if fits.tsts is not None}
     return {
-        "scores": {name: pair[0] for name, pair in run.results.items()},
-        "tsts": {name: pair[1] for name, pair in run.results.items() if pair[1] is not None},
+        "scores": {name: fits.tstr for name, fits in run.results.items()},
+        "tsts": {name: fits.tsts for name, fits in with_own.items()},
+        "part_tstr": {name: fits.part_tstr for name, fits in with_own.items()},
+        "own_keys": {name: fits.own_keys for name, fits in with_own.items()},
+        "reference": reference,
         "classes": [str(c) for c in classes],
     }
 
@@ -466,7 +564,8 @@ def run_fairness_gap_evaluation(
 
 
 def build_tstr_table(tstr_result: dict) -> pd.DataFrame:
-    """Models x (TSTR macro scores, ``f1_<class>``, TSTS macro scores) table."""
+    """Models x (TSTR macro scores, ``f1_<class>``, TSTS macro scores, the
+    transfer gap's terms and the values behind them) table."""
     if not tstr_result:
         return pd.DataFrame()
     tsts = tstr_result.get("tsts") or {}
@@ -491,6 +590,7 @@ def build_tstr_table(tstr_result: dict) -> pd.DataFrame:
         return row
 
     table = pd.DataFrame({name: _row(name, s) for name, s in tstr_result["scores"].items()}).T
+    table = pd.concat([table, transfer_gap.gap_table(tstr_result).reindex(table.index)], axis=1)
     table.index.name = "model"
     return table
 

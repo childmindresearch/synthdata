@@ -4,6 +4,21 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.52.0 (2026-12-18)
+
+A new utility metric, the transfer gap. It is reported in every run; no existing metric value, score or rank changes, and no new experiment id is needed. The golden references (Linux CUDA and CPU) are re-recorded with the six new columns; every value they held before is unchanged.
+
+### Added
+
+- **Transfer gap** (`synthdata/evaluation/transfer_gap.py`): how closely predictive modelling on a synthetic dataset behaves like modelling on real data, with the fixed TSTR classifier. `tstr_gap` is |TRTR − TSTR|, `tsts_gap` is |TSTS − the same 80% fit scored on the holdout|, and `transfer_gap` is their sum (0 = behaves like real data, lower is better), each in Cohen's kappa and in macro AUPRC. Holdout TSTR alone does not see a dataset whose target is easier or harder to predict than in real data; the second term does.
+- `combined_evaluation.csv` has six new utility columns (`tstr_gap_*`, `tsts_gap_*`, `transfer_gap_*` with `kappa` and `macro_auprc`), outside the composite. `tstr_holdout.csv` has them too, with the values behind them: `trtr_*` (the classifier fitted on as many real train rows as the datasets have), `part_tstr_*` and the signed differences `trtr_minus_tstr_*` and `tsts_minus_part_tstr_*`. The report's TSTR table shows the same columns.
+- **Ranking on it is opt-in**: name `transfer_gap_kappa` or `transfer_gap_macro_auprc` in `evaluation.primary_metrics`, in place of `tstr_macro_auprc` (the gap already counts the TSTR shortfall). It is then anchored between the two baselines like every primary metric and has holdout-resampling noise in the ranking bootstrap. The default primary set is unchanged. Changing the list changes the ranking, so use a new experiment id.
+
+### Notes
+
+- A gap is an absolute value of a difference of two noisy scores, so it is a little above 0 even for real rows, and its bootstrap draws are centred on the point value instead of being recomputed on each resample. Both are measured and described in `docs/verification.md`, row "Transfer gap".
+- Holdout TSTR now makes two more fits per dataset (the 80% fit is scored on the holdout as well) and one for the real reference. They are small next to the rest of the evaluation.
+
 ## 0.51.2 (2026-12-18)
 
 Guardrails for people and coding agents working on the repository. Nothing in the pipeline changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.

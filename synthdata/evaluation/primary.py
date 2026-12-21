@@ -27,7 +27,10 @@ re-anchors, and recomputes every score. The holdout correlation difference
 is recomputed from the resampled holdout's association matrix
 (:mod:`.association`). Anonymeter risks are redrawn from
 the sampling distribution of their attack counts
-(:func:`anonymeter_risk_draws`). The other primary metrics vary by seed
+(:func:`anonymeter_risk_draws`). The transfer gap's terms are absolute
+values of differences recomputed on the resampled holdout (and on each
+dataset's own resampled score rows), centred on their point values
+(:func:`synthdata.evaluation.transfer_gap.centred_gap_draws`). The other primary metrics vary by seed
 replicate only; :func:`noise_models` names the source each metric has, and
 the report prints it. Reasons in docs/verification.md ("Ranking noise").
 """
@@ -41,6 +44,7 @@ from scipy.stats import norm
 
 from synthdata.evaluation.association import AssociationRows, second_order_draws
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC, METRIC_TYPES
+from synthdata.evaluation.transfer_gap import GAP_METRICS, centred_gap_draws, split_metric
 from synthdata.utils import get_logger, split_replicate_name
 
 logger = get_logger(__name__)
@@ -91,6 +95,7 @@ KNOWN_SIGNS = {
     "demographic_parity_gap_error": -1.0,
     "equalized_odds_gap_error": -1.0,
     "equal_opportunity_gap_error": -1.0,
+    **dict.fromkeys(GAP_METRICS, -1.0),
 }
 
 #: File (in the evaluation folder) with each primary metric's raw and anchored value.
@@ -104,6 +109,9 @@ _CHUNK = 200
 
 #: Tag of the random stream that redraws Anonymeter's attack counts.
 _ATTACK_STREAM = 0xA77AC
+#: Tag of the random streams that resample each dataset's own score rows
+#: (transfer gap), so the holdout resamples do not depend on them.
+_OWN_ROWS_STREAM = 0x0A2B
 
 
 @dataclasses.dataclass
@@ -441,6 +449,13 @@ class HoldoutRows:
     #: Holdout correlation difference: the encoded holdout and every
     #: replicate's association matrix (association.AssociationRows).
     association: "AssociationRows | None" = None
+    #: Transfer gap: the real reference classifier's holdout probabilities,
+    #: each replicate's 80% fit's holdout probabilities, and the rows that
+    #: fit was scored on inside the dataset (``{name: (class codes,
+    #: probabilities, resampling unit of each row)}``).
+    reference_proba: np.ndarray | None = None
+    part_proba: dict = dataclasses.field(default_factory=dict)
+    own: dict = dataclasses.field(default_factory=dict)
 
 
 #: Metrics :func:`bootstrap_draws` recomputes from :class:`HoldoutRows`.
@@ -450,6 +465,7 @@ RESAMPLED_METRICS = (
     "distance_mia_auc",
     "demographic_parity_gap_error",
     HOLDOUT_CORRELATION_METRIC,
+    *GAP_METRICS,
 )
 
 
@@ -563,6 +579,8 @@ def _has_rows(rows: "HoldoutRows", metric: str, names: list | None = None) -> bo
         return bool(rows.proba)
     if metric == "demographic_parity_gap_error":
         return bool(rows.syn_pred) and rows.real_pred is not None
+    if metric in GAP_METRICS:
+        return bool(rows.proba) and rows.reference_proba is not None
     if metric == HOLDOUT_CORRELATION_METRIC:
         return (
             rows.association is not None
@@ -674,6 +692,56 @@ def _metric_draws(rows: HoldoutRows, metric: str, name: str, w_hold, w_member, m
     return None
 
 
+def _holdout_score(rows: HoldoutRows, score: str, y, proba, w) -> np.ndarray:
+    """Macro AUPRC or Cohen's kappa of one set of scored rows on each resample."""
+    if score == "macro_auprc":
+        return weighted_macro_auprc(y, proba, w)
+    return weighted_kappa(y, proba.argmax(axis=1), proba.shape[1], rows.ordinal, w)
+
+
+def _own_row_weights(rows: HoldoutRows, name: str, seed: int, start: int, b: int) -> np.ndarray:
+    """``b`` resamples of the rows a dataset's TSTS was scored on, as row
+    weights: its resampling units (patients for the train copy, rows
+    otherwise) drawn with replacement. Every dataset has a random stream of
+    its own (its rows are its own), keyed by its name, the seed and the
+    position of the first draw."""
+    codes, units = pd.factorize(pd.Series(rows.own[name][2]))
+    tag = int.from_bytes(hashlib.sha256(name.encode()).digest()[:4], "big")
+    rng = np.random.default_rng([_OWN_ROWS_STREAM, seed, tag, start])
+    counts = rng.multinomial(len(units), np.full(len(units), 1 / len(units)), b)
+    return counts[:, codes].astype(float)
+
+
+def _gap_signed_draws(rows: HoldoutRows, name: str, score: str, w_hold, w_own) -> np.ndarray:
+    """The transfer gap's two signed differences of one replicate on each
+    resample, shape (2, draws): real reference minus TSTR (both on the
+    resampled holdout, so paired), and TSTS (on the dataset's resampled own
+    rows, ``w_own``) minus its fit's score on the resampled holdout. A
+    replicate without a TSTS fit has NaN in the second row."""
+    reference = _holdout_score(rows, score, rows.y_true, rows.reference_proba, w_hold)
+    out = np.full((2, len(w_hold)), np.nan)
+    out[0] = reference - _holdout_score(rows, score, rows.y_true, rows.proba[name], w_hold)
+    if w_own is not None and name in rows.part_proba:
+        labels, proba, _ = rows.own[name]
+        out[1] = _holdout_score(rows, score, labels, proba, w_own) - _holdout_score(
+            rows, score, rows.y_true, rows.part_proba[name], w_hold
+        )
+    return out
+
+
+def _gap_draws(term: str, signed: np.ndarray, point: np.ndarray) -> np.ndarray | None:
+    """Draws of one transfer-gap term from its signed differences (2, draws)
+    and their point values (2,), each term centred on its point value. None
+    when a difference the term needs is missing."""
+    needed = {"tstr_gap": [0], "tsts_gap": [1], "transfer_gap": [0, 1]}[term]
+    if not np.isfinite(signed[needed]).all() or not np.isfinite(point[needed]).all():
+        return None
+    draws = np.zeros(signed.shape[1])
+    for j in needed:
+        draws += centred_gap_draws(abs(point[j]), signed[j])
+    return draws
+
+
 def _correlation_terms(
     association: AssociationRows, weights: np.ndarray, names: list, start: int, n_draws: int
 ) -> np.ndarray:
@@ -775,6 +843,28 @@ def bootstrap_draws(
             ", ".join(rows.association.frozen(names)),
         )
     correlation_draws = np.full((n_draws if correlation else 0, 1 + len(names)), np.nan)
+    # The transfer gap's terms are centred over all draws too. Their signed
+    # differences are kept per score and replicate: {(score, replicate
+    # position): (2, draws)}, with the point values from the same per-row
+    # outputs at unit weights.
+    gap_columns: dict = {}
+    for k in resampled:
+        parts = split_metric(spec.columns[k][2])
+        if parts is not None and rows is not None and _has_rows(rows, spec.columns[k][2]):
+            gap_columns[k] = parts
+    gap_scores = sorted({score for _, score in gap_columns.values()})
+    gap_signed, gap_point = {}, {}
+    if gap_columns and rows is not None:
+        unit_hold = np.ones((1, len(rows.holdout_keys)))
+        for score in gap_scores:
+            for i, name in enumerate(names):
+                if name not in rows.proba:
+                    continue
+                unit_own = np.ones((1, len(rows.own[name][0]))) if name in rows.own else None
+                gap_point[score, i] = _gap_signed_draws(rows, name, score, unit_hold, unit_own)[
+                    :, 0
+                ]
+                gap_signed[score, i] = np.full((2, n_draws), np.nan)
     chunks: list = []
     for start in range(0, n_draws, _CHUNK):
         b = min(_CHUNK, n_draws - start)
@@ -803,6 +893,15 @@ def bootstrap_draws(
                 correlation_draws[start : start + b] = _correlation_terms(
                     rows.association, counts[:, hold_codes], names, start, n_draws
                 )
+            for (score, i), signed in gap_signed.items():
+                w_own = (
+                    _own_row_weights(rows, names[i], seed, start, b)
+                    if names[i] in rows.own
+                    else None
+                )
+                signed[:, start : start + b] = _gap_signed_draws(
+                    rows, names[i], score, w_hold, w_own
+                )
         for (i, k), value in attack_draws.items():
             lower, upper = _REFERENCE_CLIP.get(spec.columns[k][2], (None, None))
             values[:, i, k] = np.clip(
@@ -821,6 +920,17 @@ def bootstrap_draws(
         usable = ~np.isnan(centred).any(axis=0) & ~np.isnan(base[:, k])
         for start, values, _ in chunks:
             values[:, usable, k] = centred[start : start + len(values)][:, usable]
+    for k, (term, score) in gap_columns.items():
+        for i in range(len(names)):
+            # A replicate without the fits, or with a missing point value,
+            # keeps its value from the table in every draw.
+            if (score, i) not in gap_signed or np.isnan(base[i, k]):
+                continue
+            term_draws = _gap_draws(term, gap_signed[score, i], gap_point[score, i])
+            if term_draws is None:
+                continue
+            for start, values, _ in chunks:
+                values[:, i, k] = term_draws[start : start + len(values)]
     for _, values, picks in chunks:
         out = _scores(values, spec, names, picks, weights)
         for dim in ("overall", *TYPES):
@@ -872,6 +982,18 @@ def holdout_rows(
         if getattr(scores, "holdout_proba", None) is not None:
             rows.y_true = scores.holdout_labels
             rows.proba[name] = scores.holdout_proba
+    rows.reference_proba = getattr((tstr_result or {}).get("reference"), "holdout_proba", None)
+    own_keys = (tstr_result or {}).get("own_keys") or {}
+    part = (tstr_result or {}).get("part_tstr") or {}
+    for name, scores in ((tstr_result or {}).get("tsts") or {}).items():
+        fit_proba = getattr(part.get(name), "holdout_proba", None)
+        if (
+            name in own_keys
+            and getattr(scores, "holdout_proba", None) is not None
+            and fit_proba is not None
+        ):
+            rows.own[name] = (scores.holdout_labels, scores.holdout_proba, own_keys[name])
+            rows.part_proba[name] = fit_proba
     for name, result in (fairness_result or {}).items():
         if getattr(result, "holdout_pred", None) is not None:
             rows.syn_pred[name] = result.holdout_pred
