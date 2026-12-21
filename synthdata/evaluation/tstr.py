@@ -182,10 +182,12 @@ def paired_gap(better: TSTRScores, other: TSTRScores, score: str) -> tuple[float
     return gap, float(np.nanstd(a - b, ddof=1))
 
 
-def _encode(
+def _encode_with_owners(
     train: pd.DataFrame, test: pd.DataFrame, nominal_columns: list
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """One-hot nominal and non-numeric columns; align test to train's columns."""
+) -> tuple[pd.DataFrame, pd.DataFrame, list]:
+    """:func:`_encode`, and for every encoded column the original column it
+    was made from (a one-hot column belongs to the nominal column it is a
+    level of), in encoded order."""
     one_hot = [
         c
         for c in train.columns
@@ -206,10 +208,27 @@ def _encode(
     # Categories seen only in the real test rows get no column, as for any
     # deployed model trained on the synthetic data.
     x_test = encode(test[train.columns]).reindex(columns=x_train.columns, fill_value=0.0)
+    # get_dummies keeps the other columns in order, then appends one block of
+    # level columns per encoded column, in the order they were given.
+    owners = [c for c in train.columns if c not in one_hot]
+    for column in one_hot:
+        owners += [column] * int(category_labels(train[column]).nunique(dropna=True))
+    if len(owners) != x_train.shape[1]:
+        raise RuntimeError(
+            f"encoded {x_train.shape[1]} columns but traced {len(owners)} to their source columns"
+        )
     names = [f"f{i}" for i in range(x_train.shape[1])]  # XGBoost rejects [, ], <
     x_train.columns = names
     x_test.columns = names
-    return x_train.astype(float), x_test.astype(float)
+    return x_train.astype(float), x_test.astype(float), owners
+
+
+def _encode(
+    train: pd.DataFrame, test: pd.DataFrame, nominal_columns: list
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """One-hot nominal and non-numeric columns; align test to train's columns."""
+    x_train, x_test, _ = _encode_with_owners(train, test, nominal_columns)
+    return x_train, x_test
 
 
 def target_classes(values: pd.Series, ordinal: bool = False) -> list:

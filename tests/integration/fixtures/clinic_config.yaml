@@ -156,7 +156,7 @@ evaluation:
   tstr_seeds: 3
   # Model-ranking agreement; three ceiling runs of each kind keep the tests short
   # (the default is 20).
-  ranking_agreement: { enabled: true, ceiling_resamples: 3 }
+  ranking_agreement: { enabled: true, ceiling_resamples: 3, importance_repeats: 2, importance_splits: 2 }
   binary_target:
     { enabled: false, column: null, positive_classes: [], negative_classes: [] }
 

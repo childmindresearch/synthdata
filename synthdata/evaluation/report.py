@@ -20,7 +20,7 @@ import pandas as pd
 from synthdata import layout, sensitivity
 from synthdata.config import Config
 from synthdata.data import Dataset
-from synthdata.evaluation import ranking_agreement, sizes
+from synthdata.evaluation import feature_importance, ranking_agreement, sizes
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC, METRIC_TYPES
 from synthdata.evaluation.combine import (
@@ -253,6 +253,8 @@ def _load_extras(evaluation_dir: Path, combined: pd.DataFrame, extras: dict) -> 
         "privacy_subgroups": ("privacy_subgroups.csv", {}),
         "ranking_agreement": (ranking_agreement.AGREEMENT_FILENAME, {}),
         "ranking_agreement_ceiling": (ranking_agreement.CEILING_FILENAME, {}),
+        "feature_importance_agreement": (feature_importance.AGREEMENT_FILENAME, {}),
+        "feature_importance_ceiling": (feature_importance.CEILING_FILENAME, {}),
         "checks": ("checks.csv", {}),
         "dataset_sizes": (sizes.SIZES_FILENAME, {}),
         "unranked": (UNRANKED_FILENAME, {"index_col": 0, "header": [0, 1, 2]}),
@@ -460,9 +462,10 @@ def _without_unranked(extras: dict) -> dict:
         table = extras.get(key)
         if table is not None and not table.empty and "model" in table.columns:
             extras[key] = table[[kept(m) for m in table["model"]]]
-    table = extras.get("ranking_agreement")
-    if table is not None and not table.empty:
-        extras["ranking_agreement"] = table[[kept(m) for m in table["dataset"]]]
+    for key in ("ranking_agreement", "feature_importance_agreement"):
+        table = extras.get(key)
+        if table is not None and not table.empty:
+            extras[key] = table[[kept(m) for m in table["dataset"]]]
     reports = extras.get("log_disparity_reports")
     if reports:
         extras["log_disparity_reports"] = {m: r for m, r in reports.items() if kept(m)}
@@ -1031,6 +1034,132 @@ def _distribution_summary(
     return lines
 
 
+def _feature_importance_lines(extras, paths: _Paths, links: _Links) -> list:
+    """Whether the panel's models rely on the same features on each dataset as
+    on real data. Agreement values only: the page names no feature."""
+    lines = ["", "#### Do the same features matter?", ""]
+    table = extras.get("feature_importance_agreement")
+    if table is None or table.empty:
+        return [
+            *lines,
+            "Feature-importance agreement was not computed this run "
+            "(`evaluation.ranking_agreement.feature_importance`).",
+        ]
+    fi = feature_importance
+    lines += [
+        "A user of the data may also ask which features a model relies on. Each panel model "
+        "is fitted on a dataset and every feature's **permutation importance** is measured on "
+        "the real holdout: how much the model's macro AUPRC drops when that feature's values "
+        "are shuffled among the holdout rows. Two lists of features ordered by importance are "
+        "compared at their top. The **rank-biased overlap** is 1 when the two lists are in the "
+        "same order and falls toward the chance level below when they are unrelated; the first "
+        "ten places carry 86% of its weight. The **top-10 overlap** is the share of the ten "
+        "most important features the two lists have in common.",
+        "",
+        "Two samples of real patients do not give the same list either, so the real training "
+        "rows are split several times into two halves that share no patient. Each dataset "
+        "gives a random piece as large as one half, and its lists are compared with those of "
+        "every real half. The **ceiling** is the agreement of the two real halves of a split: "
+        "what a second sample of real patients reaches. **Consensus** compares the lists "
+        "averaged over the panel, the one to read; **single model** compares model by model "
+        "and averages, which is lower but steadier. **Between models** is the rank-biased "
+        "overlap between two different panel models fitted on the same rows: how much the "
+        "choice of model alone moves the list. Reported, not part of the generator ranking. "
+        "On test data the measure told a dataset with about a third of its relationships "
+        "destroyed from a sound one, and did not detect a tenth.",
+        "",
+    ]
+    is_split = table["dataset"].astype(str).str.startswith(fi.SPLIT_PREFIX)
+    datasets = table[~is_split]
+    if fi.separates_marginals(table, extras.get("feature_importance_ceiling")) is False:
+        lines += [
+            "**No resolution on this data.** The independent-marginals baseline, which holds no "
+            "relation between the features and the target, agrees with the real halves as "
+            "well as the real halves agree with each other. The values below therefore cannot "
+            "tell a sound dataset from one without any such relation; the usual reason is a "
+            "weak signal or few rows.",
+            "",
+        ]
+    if "size_matched" in datasets.columns and not datasets["size_matched"].astype(bool).all():
+        off = sorted(
+            set(datasets.loc[~datasets["size_matched"].astype(bool), "dataset"].astype(str))
+        )
+        lines += [
+            f"**Not size-matched:** {', '.join(f'`{name}`' for name in off)}. These have fewer "
+            "rows than one half of the real rows, so their models were fitted on fewer rows "
+            "than the real ones they are compared with.",
+            "",
+        ]
+
+    def number(value, digits=2):
+        return "n/a" if pd.isna(value) else f"{value:.{digits}f}"
+
+    by_scope = {
+        scope: part.set_index("dataset") for scope, part in datasets.groupby("scope", sort=False)
+    }
+    rows = []
+    if fi.CONSENSUS in by_scope and fi.SINGLE_MODEL_MEAN in by_scope:
+        single = by_scope[fi.SINGLE_MODEL_MEAN]
+        for name, row in by_scope[fi.CONSENSUS].iterrows():
+            spread = row.get("rank_biased_overlap_sd")
+            rows.append(
+                {
+                    "model": name,
+                    "consensus overlap": number(row["rank_biased_overlap"])
+                    + ("" if pd.isna(spread) else f" (sd {spread:.2f})"),
+                    "consensus top 10": number(row["top10_overlap"]),
+                    "single model overlap": number(single.loc[name, "rank_biased_overlap"])
+                    if name in single.index
+                    else "n/a",
+                    "single model top 10": number(single.loc[name, "top10_overlap"])
+                    if name in single.index
+                    else "n/a",
+                    "between models": number(row["between_models"]),
+                }
+            )
+    if rows:
+        lines += [
+            _dataframe_to_markdown(pd.DataFrame(rows)),
+            "",
+            "Overlap is the rank-biased overlap, averaged over the real halves; sd is its "
+            "standard deviation over them.",
+            "",
+        ]
+    ceiling = extras.get("feature_importance_ceiling")
+    if ceiling is not None and not ceiling.empty:
+        labels = {fi.CONSENSUS: "consensus", fi.SINGLE_MODEL_MEAN: "single model"}
+        measures = {
+            "rank_biased_overlap": "rank-biased overlap",
+            "top10_overlap": "top-10 overlap",
+            "top20_overlap": "top-20 overlap",
+        }
+        lines += [
+            "**Ceiling.** Agreement between the two halves of the real rows (mean, lowest and "
+            "highest over the splits), and the chance level: the mean for two unrelated lists "
+            "of as many features. A dataset near the ceiling points its users to the same "
+            "features as real data of that size. The floor to read a low value against is the "
+            "independent-marginals baseline in the table above, not the chance level: models "
+            "fitted on data without any relation to the target are still measured on real "
+            "rows, where a feature they happen to use can carry a real effect, so that "
+            "baseline sits above chance.",
+            "",
+            _dataframe_to_markdown(
+                ceiling.assign(
+                    scope=ceiling["scope"].map(labels), measure=ceiling["measure"].map(measures)
+                ).rename(columns={"scope": "readout", "n_splits": "splits"})
+            ),
+            "",
+        ]
+    lines += [
+        f"Tables: {links.file(paths.evaluation / fi.AGREEMENT_FILENAME)}, "
+        f"{links.maybe(paths.evaluation / fi.CEILING_FILENAME)}. Every feature's importance "
+        "per panel model and dataset, with the consensus list: "
+        f"{links.maybe(paths.evaluation / fi.IMPORTANCE_FILENAME)} (sensitivity tier "
+        "`real-detail`: it shows how each real column relates to the target).",
+    ]
+    return lines
+
+
 def _ranking_agreement_lines(extras, paths: _Paths, links: _Links) -> list:
     """Whether a panel of predictive models ranks on each dataset as on real data."""
     lines = ["", "### Does the ranking of predictive models carry over?", ""]
@@ -1296,6 +1425,7 @@ def _utility_section(cfg, extras, paths: _Paths, links: _Links) -> str:
             f"positive {bt.positive_classes} versus negative {bt.negative_classes}.",
         ]
     lines += _ranking_agreement_lines(extras, paths, links)
+    lines += _feature_importance_lines(extras, paths, links)
     lines += ["", "### All utility metrics", "", *_metric_plots(paths, links, "utility")]
     return "\n".join(lines)
 
@@ -1716,6 +1846,9 @@ _FILE_DESCRIPTIONS = {
     "ranking_agreement.csv": "Agreement of each dataset's ranking of the predictive-model panel with the real ranking, with intervals.",
     "ranking_agreement_models.csv": "Macro AUPRC of every panel model per dataset: on the holdout, and on the dataset's own held-back rows.",
     "ranking_agreement_ceiling.csv": "The same agreement for resamples of the real training rows: the ceiling.",
+    "feature_importance_agreement.csv": "Agreement of each dataset's most important features with those of halves of the real rows, for the panel's consensus and per panel model.",
+    "feature_importance_ceiling.csv": "The same agreement between two halves of the real rows (the ceiling), and the level of unrelated lists.",
+    "feature_importance.csv": "Permutation importance of every feature, per panel model and dataset. Names every column.",
     "fairness_gaps.csv": "Holdout fairness gap errors per model, with the classifier's holdout balanced accuracy and interval.",
     "fairness_gaps_by_group.csv": "Synthetic- and real-trained subgroup gaps per model, class and protected group.",
     "metric_directions.csv": "Whether higher, lower or closer to 0 is better for each metric, and its ideal value.",

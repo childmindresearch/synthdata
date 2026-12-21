@@ -148,7 +148,7 @@ The settings you will most often change, by section:
 | `evaluation.equalize_size` | Score a dataset with more rows than `generation.n_samples` on a subsample of that size | `true`; see [Dataset size](#dataset-size) |
 | `evaluation.primary_metrics` | The short, pre-registered metric set the ranking reads; every other metric is a diagnostic | the default six, see [Ranking](#ranking) |
 | `evaluation.ranking_bootstrap` | Bootstrap draws behind the ranking's intervals and ties | `1000`; `0` = t-intervals over seeds only |
-| `evaluation.ranking_agreement.*` | Whether predictive models rank on synthetic data as on real data: on or off, ceiling resamples, TabPFN in the panel | `{enabled: true, ceiling_resamples: 20, tabpfn: false}`; see [Does model ranking carry over?](#utility-does-model-ranking-carry-over) |
+| `evaluation.ranking_agreement.*` | Whether predictive models rank on synthetic data as on real data, and whether they rely on the same features: on or off, ceiling resamples, TabPFN in the panel, feature importance on or off with its shuffles and splits | `{enabled: true, ceiling_resamples: 20, tabpfn: false, feature_importance: true, importance_repeats: 5, importance_splits: 5}`; see [Does model ranking carry over?](#utility-does-model-ranking-carry-over) |
 | `evaluation.rank_weights` | How much fidelity, utility, privacy and fairness count in the overall score. All four keys are required; a config from before 0.50.0 with three keys still loads, with fidelity at 1 and a warning | `{fidelity: 1, utility: 1, privacy: 1, fairness: 1}` |
 | `disclosure.min_cell_count` | Smallest count of real rows that the output files meant for sharing show exactly; see [What is safe to share](#what-is-safe-to-share) | `5` (default), `10`, `11` |
 
@@ -788,11 +788,46 @@ The synthetic-only ranking is the one a user of the released data can compute, s
 
 **The ceiling.** Even a second real sample would not reproduce the real ranking exactly, least of all between models that perform alike. So the panel is also fitted on real rows `ceiling_resamples` (default 20) more times in two ways: on bootstrap resamples of the training patients (rows named `real_resample_<i>`, the ceiling of the TSTR ranking) and on other 80/20 splits of the training rows (`real_resplit_<i>`, the ceiling of the synthetic-only ranking). `ranking_agreement_ceiling.csv` gives the median, lowest and highest agreement of those with the real ranking. A synthetic dataset inside that range ranks models about as well as real data would. Two baseline checks in `checks.csv` use it: the train copy must reach the range and the independent marginals must stay below it.
 
-`ranking_agreement_models.csv` holds every panel model's scores per dataset, and an `error` column (the kind of error; the message is in the log) for a model that could not be fitted on a dataset. Such a model is left out of every dataset's comparison, so that all datasets are ranked on the same models, and `n_models` drops for all. The step is reported, not ranked: it does not change any generator's score.
+`ranking_agreement_models.csv` holds every panel model's scores per dataset, and an `error` column (the kind of error; the message is in the log) for a model that could not be fitted on a dataset. Such a model is left out of every dataset's comparison, so that all datasets are ranked on the same models, and `n_models` drops for all. A dataset that lacks a real column is left out of the step with a warning in the log; the output checks name the columns. The step is reported, not ranked: it does not change any generator's score.
 
-**TabPFN in the panel.** `tabpfn: true` adds TabPFN's classifier as a seventeenth model. It needs the optional install and, beyond about 1,000 rows, a GPU. TabPFN takes no row weights, so it uses its own `balance_probabilities` option instead; it is the one panel model for which that differs. It is off by default so that the panel is the same on every machine.
+**TabPFN in the panel.** `tabpfn: true` adds TabPFN's classifier as a seventeenth model. It needs the optional install and, beyond about 1,000 rows, a GPU. Every evaluation worker loads it on the GPU at once: at about 10,000 rows and 360 features each held 13 to 15 GB, so six workers need a 96 GB card; on a smaller one lower `compute.max_workers`. TabPFN takes no row weights, so it uses its own `balance_probabilities` option instead; it is the one panel model for which that differs. It is off by default so that the panel is the same on every machine.
 
 **Cost.** Two panel fits for the real rows and for each dataset, and two for each of the `ceiling_resamples`. `enabled: false` skips the step; `ceiling_resamples: 0` skips the ceiling and its two checks.
+
+#### Do the same features matter?
+
+The second part of the step (`feature_importance: true`, the default) asks a related question: *would a user of the synthetic data come to the same conclusion about which features drive the prediction?*
+
+**What is measured.** Each panel model is fitted on a dataset. Then, for every feature, that feature's values are shuffled among the holdout rows, so the feature no longer carries information, and the model's macro AUPRC on the holdout is measured again. The drop is the feature's **permutation importance** for that model (the mean over `importance_repeats` shuffles, default 5). A nominal feature is shuffled as a whole. This gives one list of features, ordered by importance, per panel model and dataset. The **consensus** list averages the importances over the panel, after scaling each model's importances to sum to 1.
+
+**How two lists are compared.** Only the top of a list means something: on a wide table most features have an importance of about zero and their order is noise. So the comparison uses measures that count the top:
+
+| Column | Meaning |
+| --- | --- |
+| `rank_biased_overlap` | 1 = the two lists are in the same order; falls toward the chance level when they are unrelated. The first ten places carry 86% of the weight |
+| `top10_overlap`, `top20_overlap` | Share of the 10 (20) most important features the two lists have in common; empty when the table has no more features than that |
+
+**What a dataset is compared with.** Two samples of real patients do not give the same list either. The real training rows are therefore split `importance_splits` times (default 5) into two halves that share no patient, and the panel's importances are measured on each half. Each synthetic dataset gives a random piece as large as one half, and its lists are compared with those of every real half. The agreement between the two real halves of a split is the **ceiling**: what a fresh sample of real patients reaches at that size. Because every fit uses half the rows, the values are lower than they would be at full size; read them against the ceiling, not as absolute numbers.
+
+`feature_importance_agreement.csv` has one row per dataset and `scope`:
+
+| `scope` | Meaning |
+| --- | --- |
+| `consensus` | The dataset's consensus list against each real half's consensus list. The readout to look at first |
+| `single_model_mean` | Each panel model's list against the same model's list on a real half, averaged over the models. Lower, but steadier |
+| a panel model's name | That model alone |
+
+Its other columns: `rank_biased_overlap_sd`, `rank_biased_overlap_min` and `rank_biased_overlap_max` (standard deviation, lowest and highest value over the real halves), `n_comparisons` (real halves compared with), `between_models` (mean rank-biased overlap between two different panel models fitted on the same rows: how much the choice of model alone moves the list), `fit_rows`, and `size_matched` (false for a dataset with fewer rows than a real half). Rows named `real_half_split_<k>` are the ceiling splits themselves.
+
+`feature_importance_ceiling.csv` gives the mean, lowest and highest agreement over the splits for the two summary scopes, next to `chance`: the mean for two unrelated lists of as many features. A dataset near the ceiling points its users to the same features as real data would. The floor to read a low value against is the **independent-marginals baseline**, not `chance`: models fitted on data without any relation to the target are still measured on real rows, where a feature they happen to use can carry a real effect, so that baseline sits above `chance`. Two checks in `checks.csv` use the ceiling: the train copy must reach its lowest value and the independent marginals must stay below it. When the marginals reach the ceiling, the measure cannot tell a dataset without any feature-target relation from real data (a weak signal or few rows); the check warns and the report says "No resolution on this data" above the table.
+
+A dataset that lacks a real column, or whose piece holds fewer than two target classes, is left out with a warning in the log; the other datasets are not affected.
+
+`feature_importance.csv` holds every feature's importance and its standard error over the shuffles, per panel model and dataset (`real_half_<k>_a` and `_b` are the real halves; model `consensus` is the consensus list). Sort it by `importance` within a dataset and model to see the list itself. It shows how each real column relates to the target, so its sensitivity tier is `real-detail`; the two agreement tables name no feature and are `aggregate`.
+
+**How much it can tell.** On test data the measure separated a dataset with about a third of its relationships destroyed from a sound one, and did not detect a tenth (`docs/verification.md`, row "Feature-importance agreement"). It is a diagnostic to read next to the ranking, and it does not change any generator's score. Permutation importance also has a known blind spot: when two features carry the same information, shuffling one costs the model little, so both look less important than they are together.
+
+**Cost.** This is the longest part of the step on a wide table: for every dataset and for each of the `2 x importance_splits` real halves, one panel fit and `features x importance_repeats` predictions of the holdout per panel model (about 20 to 30 core-minutes per dataset at 350 features and 5,000 to 10,000 rows, and about an hour at 680 features; on the simulated clinical dataset the whole part took 48 minutes with 6 workers). `feature_importance: false` skips it and leaves the ranking agreement as it is. The optional TabPFN panel model takes no part in it.
 
 ### Privacy: evidence, not a verdict
 

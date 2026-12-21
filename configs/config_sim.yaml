@@ -265,7 +265,17 @@ evaluation:
   # real data? Reported, not ranked. ceiling_resamples: times the panel is
   # fitted again on real rows, resampled and re-split (the real-against-real
   # ceiling). tabpfn: add TabPFN to the panel (optional install, GPU).
-  ranking_agreement: { enabled: true, ceiling_resamples: 20, tabpfn: false }
+  # feature_importance: also compare which features the panel's models rely
+  # on (permutation importance on the holdout) with halves of the real rows.
+  # importance_splits: times the real rows are halved; importance_repeats:
+  # shuffles per feature. The longest part of the step on a wide table.
+  ranking_agreement:
+    enabled: true
+    ceiling_resamples: 20
+    tabpfn: false
+    feature_importance: true
+    importance_repeats: 5
+    importance_splits: 5
   # Overall score = weighted geometric mean of the fidelity, utility,
   # privacy and fairness scores.
   rank_weights: { fidelity: 1.0, utility: 1.0, privacy: 1.0, fairness: 1.0 }

@@ -17,6 +17,7 @@ from synthdata.evaluation import (
     combine,
     custom_eval,
     fairness_gaps,
+    feature_importance,
     primary,
     ranking_agreement,
     report,
@@ -432,6 +433,35 @@ def run_evaluation(
         index=False,
     )
 
+    # The second part of the same step: which features the panel relies on.
+    try:
+        importance_result = feature_importance.run_feature_importance(
+            selected_datasets,
+            dataset,
+            eval_cfg.ranking_agreement,
+            cfg.seed,
+            compute_cfg=cfg.compute,
+            reference_rows=reference_rows,
+        )
+    except Exception as exc:  # noqa: BLE001 -- a reported step must not cost the ranked results
+        logger.exception("[feature importance] failed and is left out of this evaluation: %s", exc)
+        importance_result = {}
+    _write_table(
+        importance_result.get("agreement"),
+        output_dir / feature_importance.AGREEMENT_FILENAME,
+        index=False,
+    )
+    _write_table(
+        importance_result.get("ceiling"),
+        output_dir / feature_importance.CEILING_FILENAME,
+        index=False,
+    )
+    _write_table(
+        importance_result.get("importance"),
+        output_dir / feature_importance.IMPORTANCE_FILENAME,
+        index=False,
+    )
+
     def combined_table(names, primary_metrics):
         return combine.build_combined_table(
             synthcity_results,
@@ -555,7 +585,9 @@ def run_evaluation(
                 )
             except Exception as exc:  # noqa: BLE001 -- a check must never stop the evaluation
                 logger.warning("[checks] dependency rules could not be scored: %s", exc)
-        agreement_rows = ranking_agreement.baseline_checks(agreement_result)
+        agreement_rows = ranking_agreement.baseline_checks(
+            agreement_result
+        ) + feature_importance.baseline_checks(importance_result)
         if agreement_rows:
             checks_table = pd.concat(
                 [checks_table, pd.DataFrame(agreement_rows, columns=checks_table.columns)],
@@ -583,6 +615,8 @@ def run_evaluation(
         "ranking_summary": ranking_summary,
         "ranking_agreement": agreement_result.get("agreement"),
         "ranking_agreement_ceiling": agreement_result.get("ceiling"),
+        "feature_importance_agreement": importance_result.get("agreement"),
+        "feature_importance_ceiling": importance_result.get("ceiling"),
         "checks": checks_table,
         "dataset_sizes": dataset_sizes,
         "unranked": unranked_table,

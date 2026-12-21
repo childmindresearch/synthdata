@@ -539,6 +539,42 @@ def test_model_ranking_agreement_is_reported_for_every_dataset(pipeline_run):
     assert "ranking_agreement.csv" in report
 
 
+def test_feature_importance_agreement_is_reported_for_every_dataset(pipeline_run):
+    folder = pipeline_run.evaluation_dir
+    table = pd.read_csv(folder / "feature_importance_agreement.csv")
+    ceiling = pd.read_csv(folder / "feature_importance_ceiling.csv")
+    importance = pd.read_csv(folder / "feature_importance.csv")
+    scored = set(pipeline_run.combined().index)
+    # Every evaluated dataset, and the fixture's two splits of the real rows.
+    splits = {f"real_half_split_{k}" for k in range(2)}
+    halves = {f"real_half_{k}_{side}" for k in range(2) for side in "ab"}
+    assert set(table["dataset"]) == scored | splits
+    assert set(importance["dataset"]) == scored | halves
+    # The consensus, the single-model mean and the 16 panel models.
+    assert table.groupby("dataset")["scope"].nunique().eq(18).all()
+    assert table["rank_biased_overlap"].between(0, 1).all()
+    assert table["top10_overlap"].dropna().between(0, 1).all()
+    datasets = table[table["dataset"].isin(scored)]
+    assert (datasets["n_comparisons"] == 4).all()
+    assert (ceiling["n_splits"] == 2).all()
+    assert set(ceiling["scope"]) == {"consensus", "single_model_mean"}
+    assert importance["importance"].notna().all()
+    assert importance.groupby(["dataset", "model"])["feature"].nunique().nunique() == 1
+    # Reported, never ranked: no column of the combined table comes from it.
+    columns = [str(c[-1]) for c in pipeline_run.combined().columns]
+    assert not any("importance" in c or "overlap" in c for c in columns)
+    names = set(pd.read_csv(folder / "checks.csv")["check"])
+    assert "feature_importance_copy_at_ceiling" in names
+    assert "feature_importance_marginals_below_ceiling" in names
+    report = pipeline_run.report_path.read_text()
+    assert "Do the same features matter?" in report
+    assert "feature_importance_agreement.csv" in report
+    # The report gives agreement values only: it names no feature in this section.
+    section = report.split("Do the same features matter?")[1].split("\n### ")[0]
+    features = set(importance["feature"])
+    assert not any(f"`{name}`" in section or f"| {name} |" in section for name in features)
+
+
 def test_copying_training_rows_does_not_pay_off_overall(pipeline_run):
     # The copy has the best utility and the worst privacy; a sum of the two
     # ranked it above every generator but one. Its privacy must now keep it
@@ -804,6 +840,8 @@ def test_every_output_file_has_a_sensitivity_tier(pipeline_run):
     assert tier["generation", f"{DATASETS[0]}.csv"] == sensitivity.SYNTHETIC_ROWS
     assert tier["imputation", "missing_blocks.csv"] == sensitivity.REAL_DETAIL
     assert tier["imputation", "missing_blocks_summary.csv"] == sensitivity.AGGREGATE
+    assert tier["evaluation", "feature_importance.csv"] == sensitivity.REAL_DETAIL
+    assert tier["evaluation", "feature_importance_agreement.csv"] == sensitivity.AGGREGATE
     assert tier["experiment", "report.md"] == sensitivity.AGGREGATE
     assert tier["experiment", "manifest.json"] == sensitivity.AGGREGATE
     assert tier["config", "config_snapshot.json"] == sensitivity.AGGREGATE
