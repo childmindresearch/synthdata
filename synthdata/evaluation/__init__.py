@@ -350,6 +350,10 @@ def run_evaluation(
     tstr_table = custom_eval.build_tstr_table(tstr_result)
     _write_table(tstr_table, output_dir / "tstr_holdout.csv")
 
+    correlation_result = custom_eval.run_holdout_correlation_evaluation(
+        selected_datasets, dataset, eval_cfg.custom
+    )
+
     privacy_result = custom_eval.run_privacy_evaluation(
         selected_datasets,
         dataset,
@@ -409,6 +413,7 @@ def run_evaluation(
             privacy_result=privacy_result,
             fairness_gap_table=fairness_gap_table,
             primary_metrics=primary_metrics,
+            correlation_result=correlation_result,
         )
 
     combined = combined_table(ranked_names, eval_cfg.primary_metrics)
@@ -429,6 +434,7 @@ def run_evaluation(
                 fairness_gap_result,
                 privacy_result,
                 ordinal=dataset.target_column in dataset.ordinal_columns,
+                correlation_result=correlation_result,
             )
 
             def bootstrap(table):

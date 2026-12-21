@@ -18,6 +18,7 @@ A plain-language guide to every number in `report.md` and `combined_evaluation.c
 | `tstr_macro_auprc` (primary), `tstr_macro_f1`, `tstr_balanced_accuracy` | **Train on synthetic, test on real.** A fixed XGBoost classifier learns the target from the synthetic rows and predicts the real holdout. Macro and balanced scores weigh every class equally. Macro AUPRC asks how well each class's patients are ranked above the rest, at every threshold; macro-F1 and balanced accuracy score one decision (the most likely class), so they move when the threshold moves and are reported, not ranked. | Higher is better. The `baseline_train_copy` row is the ceiling (train on real, test on real). Chance level is the class share for AUPRC and about 1 / number of classes for macro-F1 and balanced accuracy. |
 | `tstr_kappa` | Agreement between predictions and truth beyond chance (Cohen's kappa). | 0 = chance, 1 = perfect. Ranked in the legacy composite. |
 | `f1_<class>` | F1 of one class. | Shows which class the synthetic data gets wrong. |
+| `corr_mat_diff_holdout` (primary) | **Are the relationships between columns kept?** One association value per pair of columns (Pearson correlation, correlation ratio, or Cramér's V for two categorical columns), computed on the synthetic data and on the real holdout; the metric is the overall size of the differences. It is SynthEval's `corr_mat_diff` (below) with the holdout as the real side. | Lower is better, but never 0: two samples of the same population differ by chance, and the `baseline_train_copy` row shows how much (it is a real sample the holdout has not seen). A generator near the copy's value keeps the associations as well as real data does; `baseline_marginals` shows the value when every relationship is lost. Scores below the copy's value are chance, not better data. |
 | `tsts_*` | **Train on synthetic, test on synthetic**: the same classifier fitted and scored inside the synthetic data (80/20 split; the train copy is split by patient). | Not ranked. TSTS far above TSTR means the synthetic data holds a pattern that real rows don't share; TSTS near chance means the generator lost the target. |
 
 ### Distributions (SynthEval)
@@ -27,7 +28,7 @@ A plain-language guide to every number in `report.md` and `combined_evaluation.c
 | `avg_dwm_diff` | Dimension-wise means: average difference between real and synthetic column means (scaled). | Lower |
 | `pca_eigval_diff`, `pca_eigvec_ang` | Whether the main directions of variation (principal components) match. | Lower |
 | `avg_cio` | Confidence-interval overlap of column means. | Higher |
-| `corr_mat_diff` (primary) | Difference between the real and synthetic correlation matrices (mixed: numeric and categorical). | Lower |
+| `corr_mat_diff` | Difference between the train split's and the synthetic correlation matrices (mixed: numeric and categorical). A copy of train scores 0, a perfect generator does not; the ranking uses `corr_mat_diff_holdout` (under Utility, custom) instead. | Lower |
 | `mutual_inf_diff` | Same, with mutual information instead of correlation. | Lower |
 | `ks_tvd_stat`, `frac_ks_sigs` | Kolmogorov-Smirnov distance per column (TVD for categories) and the share of columns that differ significantly. | Lower |
 | `avg_h_dist` | Hellinger distance between column distributions (0 = identical, 1 = no overlap). | Lower |

@@ -20,9 +20,11 @@ import pandas as pd
 from synthdata.compute import run_per_model
 from synthdata.config import ComputeConfig
 from synthdata.data import Dataset
+from synthdata.evaluation import association
 from synthdata.evaluation.baselines import baseline_name
 from synthdata.evaluation.catalog import (
     FAIRNESS_GAPS_NAME,
+    HOLDOUT_CORRELATION_NAME,
     LOG_DISPARITY_METRICS,
     TSTR_NAME,
     resolve_selection,
@@ -47,6 +49,7 @@ _CUSTOM_EVALUATORS = {
     _LOG_DISPARITY_NAME: "fairness",
     FAIRNESS_GAPS_NAME: "fairness",
     TSTR_NAME: "utility",
+    HOLDOUT_CORRELATION_NAME: "utility",
     ANONYMETER_NAME: "privacy",
     HOLDOUT_DISTANCE_NAME: "privacy",
     DOMIAS_NAME: "privacy",
@@ -358,6 +361,28 @@ def run_tstr_evaluation(
         "tsts": {name: pair[1] for name, pair in run.results.items() if pair[1] is not None},
         "classes": [str(c) for c in classes],
     }
+
+
+def run_holdout_correlation_evaluation(
+    synthetic_datasets: dict[str, pd.DataFrame],
+    dataset: Dataset,
+    selection_cfg,
+) -> dict:
+    """``corr_mat_diff_holdout``: SynthEval's mixed correlation difference with
+    the holdout as the real side (see synthdata.evaluation.association).
+
+    Runs in this process, one matrix per dataset. Returns ``{}`` when the
+    evaluator is not selected, there is no test split, or a numeric column
+    of the holdout cannot be read as numbers (logged).
+    """
+    if not _selected(selection_cfg, HOLDOUT_CORRELATION_NAME):
+        return {}
+    return association.run_holdout_correlation_evaluation(
+        synthetic_datasets,
+        dataset.test_imputed_df,
+        dataset.all_categorical_columns,
+        train=dataset.train_imputed_df,
+    )
 
 
 def run_fairness_gap_evaluation(
