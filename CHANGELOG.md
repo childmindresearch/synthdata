@@ -4,6 +4,14 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.52.3 (2026-12-21)
+
+Corrects the times stated for 0.52.2. Nothing in the pipeline or the tests changes.
+
+### Fixed
+
+- **The 0.52.2 entry and `tests/integration/README.md` now state the CI times that were measured.** The integration tier in CI takes about 10 minutes instead of 21, not about 8: on the first CI run of 0.52.2 the two jobs took 9 min 23 s and 9 min 44 s, including install. The figures come from that single run.
+
 ## 0.52.2 (2026-12-21)
 
 The integration tests run in about half the time. Nothing in the pipeline changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.
