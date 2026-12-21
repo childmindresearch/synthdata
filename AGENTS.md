@@ -38,7 +38,7 @@ uv run synthdata-run --config configs/config_hepatitis.yaml               # full
 uv run synthdata-run --config configs/config_sim.yaml --detach            # long run in background
 ```
 
-- The checks to run before a push are listed once, in [.claude/skills/verify/SKILL.md](.claude/skills/verify/SKILL.md). They mirror `.github/workflows/ci.yml`; if the two disagree, the workflow is right. The integration tier needs `--with catboost==1.2.10`.
+- The checks to run before a push are listed once, in [.claude/skills/verify/SKILL.md](.claude/skills/verify/SKILL.md). They mirror `.github/workflows/ci.yml`; if the two disagree, the workflow is right. The integration tier needs `--with catboost==1.2.10`; CI runs it as two jobs side by side, and the one command of the skill covers both.
 - The golden check compares every metric of a fixture run with a stored reference per platform ([tests/integration/README.md](tests/integration/README.md)). Linux CUDA is canonical. Run it after any dependency or submodule bump. When a PR changes a metric or generator on purpose, re-record on the Linux GPU machine and commit the CSV with the change, or say in the PR that it needs re-recording.
 - `torch` results differ by OS and device, so compare numbers only within one platform.
 - ty is beta and pinned. Fix new errors rather than adding `# ty: ignore`; when an ignore is unavoidable, give the reason on the same line. Its warnings include a known false positive on pandas (a list passed as `columns=`).

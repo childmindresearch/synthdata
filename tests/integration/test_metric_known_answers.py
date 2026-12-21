@@ -15,54 +15,21 @@ of these orderings failing, without needing exact reference values.
 
 from __future__ import annotations
 
-import copy as copy_module
-import dataclasses
-
 import numpy as np
 import pandas as pd
 import pytest
 
-from synthdata.data import load_dataset, load_imputed_splits
-from synthdata.evaluation import run_evaluation
+from synthdata.data import load_dataset
+
+from .conftest import after_run, run_planted_case
+from .planted import N_ROWS
 
 pytestmark = pytest.mark.integration
 
-N_ROWS = 120
 
-
-@pytest.fixture(scope="module")
-def known_answer_run(imputed_run, tmp_path_factory) -> tuple[pd.DataFrame, dict]:
-    cfg = copy_module.deepcopy(imputed_run.cfg)
-    cfg.evaluation.output_dir = str(tmp_path_factory.mktemp("known_answers"))
-    cfg.evaluation.generate_report = False
-    cfg.evaluation.save_per_model_syntheval_plots = False
-    # The planted copy and shuffle are this module's references already.
-    cfg.evaluation.baselines = []
-    dataset = load_imputed_splits(load_dataset(cfg))
-
-    real = dataset.train_imputed_df.reset_index(drop=True)
-    copied = real.sample(n=N_ROWS, random_state=0).reset_index(drop=True)
-    rng = np.random.default_rng(0)
-    shuffled = pd.DataFrame(
-        {column: rng.permutation(copied[column].to_numpy()) for column in copied.columns}
-    )
-    # A second seed replicate of the shuffle (a fresh permutation) gives the
-    # ranking summary one model with a real spread to put an interval on.
-    reshuffled = pd.DataFrame(
-        {column: rng.permutation(copied[column].to_numpy()) for column in copied.columns}
-    )
-    return run_evaluation(
-        cfg,
-        dataset,
-        {
-            "copy": copied,
-            # Same rows with the columns reversed: every metric must match by
-            # name, so its scores must equal the copy's.
-            "copy_twin": copied[copied.columns[::-1]].copy(),
-            "shuffle": shuffled,
-            "shuffle__rep1": reshuffled,
-        },
-    )
+@after_run("imputed")
+def known_answer_run(run) -> tuple[pd.DataFrame, dict]:
+    return run_planted_case(run, "known_answers")
 
 
 @pytest.fixture(scope="module")
@@ -216,26 +183,10 @@ def test_holdout_distances_flag_the_copy_as_closer_to_train(known_answers):
     assert ratio["copy"] == pytest.approx(0.0, abs=1e-9)
 
 
-@pytest.fixture(scope="module")
-def roleless_run(imputed_run, tmp_path_factory) -> pd.DataFrame:
+@after_run("imputed")
+def roleless_run(run) -> pd.DataFrame:
     """The copy scored with no sensitive or protected columns declared."""
-    cfg = copy_module.deepcopy(imputed_run.cfg)
-    cfg.evaluation.output_dir = str(tmp_path_factory.mktemp("no_roles"))
-    cfg.evaluation.generate_report = False
-    cfg.evaluation.baselines = []
-    cfg.evaluation.synthcity.enabled = False
-    cfg.evaluation.log_disparity.protected_columns = []
-    cfg.evaluation.log_disparity.protected_map = []
-    cfg.evaluation.log_disparity.protected_bins = []
-    cfg.data.sensitive_columns = []
-    cfg.data.protected_columns = []
-    dataset = dataclasses.replace(
-        load_imputed_splits(load_dataset(imputed_run.cfg)),
-        sensitive_columns=[],
-        protected_columns=[],
-    )
-    real = dataset.train_imputed_df.reset_index(drop=True)
-    return run_evaluation(cfg, dataset, {"copy": real.sample(n=N_ROWS, random_state=0)})[0]
+    return run_planted_case(run, "roleless")
 
 
 def test_role_metrics_are_skipped_when_their_role_is_empty(roleless_run):
@@ -249,67 +200,10 @@ def test_role_metrics_are_skipped_when_their_role_is_empty(roleless_run):
     assert "mia_recall" in metrics
 
 
-@pytest.fixture(scope="module")
-def collapsed_run(imputed_run, tmp_path_factory) -> tuple[pd.DataFrame, dict]:
-    """The copy next to a collapsed "generator" whose rows all hold one target class.
-
-    A collapsed generator leaves the one-vs-rest target constant in its
-    synthetic data, so SynthEval's AUROC difference refuses it in every pass.
-    The run must finish and score that model as missing, not stop.
-
-    The fixture's target is binary, so the positive class is split by ``SEX``
-    into two classes in every frame: with three classes the evaluation runs
-    the one-vs-rest passes (``class_averaging: ovr_macro``) this test is about.
-    No protected columns are declared, so the fairness metrics (which still
-    score a one-class synthetic set) leave the passes and ``auroc_diff`` is
-    their only metric: every metric refuses the collapsed model, the case that
-    stopped the stage.
-    """
-    cfg = copy_module.deepcopy(imputed_run.cfg)
-    cfg.evaluation.output_dir = str(tmp_path_factory.mktemp("collapsed"))
-    cfg.evaluation.generate_report = False
-    cfg.evaluation.save_per_model_syntheval_plots = False
-    cfg.evaluation.baselines = []
-    cfg.evaluation.synthcity.enabled = False
-    cfg.evaluation.class_averaging = "ovr_macro"
-    cfg.evaluation.log_disparity.protected_columns = []
-    cfg.evaluation.log_disparity.protected_map = []
-    cfg.evaluation.log_disparity.protected_bins = []
-    cfg.data.protected_columns = []
-    dataset = dataclasses.replace(load_imputed_splits(load_dataset(cfg)), protected_columns=[])
-    target = dataset.target_column
-    sex = dataset.train_imputed_df["SEX"]
-    first_sex = sorted(sex.dropna().unique())[0]
-
-    def three_classes(frame):
-        if frame is None or target not in frame or "SEX" not in frame:
-            return frame
-        frame = frame.copy()
-        split = (frame[target] == 1) & (frame["SEX"] != first_sex)
-        frame.loc[split, target] = 2
-        return frame
-
-    dataset = dataclasses.replace(
-        dataset,
-        **{
-            field.name: three_classes(getattr(dataset, field.name))
-            for field in dataclasses.fields(dataset)
-            if isinstance(getattr(dataset, field.name), pd.DataFrame)
-        },
-    )
-    real = dataset.train_imputed_df.reset_index(drop=True)
-    assert real[target].nunique() == 3
-    majority = real[target].value_counts().idxmax()
-    one_class = real[real[target] == majority]
-    collapsed = one_class.sample(n=N_ROWS, replace=len(one_class) < N_ROWS, random_state=0)
-    return run_evaluation(
-        cfg,
-        dataset,
-        {
-            "copy": real.sample(n=N_ROWS, random_state=0).reset_index(drop=True),
-            "collapsed": collapsed.reset_index(drop=True),
-        },
-    )
+@after_run("imputed")
+def collapsed_run(run) -> tuple[pd.DataFrame, dict]:
+    """The copy next to a collapsed "generator" whose rows all hold one target class."""
+    return run_planted_case(run, "collapsed")
 
 
 def test_a_collapsed_model_is_scored_as_missing_not_a_crash(collapsed_run):
@@ -322,45 +216,20 @@ def test_a_collapsed_model_is_scored_as_missing_not_a_crash(collapsed_run):
     assert per_class.loc["copy"].xs("auroc", level="metric").notna().all()
 
 
-@pytest.fixture(scope="module")
-def oversize_runs(imputed_run, tmp_path_factory) -> dict:
-    """The whole train split scored as a dataset, with and without size equalising.
+@after_run("imputed")
+def oversize_equalized(run) -> tuple:
+    return run_planted_case(run, "oversize_equalized")
 
-    The reference size is ``N_ROWS`` (the fixture's ``generation.n_samples``)
-    and the train split is larger, so the "generator" hands in more rows than
-    every other dataset has.
-    """
-    results = {}
-    for equalize in (True, False):
-        cfg = copy_module.deepcopy(imputed_run.cfg)
-        folder = tmp_path_factory.mktemp(f"oversize_{equalize}")
-        cfg.evaluation.output_dir = str(folder)
-        cfg.evaluation.generate_report = False
-        cfg.evaluation.save_per_model_syntheval_plots = False
-        cfg.evaluation.baselines = []
-        cfg.evaluation.synthcity.enabled = False
-        cfg.evaluation.custom.enabled = False
-        cfg.evaluation.syntheval.metrics = ["hit_rate"]
-        cfg.evaluation.equalize_size = equalize
-        dataset = load_imputed_splits(load_dataset(cfg))
-        real = dataset.train_imputed_df.reset_index(drop=True)
-        combined, extras = run_evaluation(
-            cfg,
-            dataset,
-            {
-                "copy": real.sample(n=N_ROWS, random_state=0),
-                "whole_train": real,
-                "short": real.sample(n=N_ROWS // 2, random_state=1),
-            },
-            sources={"whole_train": "external", "short": "external"},
-        )
-        unranked = pd.read_csv(folder / "unranked_datasets.csv", header=[0, 1, 2], index_col=0)
-        results[equalize] = (
-            combined,
-            {**extras, "unranked_file": unranked},
-            pd.read_csv(folder / "dataset_sizes.csv"),
-        )
-    return results
+
+@after_run("imputed")
+def oversize_as_supplied(run) -> tuple:
+    return run_planted_case(run, "oversize_as_supplied")
+
+
+@pytest.fixture(scope="module")
+def oversize_runs(oversize_equalized, oversize_as_supplied) -> dict:
+    """The whole train split scored as a dataset, with and without size equalising."""
+    return {True: oversize_equalized, False: oversize_as_supplied}
 
 
 def test_a_larger_dataset_is_scored_on_the_reference_number_of_rows(oversize_runs, train_size):

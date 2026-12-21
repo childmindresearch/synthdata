@@ -25,6 +25,8 @@ from synthdata.experiment import (
 )
 from synthdata.utils import SUPERSEDED_DIRNAME
 
+from .conftest import after_run
+
 pytestmark = pytest.mark.integration
 
 MIGRATE = "scripts.migrate_layout"
@@ -84,9 +86,8 @@ def _to_earlier_layout(run) -> None:
         folder.rmdir()  # empty, or the list above missed something
 
 
-@pytest.fixture(scope="module")
-def migration(legacy_run):
-    run = legacy_run
+@after_run("legacy")
+def migration(run):
     root = output_root(run.cfg)
     written_in_one_folder = _digests(root)
     _to_earlier_layout(run)

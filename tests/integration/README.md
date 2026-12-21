@@ -12,6 +12,10 @@ These tests run the real pipeline CLIs (`synthdata-impute`, `-generate`, `-evalu
 
 The suite needs eight independent pipeline runs (`RUNS` in `conftest.py`). They start together on a thread pool when the session begins, each stage in its own subprocess limited to one math thread, so the suite takes about as long as the CPU work divided by the cores rather than the sum of the runs.
 
+What a test module does to a finished run before its tests read the result is a follow-up of that run, declared with `@after_run("<run>")` in the test module: the archive test's second generation and evaluation, the migration test's move, evaluation and migration, and the five planted evaluations of the known-answer tests (`planted.py`, each in a process of its own on its own copy of the data folder, because loading a dataset rewrites the manifest in that folder). A follow-up starts on the same pool the moment its run ends. Written as an ordinary fixture it would wait for its module's first test and run alone on one core. When you add a slow step that prepares a run for a module's tests, make it a follow-up; several follow-ups of one run execute side by side, so at most one of them may write in the run's folders.
+
+Only the `baseline` run uses the fixture's two worker processes, which covers the parallel scheduler; `rerun` uses one, and the two must give identical data and metrics. The `archive`, `legacy` and `imputed` runs use one as well: with more, each per-dataset step of an evaluation starts a fresh process, and on this small table the imports of those processes cost more than the work (one evaluation: 211 CPU-seconds with two workers, 78 with one).
+
 | Run | Stages | Used by |
 | --- | --- | --- |
 | `baseline` | the pipeline defaults where CI can run them: impute (miceforest), generate (Bayesian network, CTGAN, both with HPO, class quotas), evaluate (holdout TSTR with kappa, fairness gaps), plot | `test_pipeline_end_to_end.py`, reproducibility and canary comparisons |
@@ -21,7 +25,7 @@ The suite needs eight independent pipeline runs (`RUNS` in `conftest.py`). They 
 | `cart_canary` | `indicator_only` on shifted held-out rows | test rows never reach the CART fill or ARF |
 | `archive` | one Bayesian network without a search, two seed replicates, with plots; the test then generates and evaluates the same experiment again with one replicate | `test_archived_outputs.py` |
 | `legacy` | one Bayesian network without a search, one replicate, with plots; the test moves its outputs into the layout from before 0.46.0, evaluates and plots again there, then runs `synthdata-migrate-layout` | `test_layout_migration.py` |
-| `imputed` | imputation only, with MissForest | `test_metric_known_answers.py`, which scores planted datasets in-process; MissForest's fill |
+| `imputed` | imputation only, with MissForest | `test_metric_known_answers.py`, which scores the planted datasets of `planted.py` on its imputed splits; MissForest's fill |
 
 | File | Marker | What it checks |
 | --- | --- | --- |
@@ -34,7 +38,7 @@ The suite needs eight independent pipeline runs (`RUNS` in `conftest.py`). They 
 | `test_full_generators.py` | `integration`, `slow` | Every SynthCity model and TabPFN, with HPO (GPU recommended; TabPFGen, off in every config, is not run): every generator ran; a dataset left short by a class the model never made, and a search without a passing trial, are recorded where the manual says (`class_sampling.csv`, `checks.csv`, `dataset_sizes.csv`, the report) instead of failing the test; every scored dataset has the metric families of `test_pipeline_end_to_end.py`, ranks, a model card, and its rows in the per-dataset, ranking-agreement and feature-importance tables |
 | `test_sidecar_generators.py` | `integration`, `slow` | TabularARGN and CDTD (on by default, each in its own environment) in one run: class quotas, evaluation and ranking; CDTD's wrapper against the authors' notebook recipe. Skipped without the environments, failed instead with `SYNTHDATA_REQUIRE_SIDECARS=1` |
 
-On a 4-core machine the non-slow suite takes about 5 minutes (16 before the runs went parallel).
+On a 4-core machine the non-slow suite takes about 11 minutes in one go. CI runs it as two jobs side by side (`.github/workflows/ci.yml`): `test_archived_outputs.py`, `test_layout_migration.py` and `test_metric_known_answers.py` in one, every other file in the other, about 7 minutes each. The longest chain of stages of one run sets that time, not the number of cores.
 
 `scripts/scheduled_tests.sh` runs what CI leaves out on a Linux GPU box (augur or falco): it syncs the main and sidecar environments, then runs `test_sidecar_generators.py` with `SYNTHDATA_REQUIRE_SIDECARS=1` and the `regression` golden check. The script's header has a weekly cron line.
 
