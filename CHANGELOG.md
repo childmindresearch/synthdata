@@ -4,6 +4,18 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.52.1 (2026-12-21)
+
+Two rules for people and coding agents change. Nothing in the pipeline changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.
+
+### Changed
+
+- **Existing tests may be edited when the reason is documented.** Claude Code no longer asks the person before each edit under `tests/`. Instead, a change to or removal of an existing test says, in the commit message and the pull request text, which test changed and why; `REVIEW.md` treats a test edit without a stated reason as a real finding. Skipping or loosening a test only to get a pass stays forbidden. The golden references, the test that compares against them (`tests/integration/test_golden_metrics.py`) and the tests of the guards themselves (`tests/unit/test_agent_hooks.py`, `tests/unit/test_check_wording.py`) stay closed to agents. A change to any of the closed files needs the maintainer's explicit approval of that specific change.
+
+### Removed
+
+- **The old reference branch is retired.** The branch of the earlier evaluation refactor was kept untouched for comparison; the code has since moved too far from it for that to be useful. The rule that protected it, its entry in the Claude Code settings and guard hook, and the last mention of it in the code are gone. Its last commit stays reachable under the tag `archive/final-release-evaluation`.
+
 ## 0.52.0 (2026-12-18)
 
 A new utility metric, the transfer gap. It is reported in every run; no existing metric value, score or rank changes, and no new experiment id is needed. The golden references (Linux CUDA and CPU) are re-recorded with the six new columns; every value they held before is unchanged.

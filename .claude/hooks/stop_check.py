@@ -238,7 +238,8 @@ def _review_locked(
     _save_state(state_path, state)
     return "block", (
         f"scripts/check.sh fails in {checkout}. Fix the cause (do not skip, mark or loosen a "
-        "test), then finish. If the failure is not caused by your change, say so and stop.\n"
+        "test to get a pass; a test that is itself wrong may be corrected, with the reason "
+        "stated), then finish. If the failure is not caused by your change, say so and stop.\n"
         f"Last lines of the output (full log: {log}):\n{tail}"
     )
 

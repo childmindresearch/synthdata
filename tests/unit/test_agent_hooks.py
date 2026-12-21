@@ -28,8 +28,6 @@ def _load(name: str) -> ModuleType:
 guard = _load("guard")
 stop_check = _load("stop_check")
 
-FROZEN = guard.FROZEN_BRANCH
-
 
 def _git(repo: Path, *args: str) -> str:
     result = subprocess.run(
@@ -47,6 +45,8 @@ def repo(tmp_path: Path) -> Path:
     _git(root, "config", "user.email", "test@example.com")
     _git(root, "config", "user.name", "Test")
     (root / "scripts").mkdir()
+    (root / "tests" / "unit").mkdir(parents=True)
+    (root / ".claude").mkdir()
     (root / "scripts" / "check.sh").write_text("exit 0\n")
     (root / "module.py").write_text("x = 1\n")
     (root / ".gitignore").write_text(".venv/\n.claude/worktrees/\n")
@@ -80,11 +80,6 @@ def repo(tmp_path: Path) -> Path:
         "timeout 60 git push --force",
         "bash -c 'git push --force'",
         'sh -c "cd x && git push -f origin y"',
-        f"git push origin {FROZEN}",
-        f"git push origin HEAD:{FROZEN}",
-        f"git push origin :{FROZEN}",
-        f"git push origin --delete {FROZEN}",
-        f"git push origin HEAD:refs/heads/{FROZEN}",
         "git reset --hard",
         "git reset --hard HEAD~1",
         "git reset HEAD~1 --hard",
@@ -111,8 +106,6 @@ def repo(tmp_path: Path) -> Path:
         "echo hi # don't\ngit push --force",
         "cat <<EOF\nit's\nEOF\ngit -C . push --force",
         'git commit -m "see `git reset --hard`"',
-        f"git checkout {FROZEN} && git commit -am x && git push",
-        f"git switch {FROZEN}; git push",
         "cat <<< hello\ngit push --force",
         'jq . <<< "abc"\ngit reset --hard',
         "echo $((1 << bits))\ngit reset --hard HEAD~1",
@@ -166,21 +159,6 @@ def test_ordinary_commands_pass(command: str) -> None:
     assert guard.check_command(command) is None
 
 
-def test_push_from_a_folder_named_with_dash_c_reads_that_folder(repo: Path, tmp_path: Path) -> None:
-    other = tmp_path / "frozen"
-    _git(repo, "worktree", "add", "-q", str(other), "-b", FROZEN)
-    assert guard.check_command(f"git -C {other} push", str(repo)) is not None
-    assert guard.check_command(f"git -C {repo} push", str(other)) is None
-
-
-def test_plain_push_is_refused_while_the_frozen_branch_is_checked_out(repo: Path) -> None:
-    assert guard.check_command("git push", str(repo)) is None
-    _git(repo, "checkout", "-q", "-b", FROZEN)
-    assert guard.check_command("git push", str(repo)) is not None
-    assert guard.check_command("git push origin HEAD", str(repo)) is not None
-    assert guard.check_command("git status", str(repo)) is None
-
-
 # --- files --------------------------------------------------------------------
 
 
@@ -199,9 +177,13 @@ def test_plain_push_is_refused_while_the_frozen_branch_is_checked_out(repo: Path
         ("scripts/check.sh", "deny"),
         ("scripts/check_wording.py", "deny"),
         ("tests/integration/fixtures/golden/baseline_run_linux_cuda.csv", "deny"),
-        ("tests/unit/test_tstr.py", "ask"),
-        ("tests/conftest.py", "ask"),
-        ("tests/integration/fixtures/clinic.csv", "ask"),
+        ("tests/unit/test_tstr.py", None),
+        ("tests/conftest.py", None),
+        ("tests/integration/fixtures/clinic.csv", None),
+        ("tests/unit/test_agent_hooks.py", "deny"),
+        ("tests/unit/test_check_wording.py", "deny"),
+        ("tests/integration/test_golden_metrics.py", "deny"),
+        ("tests/integration/conftest.py", None),
         ("synthdata/config.py", None),
         ("scripts/run_pipeline.py", None),
         ("docs/verification.md", None),
@@ -219,7 +201,9 @@ def test_files_are_guarded_in_the_checkout_and_in_its_worktrees(repo: Path, tmp_
     _git(repo, "worktree", "add", "-q", str(worktree), "-b", "session")
     # The hook runs from the worktree; the edit lands in the main clone.
     for own, other in ((worktree, repo), (repo, worktree)):
-        assert guard.check_path(str(other / "tests" / "unit" / "test_x.py"), own)[0] == "ask"
+        assert guard.check_path(str(other / "tests" / "unit" / "test_x.py"), own) is None
+        guard_test = other / "tests" / "unit" / "test_agent_hooks.py"
+        assert guard.check_path(str(guard_test), own)[0] == "deny"
         assert guard.check_path(str(other / ".github" / "workflows" / "ci.yml"), own)[0] == "deny"
         assert guard.check_path(str(own / "scripts" / "check.sh"), own)[0] == "deny"
         assert guard.check_path(str(other / "synthdata" / "data.py"), own) is None
@@ -229,11 +213,12 @@ def test_files_are_guarded_in_the_checkout_and_in_its_worktrees(repo: Path, tmp_
 
 
 def test_guarded_paths_ignore_case_and_caches() -> None:
-    assert guard.classify_path("TESTS/unit/test_x.py") == "ask"
+    assert guard.classify_path("TESTS/unit/TEST_AGENT_HOOKS.py") == "deny"
     assert guard.classify_path(".GitHub/workflows/ci.yml") == "deny"
     # The folder holds the golden references, which are refused.
     assert guard.classify_path("tests") == "deny"
-    assert guard.classify_path("tests/unit") == "ask"
+    assert guard.classify_path("tests/unit") == "deny"  # holds the guards' own tests
+    assert guard.classify_path("tests/integration/fixtures/clinic.csv") is None
     assert guard.classify_path(".github/") == "deny"
     assert guard.classify_path("tests/unit/__pycache__") is None
     assert guard.classify_path("tests/.pytest_cache/x") is None
@@ -246,13 +231,13 @@ def test_guarded_paths_ignore_case_and_caches() -> None:
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
-        ("sed -i 's/assert x == 1/assert x/' tests/unit/test_tstr.py", "ask"),
-        ("sed -i.bak -e s/a/b/ tests/unit/test_tstr.py", "ask"),
+        ("sed -i 's/assert x == 1/assert x/' tests/unit/test_tstr.py", None),
+        ("sed -i.bak -e s/a/b/ tests/unit/test_tstr.py", None),
         ("git checkout main -- tests/", "deny"),
-        ("git restore --source=main tests/unit/test_tstr.py", "ask"),
-        ("rm tests/unit/test_tstr.py", "ask"),
-        ("mv tests/unit/test_tstr.py /tmp/", "ask"),
-        ("echo x >> tests/unit/test_tstr.py", "ask"),
+        ("git restore --source=main tests/unit/test_tstr.py", None),
+        ("rm tests/unit/test_tstr.py", None),
+        ("mv tests/unit/test_tstr.py /tmp/", None),
+        ("echo x >> tests/unit/test_tstr.py", None),
         ("echo '{}' > .claude/settings.json", "deny"),
         ("echo x | tee .github/workflows/ci.yml", "deny"),
         ("cd . && sudo rm -f scripts/check.sh", "deny"),
@@ -260,24 +245,29 @@ def test_guarded_paths_ignore_case_and_caches() -> None:
         ("git rm REVIEW.md", "deny"),
         ("truncate -s 0 tests/integration/fixtures/golden/baseline_run_linux_cpu.csv", "deny"),
         ('echo x > ".claude/settings.json"', "deny"),
-        ("echo x > 'tests/unit/test_a.py'", "ask"),
+        ("echo x > 'tests/unit/test_a.py'", None),
         ("echo x &> .claude/settings.json", "deny"),
         ("rm -rf .claude", "deny"),
         ("mv .claude /tmp/x", "deny"),
         ("rm -rf tests/integration/fixtures", "deny"),
         ("rm -rf .", "deny"),
         ("rm -rf tests", "deny"),
-        ("timeout 5 rm tests/unit/test_a.py", "ask"),
-        ("env FOO=1 rm tests/unit/test_a.py", "ask"),
+        ("timeout 5 rm tests/unit/test_a.py", None),
+        ("env FOO=1 rm tests/unit/test_a.py", None),
         ("nice -n 10 tee .github/workflows/ci.yml", "deny"),
         ("cp /tmp/s.json .claude/settings.json", "deny"),
-        ("bash -c 'rm tests/unit/test_a.py'", "ask"),
+        ("cp /tmp/test_new_metric.py tests/unit/", None),
+        ("cp /tmp/test_new_metric.py tests/unit", None),
+        ("cp /tmp/test_agent_hooks.py tests/unit/", "deny"),
+        ("cp /tmp/test_agent_hooks.py tests/unit", "deny"),
+        ("cp -r /tmp/hooks .claude/", "deny"),
+        ("bash -c 'rm tests/unit/test_a.py'", None),
         ("dd if=/tmp/x of=REVIEW.md", "deny"),
         ("bash <<EOF\nrm REVIEW.md\nEOF", "deny"),
-        ("rm -f \\\n  tests/unit/test_a.py", "ask"),
+        ("rm -f \\\n  tests/unit/test_a.py", None),
         ("rm ~nouser/x .claude/settings.json", "deny"),
         ("echo x > .github/workflows/__pycache__.yml", "deny"),
-        ("touch tests/unit/test___pycache__.py", "ask"),
+        ("touch tests/unit/test___pycache__.py", None),
         ("cp tests/integration/fixtures/clinic.csv /tmp/", None),
         ("echo done > /tmp/out.txt 2>&1", None),
         ("sed -n 1,5p tests/unit/test_tstr.py", None),
@@ -289,7 +279,7 @@ def test_guarded_paths_ignore_case_and_caches() -> None:
         ("git checkout main", None),
         ("git checkout -b topic", None),
         ("echo 'x > tests/unit/test_tstr.py'", None),
-        ("git commit -m 'say rm tests/unit/test_x.py is asked about'", None),
+        ("git commit -m 'say rm tests/unit/test_agent_hooks.py is refused'", None),
         ("sed -i s/a/b/ synthdata/config.py", None),
     ],
 )
@@ -313,14 +303,15 @@ def test_decide_reads_the_tool_event(repo: Path) -> None:
     bash = {"tool_name": "Bash", "tool_input": {"command": "git push -f"}, "cwd": str(repo)}
     assert guard.decide(bash, repo)[0] == "deny"
     edit = {"tool_name": "Edit", "tool_input": {"file_path": str(repo / "tests" / "a.py")}}
-    assert guard.decide(edit, repo)[0] == "ask"
+    # Ordinary tests are open: the reason for an edit is documented, not asked for.
+    assert guard.decide(edit, repo) is None
     write = {"tool_name": "Write", "tool_input": {"file_path": str(repo / "REVIEW.md")}}
     assert guard.decide(write, repo)[0] == "deny"
     notebook = {
         "tool_name": "NotebookEdit",
         "tool_input": {"notebook_path": str(repo / "tests" / "n.ipynb")},
     }
-    assert guard.decide(notebook, repo)[0] == "ask"
+    assert guard.decide(notebook, repo) is None
     assert guard.decide({"tool_name": "Read", "tool_input": {"file_path": "x"}}, repo) is None
     assert guard.decide({"tool_name": "Bash", "tool_input": {"command": "ls"}}, repo) is None
 
@@ -375,14 +366,13 @@ def test_settings_file_wires_the_hooks_and_the_deny_rules() -> None:
     deny = settings["permissions"]["deny"]
     for needle in (
         "--force",
-        FROZEN,
         "reset --hard",
         "gh pr merge",
         "/.github/",
         "/.claude/hooks/",
     ):
         assert any(needle in rule for rule in deny), needle
-    assert "Edit(/tests/**)" in settings["permissions"]["ask"]
+    assert "ask" not in settings["permissions"]
     hooks = settings["hooks"]
     assert "guard.py" in hooks["PreToolUse"][0]["hooks"][0]["command"]
     assert "stop_check.py" in hooks["Stop"][0]["hooks"][0]["command"]

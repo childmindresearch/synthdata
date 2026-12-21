@@ -1,8 +1,7 @@
 """Train-on-synthetic, test-on-real (TSTR) with a fixed XGBoost classifier.
 
 The classifier's hyperparameters never change, so a TSTR score measures the
-training data rather than the classifier (ported from the core of
-``feat/final-release-evaluation``'s ``tstr.py``, without its provenance layer).
+training data rather than the classifier.
 Scores are averaged over the given XGBoost seeds; with ``subsample`` and
 ``colsample_bytree`` at 1 the classifier is deterministic, so one seed is
 enough and the seeds add no noise estimate. ``evaluation.xgboost_params``
