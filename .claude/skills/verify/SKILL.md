@@ -29,7 +29,7 @@ Run all of them for every push, including docs-only changes to code files: the t
 ## When a check fails
 
 - Fix the cause, then re-run only the check that failed. Run the whole list again once at the end if the fix touched code other checks cover.
-- Do not skip, mark or loosen a test to get it to pass, and do not add `# ty: ignore` without a reason on the same line.
+- Do not skip, mark or loosen a test to get it to pass. A test that is itself wrong, or that a deliberate change makes outdated, may be edited: state the reason in the commit message and the PR text. Also, and do not add `# ty: ignore` without a reason on the same line.
 - If the same check still fails after three fix attempts, stop and report what was tried: the approach is probably wrong.
 - A test that fails without your change (check on `origin/main`) is not yours to fix here; report it.
 

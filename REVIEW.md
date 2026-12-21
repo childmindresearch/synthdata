@@ -11,7 +11,7 @@ Reserve Important for a change that would do one of these:
 - **Change a metric or generator without saying so**: behavior that differs from the paper or library with no row in `docs/verification.md`, or custom code where a library function exists, without a stated reason and a test against a reference.
 - **Hide a problem in the data**: a threshold, cap, filter or sample added to save compute, with no evidence that it cannot mask an issue.
 - **Expose sensitive content**: real rows or small counts written outside their sensitivity tier or outside `data.data_dir`; an output file with no tier; details of the clinical or simulated dataset (names, levels, shares, build steps) or of its origin in code, docs, the changelog or tests; a committed data file; a trained generator saved for release.
-- **Weaken a check**: a test skipped, marked expected-to-fail, deleted or loosened to make a run pass; a golden reference edited by hand; a change under `.claude/`, `.github/`, `scripts/check.sh` or `scripts/check_wording.py` that makes a rule easier to break.
+- **Weaken a check**: a test skipped, marked expected-to-fail, deleted or loosened to make a run pass; an existing test edited or removed with no reason given in the commit message or the pull request text; a golden reference edited by hand; a change under `.claude/`, `.github/`, `scripts/check.sh` or `scripts/check_wording.py` that makes a rule easier to break.
 - **Give wrong results or lose outputs**: incorrect logic, stale cached outputs reused after a setting changed, earlier outputs deleted instead of archived.
 
 Everything else is Nit at most: naming, structure, refactoring ideas, docstring wording, missing type hints.

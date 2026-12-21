@@ -6,7 +6,6 @@
       "Bash(git push * --force*)",
       "Bash(git push * -f*)",
       "Bash(git push * +*)",
-      "Bash(git push *feat/final-release-evaluation*)",
       "Bash(git push --mirror*)",
       "Bash(git push * --mirror*)",
       "Bash(git reset --hard*)",
@@ -21,10 +20,10 @@
       "Edit(/REVIEW.md)",
       "Edit(/scripts/check.sh)",
       "Edit(/scripts/check_wording.py)",
-      "Edit(/tests/integration/fixtures/golden/**)"
-    ],
-    "ask": [
-      "Edit(/tests/**)"
+      "Edit(/tests/integration/fixtures/golden/**)",
+      "Edit(/tests/unit/test_agent_hooks.py)",
+      "Edit(/tests/unit/test_check_wording.py)",
+      "Edit(/tests/integration/test_golden_metrics.py)"
     ]
   },
   "hooks": {

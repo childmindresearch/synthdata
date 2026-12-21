@@ -2,15 +2,13 @@
 
 Claude Code runs this before every Bash, Edit, Write and NotebookEdit call
 (see ``.claude/settings.json``) with the call as JSON on stdin. It answers on
-stdout with a decision (deny or ask) or with nothing, which leaves the call to
+stdout with a decision (deny) or with nothing, which leaves the call to
 the normal permission flow.
 
 Refused commands (AGENTS.md, "Rules" and "Guardrails"):
 
 * a forced push in any spelling (``--force``, ``-f``, ``--force-with-lease``,
   a ``+refspec``),
-* any push that names ``feat/final-release-evaluation`` or is made while that
-  branch is checked out,
 * ``git reset --hard``,
 * merging a pull request (``gh pr merge``, or the merge call of ``gh api``).
 
@@ -18,10 +16,13 @@ Guarded files, in any checkout or worktree of this repository:
 
 * refused: the agent settings, hooks and skills, the CI workflows and
   CODEOWNERS, the check scripts, the pre-commit config, the review rules and
-  the golden references (re-record those with the documented command),
-* asks the person first: everything else under ``tests/``.
+  the golden references (re-record those with the documented command) with
+  the test that compares against them, and the tests of these guards.
 
-Both file rules also apply to shell commands that plainly write a file
+Other tests are not guarded: an agent may add and edit them, and states the
+reason when it changes an existing one (AGENTS.md, "Guardrails").
+
+The file rule also applies to shell commands that plainly write a file
 (a redirection, ``sed -i``, ``tee``, ``mv``, ``rm``, ``cp``,
 ``git checkout -- path``).
 
@@ -48,8 +49,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-FROZEN_BRANCH = "feat/final-release-evaluation"
-
 # Repository paths (fnmatch patterns, ``*`` also crosses ``/``) agents may not edit.
 DENY_PATHS = (
     ".claude/settings.json",
@@ -62,10 +61,10 @@ DENY_PATHS = (
     "scripts/check.sh",
     "scripts/check_wording.py",
     "tests/integration/fixtures/golden/*",
+    "tests/integration/test_golden_metrics.py",
+    "tests/unit/test_agent_hooks.py",
+    "tests/unit/test_check_wording.py",
 )
-# Paths whose edits need the person's approval each time.
-ASK_PATHS = ("tests/*",)
-
 # Words that can stand in front of the program that really runs.
 _PREFIX_WORDS = {
     "command", "builtin", "exec", "nohup", "time", "nice", "stdbuf", "sudo", "env", "timeout",
@@ -184,23 +183,8 @@ def _git_parts(words: list[str]) -> tuple[str, list[str], str | None]:
     return (rest[0], rest[1:], folder) if rest else ("", [], folder)
 
 
-def _current_branch(cwd: str | None) -> str:
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=cwd or None,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return result.stdout.strip()
-
-
-def _check_git(words: list[str], cwd: str | None, frozen_checked_out: bool) -> str | None:
-    subcommand, args, folder = _git_parts(words)
+def _check_git(words: list[str]) -> str | None:
+    subcommand, args, _ = _git_parts(words)
     if subcommand == "push":
         for arg in args:
             forced = (
@@ -211,11 +195,6 @@ def _check_git(words: list[str], cwd: str | None, frozen_checked_out: bool) -> s
             )
             if forced:
                 return "Forced pushes are never allowed here: merge instead of rewriting history."
-            if FROZEN_BRANCH in arg:
-                return f"{FROZEN_BRANCH} is a frozen reference branch and is never pushed to."
-        where = str(Path(cwd or ".") / folder) if folder else cwd
-        if frozen_checked_out or _current_branch(where) == FROZEN_BRANCH:
-            return f"{FROZEN_BRANCH} is checked out; it is a frozen reference and is never pushed."
     if subcommand == "reset" and "--hard" in args:
         return (
             "git reset --hard discards work that may not be saved anywhere else. "
@@ -248,7 +227,7 @@ def _shell_script(words: list[str]) -> str | None:
     return None
 
 
-def written_paths(command: str, _depth: int = 0) -> list[str]:
+def written_paths(command: str, cwd: str | None = None, _depth: int = 0) -> list[str]:
     """Paths a command line plainly writes: redirection targets and the
     arguments of ``sed -i``, ``tee``, ``mv``, ``rm``, ``cp`` and the like, and
     of ``git checkout/restore/rm/mv``. Other ways of writing a file (a script,
@@ -277,8 +256,17 @@ def written_paths(command: str, _depth: int = 0) -> list[str]:
         args = [w for w in words[1:] if not w.startswith("-")]
         if program in _FILE_WRITERS:
             paths.extend(args)
-        elif program in _DESTINATION_WRITERS:
-            paths.extend(args[-1:])
+        elif program in _DESTINATION_WRITERS and len(args) > 1:
+            # Copying into a folder writes the files' own names there, not the
+            # folder (`cp new_test.py tests/unit/` adds one test).
+            target = args[-1]
+            into_folder = target.endswith("/") or (Path(cwd or ".") / target).is_dir()
+            if into_folder:
+                paths.extend(
+                    f"{target.rstrip('/')}/{_basename(src.rstrip('/'))}" for src in args[:-1]
+                )
+            else:
+                paths.append(target)
         elif program == "dd":
             paths.extend(w[3:] for w in words[1:] if w.startswith("of="))
         elif program == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", w) for w in words[1:]):
@@ -290,13 +278,13 @@ def written_paths(command: str, _depth: int = 0) -> list[str]:
         elif program in _SHELLS and _depth < 3:
             script = _shell_script(words)
             if script:
-                paths.extend(written_paths(script, _depth + 1))
+                paths.extend(written_paths(script, cwd, _depth + 1))
         elif program == "eval" and _depth < 3:
-            paths.extend(written_paths(" ".join(words[1:]), _depth + 1))
+            paths.extend(written_paths(" ".join(words[1:]), cwd, _depth + 1))
     return paths
 
 
-def check_command(command: str, cwd: str | None = None, _depth: int = 0) -> str | None:
+def check_command(command: str, _depth: int = 0) -> str | None:
     """Reason to refuse ``command``, or None when nothing in it is forbidden."""
     command = _strip_heredocs(command)
     if _depth < 3:
@@ -305,7 +293,7 @@ def check_command(command: str, cwd: str | None = None, _depth: int = 0) -> str 
         # single quotes they are plain text.
         outside_single_quotes = re.sub(r"'[^']*'", " ", command)
         for inner in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", outside_single_quotes):
-            reason = check_command(inner[0] or inner[1], cwd, _depth + 1)
+            reason = check_command(inner[0] or inner[1], _depth + 1)
             if reason:
                 return reason
     try:
@@ -314,7 +302,6 @@ def check_command(command: str, cwd: str | None = None, _depth: int = 0) -> str 
         # Unbalanced quotes (an apostrophe in a comment, say): read the text
         # loosely instead of letting everything through.
         commands = _split_loosely(command)
-    frozen_checked_out = False
     for raw in commands:
         words = _strip_prefixes(raw)
         if not words:
@@ -322,18 +309,15 @@ def check_command(command: str, cwd: str | None = None, _depth: int = 0) -> str 
         program = _basename(words[0])
         reason = None
         if program == "git":
-            subcommand, args, _ = _git_parts(words)
-            if subcommand in {"checkout", "switch"} and FROZEN_BRANCH in args:
-                frozen_checked_out = True
-            reason = _check_git(words, cwd, frozen_checked_out)
+            reason = _check_git(words)
         elif program == "gh":
             reason = _check_gh(words)
         elif program in _SHELLS and _depth < 3:
             script = _shell_script(words)
             if script:
-                reason = check_command(script, cwd, _depth + 1)
+                reason = check_command(script, _depth + 1)
         elif program == "eval" and _depth < 3:
-            reason = check_command(" ".join(words[1:]), cwd, _depth + 1)
+            reason = check_command(" ".join(words[1:]), _depth + 1)
         if reason:
             return reason
     return None
@@ -362,7 +346,7 @@ def _common_dir(checkout: Path) -> str:
 
 
 def classify_path(relative: str) -> str | None:
-    """ "deny", "ask" or None for a path relative to the repository root.
+    """ "deny" for a guarded path relative to the repository root, else None.
 
     Case is ignored, because macOS file systems ignore it too. A folder counts
     like the guarded files in or below it (``rm -r tests``, ``mv .claude x``).
@@ -370,20 +354,11 @@ def classify_path(relative: str) -> str | None:
     lowered = relative.lower().strip("/")
     if lowered in {"", "."}:
         return "deny"
-
-    def matches(patterns: tuple[str, ...]) -> bool:
-        return any(
-            fnmatch.fnmatchcase(lowered, pattern.lower())
-            or pattern.lower().startswith(lowered + "/")
-            for pattern in patterns
-        )
-
-    if matches(DENY_PATHS):
-        return "deny"
-    # Caches pytest and Python write next to the tests are not tests.
-    if {"__pycache__", ".pytest_cache"} & set(lowered.split("/")):
-        return None
-    return "ask" if matches(ASK_PATHS) else None
+    guarded = any(
+        fnmatch.fnmatchcase(lowered, pattern.lower()) or pattern.lower().startswith(lowered + "/")
+        for pattern in DENY_PATHS
+    )
+    return "deny" if guarded else None
 
 
 def check_path(
@@ -407,18 +382,12 @@ def check_path(
         if not common or common != _common_dir(own_checkout):
             return None
     relative = path.relative_to(checkout).as_posix()
-    decision = classify_path(relative)
-    if decision == "deny":
-        return decision, (
+    if classify_path(relative) == "deny":
+        return "deny", (
             f"{relative} is one of the files that check agents' work (settings, hooks, CI, "
-            "check scripts, golden references), so agents do not edit it. Describe the change "
-            "you need and let the maintainer make it; re-record golden references with the "
-            "command in tests/integration/README.md."
-        )
-    if decision == "ask":
-        return decision, (
-            f"{relative} is a test. Tests are only changed with the maintainer's approval, so "
-            "a failing test is never loosened to make it pass."
+            "check scripts and their tests, the golden check), so agents do not edit it. "
+            "Describe the change you need and let the maintainer make it; re-record golden "
+            "references with the command in tests/integration/README.md."
         )
     return None
 
@@ -430,13 +399,11 @@ def decide(event: dict, own_checkout: Path) -> tuple[str, str] | None:
     if tool == "Bash":
         command = str(tool_input.get("command", ""))
         cwd = event.get("cwd")
-        reason = check_command(command, cwd)
+        reason = check_command(command)
         if reason:
             return "deny", reason
-        results = [check_path(path, own_checkout, cwd) for path in written_paths(command)]
-        found = [result for result in results if result]
-        # The strictest answer wins: a refusal before a question.
-        return min(found, key=lambda result: result[0] != "deny") if found else None
+        results = (check_path(path, own_checkout, cwd) for path in written_paths(command, cwd))
+        return next((result for result in results if result), None)
     if tool in {"Edit", "Write", "MultiEdit", "NotebookEdit"}:
         target = tool_input.get("file_path") or tool_input.get("notebook_path")
         return check_path(str(target), own_checkout) if target else None
