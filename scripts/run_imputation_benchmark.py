@@ -6,11 +6,12 @@ import argparse
 from synthdata.config import load_config
 from synthdata.data import load_dataset
 from synthdata.imputation import run_refidiff_benchmark
-from synthdata.utils import get_logger, set_global_seed
+from synthdata.utils import get_logger, one_archive_run, set_global_seed
 
 logger = get_logger("run_imputation_benchmark")
 
 
+@one_archive_run
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Run a resumable, masked-cell RefiDiff benchmark on the training split."

@@ -39,7 +39,7 @@ def test_detached_run_finishes_in_its_own_session_and_logs(tmp_path_factory):
     )
     pid = int(re.search(r"pid (\d+)", result.stdout).group(1))
     log = Path(re.search(r"Log:\s+(\S+)", result.stdout).group(1))
-    assert log.parent == Path(run.cfg.generation.output_dir).parent / "logs"
+    assert log.parent == Path(run.cfg.output_dir) / "logs"
     with contextlib.suppress(ProcessLookupError):  # unless it already finished
         assert os.getsid(pid) != os.getsid(0)  # not tied to this terminal
     deadline = time.time() + 600

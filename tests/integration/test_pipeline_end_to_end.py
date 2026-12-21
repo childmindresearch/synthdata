@@ -251,7 +251,7 @@ def test_missing_indicators_and_released_copies(pipeline_run, dataset):
     for name, column in indicators.items():
         assert (dataset.full_df[name] == dataset.full_df[column].isna()).all(), name
     for name, frame in pipeline_run.synthetic().items():
-        released = pd.read_csv(pipeline_run.generation_dir / "released" / f"{name}.csv")
+        released = pd.read_csv(pipeline_run.released_dir / f"{name}.csv")
         assert list(released.columns) == COLUMNS, name
         for indicator, column in indicators.items():
             flagged = frame[indicator] == 1
@@ -263,8 +263,7 @@ def test_hpo_uses_an_imputer_fitted_without_tuning_rows(pipeline_run, dataset):
     assert dataset.search_imputed_df is not None
     assert (dataset.data_dir / "imputation_initial" / "train_imputed.csv").exists()
     assert (dataset.data_dir / "imputation_final" / "train_imputed.csv").exists()
-    imputation_dir = Path(pipeline_run.cfg.generation.output_dir).parent / "imputation"
-    drift = pd.read_csv(imputation_dir / dataset.data_dir.name / "imputation_drift.csv")
+    drift = pd.read_csv(pipeline_run.dataset_dir / "reports" / "imputation_drift.csv")
     assert set(drift["column"]) <= set(FEATURES)
     assert (drift["drift"] >= 0).all()
 
@@ -478,7 +477,7 @@ def test_report_rewritten_by_the_plot_stage_keeps_the_bootstrap_ranking(pipeline
     # The run ends with synthdata-plot, which rewrites report.md from the saved
     # tables. It used to replace the bootstrap intervals and ties with
     # Student-t and Welch ones recomputed from the combined table.
-    report = (pipeline_run.evaluation_dir / "report.md").read_text()
+    report = (pipeline_run.report_path).read_text()
     ranking = report.split("## 2. Ranking")[1].split("\n## ")[0]
     assert "bootstrap draws" in ranking
     assert "Welch" not in ranking
@@ -555,7 +554,7 @@ def test_holdout_tstr_is_ranked_and_reported_per_class(pipeline_run):
     assert directions.loc["tstr_macro_auprc", "direction"] == "higher"
     assert directions.loc["tstr_kappa", "direction"] == "higher"
     assert directions.loc["tstr_macro_f1", "direction"] == "unranked"
-    assert "tsts_macro_f1" in (pipeline_run.evaluation_dir / "report.md").read_text()
+    assert "tsts_macro_f1" in (pipeline_run.report_path).read_text()
 
 
 def test_holdout_fairness_gaps_are_reported_for_every_dataset(pipeline_run):
@@ -578,12 +577,12 @@ def test_ranking_summary_has_one_row_per_model(pipeline_run):
     assert sorted(summary.index) == sorted(MODELS + BASELINES)
     assert (summary["n_replicates"] == 1).all()
     assert summary.loc[summary["baseline"], "eligible"].eq(False).all()
-    report = (pipeline_run.evaluation_dir / "report.md").read_text()
+    report = (pipeline_run.report_path).read_text()
     assert "Single seed" in report
 
 
 def test_report_covers_every_model(pipeline_run):
-    report = (pipeline_run.evaluation_dir / "report.md").read_text()
+    report = (pipeline_run.report_path).read_text()
     for model in MODELS:
         assert model in report
 
@@ -597,8 +596,8 @@ def test_model_cards_cover_every_candidate_and_are_linked(pipeline_run):
     assert [line[3:] for line in card.splitlines() if line.startswith("## ")] == list(SECTIONS)
     # Filled from the run: the tuned settings, the baselines next to the model.
     assert '"n_iter"' in card and "`baseline_train_copy`" in card and "n/a | n/a" not in card
-    report = (pipeline_run.evaluation_dir / "report.md").read_text()
-    assert "(model_cards/ctgan_hpo.md)" in report
+    report = (pipeline_run.report_path).read_text()
+    assert "(evaluation/model_cards/ctgan_hpo.md)" in report
 
 
 def test_dependency_rules_are_scored_per_model_and_on_the_holdout(pipeline_run):
@@ -635,11 +634,11 @@ def test_output_checks_ran_and_the_baselines_sit_where_they_must(pipeline_run):
         "train_copy_beats_marginals_on_tstr",
     }
     assert (baseline_rows["status"] == "pass").all(), baseline_rows
-    assert "**Output checks**" in (pipeline_run.evaluation_dir / "report.md").read_text()
+    assert "**Output checks**" in (pipeline_run.report_path).read_text()
 
 
 def test_report_has_its_seven_sections_and_working_links(pipeline_run):
-    report_path = pipeline_run.evaluation_dir / "report.md"
+    report_path = pipeline_run.report_path
     report = report_path.read_text()
     headings = [line for line in report.splitlines() if line.startswith("## ")]
     assert headings == [
@@ -665,7 +664,7 @@ def test_report_has_its_seven_sections_and_working_links(pipeline_run):
 
 
 def test_plots_were_written_for_each_section(pipeline_run):
-    dataset_plots = pipeline_run.plots_dir.parent / "dataset"
+    dataset_plots = pipeline_run.dataset_dir / "plots"
     expected = [
         dataset_plots / "data" / "column_distributions.png",
         dataset_plots / "data" / "missingness.png",
@@ -688,7 +687,7 @@ def test_indicator_only_columns_are_filled_in_recorded_rows_only(indicator_only_
     assert sorted(sparse) == ["BMI", "LAB_A"]
     synthetic = indicator_only_run.synthetic()["arf__rep1"]
     assert not set(sparse) & set(synthetic.columns), "values are never generated directly"
-    released_dir = indicator_only_run.generation_dir / "released"
+    released_dir = indicator_only_run.released_dir
     released = pd.read_csv(released_dir / "arf__rep1.csv")
     for column in sparse:
         recorded = synthetic[f"{column}__missing"] == 0
@@ -703,8 +702,8 @@ def test_indicator_only_columns_are_filled_in_recorded_rows_only(indicator_only_
 def test_holdout_rows_do_not_influence_the_cart_fill(indicator_only_run, cart_canary_run):
     for name in ("arf__rep1.csv", "arf__rep1_recorded_values.csv"):
         pd.testing.assert_frame_equal(
-            pd.read_csv(indicator_only_run.generation_dir / "released" / name),
-            pd.read_csv(cart_canary_run.generation_dir / "released" / name),
+            pd.read_csv(indicator_only_run.released_dir / name),
+            pd.read_csv(cart_canary_run.released_dir / name),
         )
 
 
@@ -734,11 +733,7 @@ def test_every_output_file_has_a_sensitivity_tier(pipeline_run):
     """A new output file needs a rule in synthdata/sensitivity.py, or this fails."""
     from synthdata import sensitivity
 
-    written = pd.read_csv(
-        pipeline_run.experiments_dir
-        / f"exp_v_{pipeline_run.experiment_id}"
-        / sensitivity.INDEX_FILENAME
-    )
+    written = pd.read_csv(pipeline_run.experiment_root / sensitivity.INDEX_FILENAME)
     assert list(written.columns) == sensitivity.INDEX_COLUMNS
     assert sensitivity.UNCLASSIFIED not in set(written["tier"])
     assert set(written["tier"]) == set(sensitivity.TIERS)
@@ -764,18 +759,27 @@ def test_every_output_file_has_a_sensitivity_tier(pipeline_run):
 
     tier = index.set_index(["area", "file"])["tier"]
     assert tier["data", "train.csv"] == sensitivity.REAL_ROWS
-    assert tier["generation", f"released/{DATASETS[0]}.csv"] == sensitivity.SYNTHETIC_ROWS
+    assert tier["released", f"{DATASETS[0]}.csv"] == sensitivity.SYNTHETIC_ROWS
+    assert tier["generation", f"{DATASETS[0]}.csv"] == sensitivity.SYNTHETIC_ROWS
     assert tier["imputation", "missing_blocks.csv"] == sensitivity.REAL_DETAIL
     assert tier["imputation", "missing_blocks_summary.csv"] == sensitivity.AGGREGATE
-    assert tier["evaluation", "report.md"] == sensitivity.AGGREGATE
+    assert tier["experiment", "report.md"] == sensitivity.AGGREGATE
+    assert tier["experiment", "manifest.json"] == sensitivity.AGGREGATE
+    assert tier["config", "config_snapshot.json"] == sensitivity.AGGREGATE
+    assert set(index.loc[index["area"] == "cache", "tier"]) <= {
+        sensitivity.AGGREGATE,
+        sensitivity.NO_DATA,
+    }
 
 
 def test_report_file_index_shows_tiers(pipeline_run):
-    report = (pipeline_run.evaluation_dir / "report.md").read_text()
+    report = pipeline_run.report_path.read_text()
     index = report.split("## 7. File index")[1]
     assert "| File | Tier | What it holds |" in index
     assert re.search(r"\| \[train.csv\]\([^)]+\) \| `real-rows` \|", index)
-    assert "| [combined_evaluation.csv](combined_evaluation.csv) | `aggregate` |" in index
+    assert (
+        "| [combined_evaluation.csv](evaluation/combined_evaluation.csv) | `aggregate` |" in index
+    )
     rows = [line for line in index.splitlines() if line.startswith("| [")]
     assert rows and all(re.search(r"\| `[a-z-]+` \|", line) for line in rows), rows
 
@@ -790,7 +794,7 @@ def test_export_takes_the_shareable_files_and_a_report_without_plots(pipeline_ru
     assert set(copied["tier"]) == {sensitivity.AGGREGATE, sensitivity.NO_DATA}
     exported = {p.relative_to(dest).as_posix() for p in dest.rglob("*") if p.is_file()}
     assert {
-        "evaluation/report.md",
+        "experiment/report.md",
         "evaluation/combined_evaluation.csv",
         "imputation/data_readiness.csv",
         "imputation/missing_blocks_summary.csv",
@@ -803,16 +807,17 @@ def test_export_takes_the_shareable_files_and_a_report_without_plots(pipeline_ru
     assert not [
         name
         for name in exported
-        if name.startswith(("generation/released/", "plots/generation/"))
+        if name.startswith(("released/", "generation/released/", "plots/generation/"))
         and name.endswith((".png", ".csv"))
         and "column_differences" not in name
     ]
     assert not {"imputation/missing_blocks.csv", "data/split_report.csv"} & exported
     assert not [name for name in exported if "synthcity_workspace" in name]
+    assert not [name for name in exported if name.startswith(("cache/", "superseded/"))]
 
-    report = (dest / "evaluation" / "report.md").read_text()
+    report = (dest / "experiment" / "report.md").read_text()
     targets = re.findall(r"\]\(([^)#\s]+)\)", report)
-    broken = [t for t in targets if "://" not in t and not (dest / "evaluation" / t).exists()]
+    broken = [t for t in targets if "://" not in t and not (dest / "experiment" / t).exists()]
     assert targets and not broken, broken
     assert "_Figure not exported: column distributions_" in report
     assert "split_report.csv (not exported)" in report

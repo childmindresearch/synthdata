@@ -1105,7 +1105,9 @@ def read_results(eval_dir: Path | None, logs_dir: Path, best_params: Path | None
                 {"model": card.stem, "rel": Path(os.path.relpath(card, logs_dir)).as_posix()}
                 for card in cards
             ]
-    report = eval_dir / "report.md"
+    from synthdata import layout
+
+    report = layout.report_path(eval_dir)
     if report.exists():
         out["report"] = str(report.resolve())
         with contextlib.suppress(ValueError):
@@ -1120,14 +1122,10 @@ def experiment_dirs(cfg, experiment_id: str | None) -> tuple[Path | None, Path |
     """``(generation_dir, evaluation_dir)`` of an experiment, without creating them."""
     if cfg is None or not experiment_id:
         return None, None
-    from synthdata.experiment import dataset_version_scope
+    from synthdata.experiment import experiment_paths
 
-    scope = dataset_version_scope(cfg)
-    leaf = f"exp_v_{experiment_id}"
-    return (
-        Path(cfg.generation.output_dir) / scope / leaf,
-        Path(cfg.evaluation.output_dir) / scope / leaf,
-    )
+    paths = experiment_paths(cfg, experiment_id)
+    return paths.generation_dir, paths.evaluation_dir
 
 
 def _latest_pointer(cfg) -> str | None:

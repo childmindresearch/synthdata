@@ -14,11 +14,12 @@ from synthdata.experiment import dataset_plots_dir
 from synthdata.imputation import run_imputation, save_validation_report
 from synthdata.missing_blocks import save_blocks_report
 from synthdata.sensitivity import write_index_safely
-from synthdata.utils import get_logger, set_global_seed
+from synthdata.utils import get_logger, one_archive_run, set_global_seed
 
 logger = get_logger("run_imputation")
 
 
+@one_archive_run
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Load a dataset and run TabImpute-based missing-data imputation."

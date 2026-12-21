@@ -847,11 +847,14 @@ class GenerationConfig:
     #: evaluation reports each score as a mean with a 95% confidence interval
     #: and flags models it cannot tell apart from the best. HPO runs once.
     n_replicates: int = 1
-    #: Base artifact root. Runtime stage paths are versioned under
-    #: ``<output_dir>/<data.version or 'unversioned'>/<experiment-id>/``.
+    #: Only locates experiments written before 0.46.0, whose generation tree is
+    #: ``<output_dir>/data_v_<data.version>/exp_v_<experiment-id>/``. New
+    #: experiments use the top-level ``output_dir`` (see :class:`Config`);
+    #: setting that key derives this one.
     output_dir: str = "output/dataset/synthetic_data"
-    #: Retrain and overwrite models whose synthetic CSV already exists in this
-    #: experiment (False reuses them, so a rerun only fills in what is missing).
+    #: Retrain models whose synthetic CSV already exists in this experiment
+    #: (False reuses them, so a rerun only fills in what is missing). The
+    #: earlier CSV is moved to ``superseded/<UTC time>/`` first, never deleted.
     #: Either way a rerun stops when the experiment's outputs were made from
     #: other data or settings (``generation_record.json``, see
     #: ``synthdata.generation.record``); this option does not override that.
@@ -1104,8 +1107,9 @@ DEFAULT_PRIMARY_METRICS = (
 
 @dataclasses.dataclass
 class EvaluationConfig:
-    #: Base artifact root. Runtime stage paths are versioned under
-    #: ``<output_dir>/<data.version or 'unversioned'>/<experiment-id>/``.
+    #: Only locates experiments written before 0.46.0, whose evaluation tree is
+    #: ``<output_dir>/data_v_<data.version>/exp_v_<experiment-id>/``. New
+    #: experiments use the top-level ``output_dir`` (see :class:`Config`).
     output_dir: str = "output/dataset/evaluation"
     #: Restrict evaluation to a subset of generated model names (None = all found on disk).
     models: list | None = None
@@ -1255,9 +1259,10 @@ class EvaluationConfig:
 
 @dataclasses.dataclass
 class PlotsConfig:
-    #: Base artifact root. Dataset QA figures use
-    #: ``<output_dir>/<data.version or 'unversioned'>/dataset/``; experiment
-    #: figures add ``<experiment-id>/`` beneath the version scope.
+    #: Only locates figures written before 0.46.0: dataset figures in
+    #: ``<output_dir>/data_v_<data.version>/dataset/`` and experiment figures in
+    #: ``<output_dir>/data_v_<data.version>/exp_v_<experiment-id>/``. New
+    #: experiments use the top-level ``output_dir`` (see :class:`Config`).
     output_dir: str = "output/dataset/plots"
     #: Which figure groups to (re)generate: "data", "imputation", "generation", "hpo", "evaluation".
     sections: list = dataclasses.field(
@@ -1310,11 +1315,13 @@ class ExperimentConfig:
     """Identifies and tags this pipeline run for artifact versioning.
 
     Every invocation of the CLI scripts is treated as an "experiment": its
-    generation/evaluation/plot artifacts are nested under
-    `<stage_output_dir>/data_v_<data.version>/exp_v_<experiment_id>/`,
-    and a manifest.json log at
-    `<generation_output_dir>/../experiments/data_v_<data.version>/exp_v_<experiment_id>/manifest.json`
-    records what each stage produced (see :mod:`synthdata.experiment`).
+    artifacts live in one folder,
+    `<output_dir>/data_v_<data.version>/exp_v_<experiment_id>/`, with
+    `generation/`, `evaluation/` and `plots/` inside it, and its
+    `manifest.json` records what each stage produced (see
+    :mod:`synthdata.experiment` and :mod:`synthdata.layout`). Experiments
+    written before 0.46.0 keep their per-stage trees until
+    `synthdata-migrate-layout` moves them.
     """
 
     #: Freeform label (e.g. "baseline", "hpo-v2"). Included in the auto-generated
@@ -1342,6 +1349,15 @@ class Config:
     seed: int = 42
     #: "auto" | "cpu" | "cuda" | "mps"
     device: str = "auto"
+    #: Folder for everything the pipeline writes about this dataset except the
+    #: data itself (``data.data_dir``), e.g. ``output/<name>``. Each experiment
+    #: is one folder below it,
+    #: ``<output_dir>/data_v_<data.version>/exp_v_<experiment-id>/``, with the
+    #: data-level reports and figures next to them in ``dataset/`` (the whole
+    #: tree is in :mod:`synthdata.layout`). When not given it is the parent of
+    #: ``generation.output_dir``, as configs from before 0.46.0 imply
+    #: (:func:`synthdata.experiment.output_root`; ``load_config`` fills it in).
+    output_dir: str | None = None
 
     #: One section per pipeline stage; see each class for its options.
     data: DataConfig = dataclasses.field(default_factory=DataConfig)
@@ -1357,6 +1373,25 @@ class Config:
 
     #: Populated by load_config(); not read from YAML.
     config_path: Path | None = None
+    #: The stage folders as the config gave them (``generation``, ``evaluation``,
+    #: ``plots``), kept by :func:`pin_output_dirs` because the commands later
+    #: point the stage keys at one experiment. Not read from YAML.
+    legacy_stage_dirs: dict[str, str] | None = None
+
+    def __post_init__(self) -> None:
+        # One output root. The per-stage ``output_dir`` keys only say where an
+        # experiment from before 0.46.0 has its stage trees; with ``output_dir``
+        # given and those keys left alone, that is the trees' usual names.
+        if self.output_dir is None:
+            return
+        for section, legacy_name in (
+            (self.generation, "synthetic_data"),
+            (self.evaluation, "evaluation"),
+            (self.plots, "plots"),
+        ):
+            default = next(f.default for f in dataclasses.fields(section) if f.name == "output_dir")
+            if section.output_dir == default:
+                section.output_dir = str(Path(self.output_dir) / legacy_name)
 
 
 def _from_dict(cls, data: dict | None):
@@ -1390,6 +1425,9 @@ def _from_dict(cls, data: dict | None):
                 f"Unknown config key '{key}' for {cls.__name__}. Valid keys: {sorted(field_types)}"
             )
         nested_cls = _NESTED_DATACLASSES.get((cls, key))
+        if nested_cls is not None and value is None:
+            # A section header with nothing under it (``plots:``) means defaults.
+            continue
         if nested_cls is not None and isinstance(value, dict):
             kwargs[key] = _from_dict(nested_cls, value)
         else:
@@ -1443,8 +1481,27 @@ def load_config(path: str | Path) -> Config:
 
     cfg = _from_dict(Config, raw)
     cfg.config_path = config_path
+    pin_output_dirs(cfg)
     _validate(cfg)
     return cfg
+
+
+def pin_output_dirs(cfg: Config) -> None:
+    """Fix the output root and the earlier layout's stage folders of ``cfg``, once.
+
+    The commands point ``generation.output_dir``, ``evaluation.output_dir`` and
+    ``plots.output_dir`` at one experiment's folders while they run; where
+    outputs of the layout before 0.46.0 are, and the output root of a config
+    without ``output_dir``, must not follow them.
+    """
+    if cfg.legacy_stage_dirs is None:
+        cfg.legacy_stage_dirs = {
+            "generation": cfg.generation.output_dir,
+            "evaluation": cfg.evaluation.output_dir,
+            "plots": cfg.plots.output_dir,
+        }
+    if cfg.output_dir is None:
+        cfg.output_dir = str(Path(cfg.legacy_stage_dirs["generation"]).parent)
 
 
 #: Split keys removed in favour of the three-way ``*_fraction`` keys.

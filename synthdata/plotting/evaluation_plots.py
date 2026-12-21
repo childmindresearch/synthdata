@@ -317,11 +317,12 @@ def plot_rank_tradeoff_3d(combined: pd.DataFrame):
 
 def save_rank_tradeoff_plots(cfg: Config, combined: pd.DataFrame, output_dir: str | Path) -> None:
     """Save interactive 3D and static pairwise rank trade-off plots."""
-    output_dir = Path(output_dir) / "evaluation"
+    root = Path(output_dir)
+    output_dir = root / "evaluation"
     dims = [("__all__", d, "rank") for d in ("utility", "privacy", "fairness")]
     if all(key in combined.columns for key in dims):
         fig = plot_rank_tradeoff_3d(combined)
-        save_plotly_figure(fig, output_dir / "rank_tradeoff_3d", ("html",))
+        save_plotly_figure(fig, output_dir / "rank_tradeoff_3d", ("html",), root=root)
     else:
         logger.warning(
             "Skipping rank_tradeoff_3d; missing score columns: %s",
@@ -363,7 +364,9 @@ def save_rank_tradeoff_plots(cfg: Config, combined: pd.DataFrame, output_dir: st
             combined, x_key, y_key, x_label, y_label, title, pareto=filename == "utility_vs_privacy"
         )
         try:
-            save_matplotlib_figure(figure, output_dir / filename, cfg.plots.dpi, cfg.plots.formats)
+            save_matplotlib_figure(
+                figure, output_dir / filename, cfg.plots.dpi, cfg.plots.formats, root=root
+            )
         finally:
             plt.close(figure)
 
@@ -371,7 +374,8 @@ def save_rank_tradeoff_plots(cfg: Config, combined: pd.DataFrame, output_dir: st
 def save_log_disparity_plots(
     log_disparity_reports: dict[str, dict], output_dir: str | Path
 ) -> None:
-    output_dir = Path(output_dir) / "evaluation" / "log_disparity"
+    root = Path(output_dir)
+    output_dir = root / "evaluation" / "log_disparity"
     for name, report in log_disparity_reports.items():
         fig = report.get("report_figure")
         if fig is None and "error" not in report:
@@ -388,7 +392,7 @@ def save_log_disparity_plots(
                     report["error"],
                 )
             continue
-        save_plotly_figure(fig, output_dir / name, ("html",))
+        save_plotly_figure(fig, output_dir / name, ("html",), root=root)
 
 
 #: Short note shown with each direction in the metric overview titles.
@@ -588,14 +592,19 @@ def save_metric_overview_plots(
     cfg: Config, combined: pd.DataFrame, directions: pd.DataFrame | None, output_dir: str | Path
 ) -> None:
     """Save ``metrics_<type>.png`` (utility, privacy, fairness) under ``<output_dir>/evaluation``."""
-    output_dir = Path(output_dir) / "evaluation"
+    root = Path(output_dir)
+    output_dir = root / "evaluation"
     for metric_type in ("utility", "privacy", "fairness"):
         fig = plot_metric_overview(combined, directions, metric_type)
         if fig is None:
             continue
         try:
             save_matplotlib_figure(
-                fig, output_dir / f"metrics_{metric_type}", cfg.plots.dpi, cfg.plots.formats
+                fig,
+                output_dir / f"metrics_{metric_type}",
+                cfg.plots.dpi,
+                cfg.plots.formats,
+                root=root,
             )
         finally:
             plt.close(fig)

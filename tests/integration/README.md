@@ -10,7 +10,7 @@ These tests run the real pipeline CLIs (`synthdata-impute`, `-generate`, `-evalu
 
 ## What runs where
 
-The suite needs six independent pipeline runs (`RUNS` in `conftest.py`). They start together on a thread pool when the session begins, each stage in its own subprocess limited to one math thread, so the suite takes about as long as the CPU work divided by the cores rather than the sum of the runs.
+The suite needs eight independent pipeline runs (`RUNS` in `conftest.py`). They start together on a thread pool when the session begins, each stage in its own subprocess limited to one math thread, so the suite takes about as long as the CPU work divided by the cores rather than the sum of the runs.
 
 | Run | Stages | Used by |
 | --- | --- | --- |
@@ -19,12 +19,16 @@ The suite needs six independent pipeline runs (`RUNS` in `conftest.py`). They st
 | `holdout_canary` | impute and generate on a copy whose held-out rows were shifted | test rows never reach imputation, HPO or generation |
 | `indicator_only` | median/mode imputation, mostly-missing columns kept as indicators, ARF with HPO | CART fill of recorded rows, ARF's fixed `delta` |
 | `cart_canary` | `indicator_only` on shifted held-out rows | test rows never reach the CART fill or ARF |
+| `archive` | one Bayesian network without a search, two seed replicates, with plots; the test then generates and evaluates the same experiment again with one replicate | `test_archived_outputs.py` |
+| `legacy` | one Bayesian network without a search, one replicate, with plots; the test moves its outputs into the layout from before 0.46.0, evaluates and plots again there, then runs `synthdata-migrate-layout` | `test_layout_migration.py` |
 | `imputed` | imputation only, with MissForest | `test_metric_known_answers.py`, which scores planted datasets in-process; MissForest's fill |
 
 | File | Marker | What it checks |
 | --- | --- | --- |
 | `test_pipeline_end_to_end.py` | `integration` | Three-way patient split, the three CPU imputers (miceforest fills with observed train values), missing indicators, generated data, class quotas, HPO (TSTR objective, constraint screens, searched epochs, pruner reports), every metric family in range (SynthCity, SynthEval, class metrics, Anonymeter, DCR/NNDR, holdout fairness gaps, TSTR kappa), ranks, the seven report sections and their links, plots, no stray files |
 | `test_reproducibility_and_leakage.py` | `integration` | A second identical run gives identical data and metrics; generation reuses its cache and refuses a rerun with a changed setting; held-out rows don't leak into imputation, tuning or generation |
+| `test_archived_outputs.py` | `integration` | A rerun of an experiment loses nothing: every file of the first run is unchanged in place or in a `superseded/<UTC time>/` folder (compared by SHA-256), the earlier evaluation is archived whole, `released/` and the report hold the current sets only, and `manifest.json` names the archive folders The experiment is one folder with its stage subfolders, `cache/` and one archive, and every link of the current and of the archived report and model cards points to a file. |
+| `test_layout_migration.py` | `integration` | An experiment in the layout from before 0.46.0 is evaluated and plotted where it is (archiving into its stage trees), then moved by the real command: no file's bytes are lost (SHA-256), the earlier trees are gone, the result has the folders a new experiment has, report and model card links point to the new places with the original pages kept, the per-tree archives are merged, the manifest records the move, and `synthdata-plot` runs on the moved experiment. |
 | `test_metric_known_answers.py` | `integration` | Planted "copy of train" and "column-shuffled" datasets are scored in the right order; SynthEval role metrics are skipped when no sensitive or protected columns are declared |
 | `test_golden_metrics.py` | `integration`, `regression` | Every raw metric of the `baseline` run against `fixtures/golden/baseline_run_<platform>_<device>.csv`, within tolerances (tight for the baselines, loose for trained generators). Torch training differs between CPU and CUDA and between operating systems, so each platform keeps its own reference; without one the test is skipped. Linux with CUDA is the canonical reference, Linux CPU a secondary one for machines without a GPU. Opt-in: run it after a dependency or submodule bump; when a change is intended, rewrite the reference with `SYNTHDATA_UPDATE_GOLDEN=1` and commit it |
 | `test_full_generators.py` | `integration`, `slow` | Every SynthCity model, TabPFN and TabPFGen, with HPO (GPU recommended) |

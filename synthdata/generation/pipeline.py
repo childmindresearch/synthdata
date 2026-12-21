@@ -19,7 +19,7 @@ from pathlib import Path
 import pandas as pd
 from filelock import FileLock
 
-from synthdata import gpu_slots
+from synthdata import gpu_slots, layout
 from synthdata.compute import logged_usage, resolve_workers, run_per_model
 from synthdata.config import Config
 from synthdata.data import (
@@ -33,6 +33,7 @@ from synthdata.generation import hpo as hpo_mod
 from synthdata.generation import synthcity_backend as sc
 from synthdata.generation import tabpfn_backend as tpfn
 from synthdata.utils import (
+    archive_superseded,
     ensure_dir,
     get_logger,
     load_json,
@@ -41,6 +42,7 @@ from synthdata.utils import (
     save_json,
     set_global_seed,
     split_replicate_name,
+    start_archive_run,
 )
 
 # tabpfgen_backend is imported lazily (see the `gen_cfg.tabpfgen.enabled` branch
@@ -223,7 +225,10 @@ def _run_unit_workers(cfg: Config, dataset: Dataset, device: str) -> dict:
     if n_gpus and fits_per_gpu is not None:
         # Each fit goes to the least busy GPU with the memory for it (synthdata.gpu_slots).
         gpu_slots.setup(
-            ensure_dir(gen_cfg.output_dir) / "gpu_slots", n_gpus, fits_per_gpu, capacity
+            ensure_dir(layout.cache_dir(gen_cfg.output_dir)) / "gpu_slots",
+            n_gpus,
+            fits_per_gpu,
+            capacity,
         )
         logger.info(
             "[generation] GPU fits: %d GPU(s) (%s GiB), each fit on the least busy one with "
@@ -337,9 +342,11 @@ def run_generation(
     output_dir = ensure_dir(gen_cfg.output_dir)
     units = generation_units(gen_cfg)
     if not _worker:
+        # One archive time for this run and its model processes.
+        start_archive_run()
         # Before anything is read from the folder or written to it.
-        record.check_and_record(cfg, dataset, output_dir, units)
-        (output_dir / FAILURES_FILE).unlink(missing_ok=True)
+        latest = record.check_and_record(cfg, dataset, output_dir, units)
+        _archive_before_run(output_dir, latest, Path(cfg.plots.output_dir))
 
     @contextlib.contextmanager
     def _skip_on_failure(name):
@@ -425,7 +432,7 @@ def run_generation(
             gen_cfg.hpo,
             seed,
             match_prior=match_prior,
-            workspace=output_dir / "synthcity_workspace",
+            workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
             protected_columns=dataset.protected_columns,
             protected_bins=dataset.protected_bins,
             ordinal_target=dataset.target_column in dataset.ordinal_columns,
@@ -483,7 +490,7 @@ def run_generation(
 
     def _write_released(name, df, overwrite, replicate_seed):
         """Save the re-masked copy that is shared (evaluation scores the filled one)."""
-        released = output_dir / "released" / f"{name}.csv"
+        released = layout.released_dir(output_dir) / f"{name}.csv"
         if remask and (overwrite or not released.exists()):
             ensure_dir(released.parent)
             out = remask_synthetic(
@@ -602,11 +609,18 @@ def run_generation(
 
     def _build_one(name, replicate_seed, build_fn, top_up=True):
         path = output_dir / f"{name}.csv"
+        refit_reason = (
+            "generation.force_retrain is on"
+            if gen_cfg.force_retrain
+            else "its synthetic CSV was no longer in the folder"
+        )
         if path.exists() and not gen_cfg.force_retrain:
             trusted, reason = record.cache_is_trusted(output_dir, name, path)
             if trusted:
                 df = _read_cached(name, path)
+                refit_reason = "its cached CSV was unreadable, empty or had no target column"
             else:
+                refit_reason = f"its cached CSV was not used: {reason}"
                 logger.warning(
                     "[%s] not using %s as cached data: %s; refitting", name, path, reason
                 )
@@ -624,11 +638,12 @@ def run_generation(
             n_samples,
             replicate_seed,
         )
-        # A set left by an earlier fit is not this run's result if the fit fails.
+        # A set left by an earlier fit is not this run's result, whether or not
+        # the fit below succeeds, and neither is its shareable copy. They are
+        # evidence of that fit, so they are moved to superseded/, not
+        # overwritten or deleted.
+        _archive_set(output_dir, name, refit_reason, class_sampling_path)
         record.forget_dataset(output_dir, name)
-        # Nor is its shareable copy: the fit below writes a new one.
-        for stale in (f"{name}.csv", f"{name}_recorded_values.csv"):
-            (output_dir / "released" / stale).unlink(missing_ok=True)
         # Backends without a seed argument draw from the global RNGs.
         set_global_seed(replicate_seed)
         # One row per fit on the run dashboard's resource table.
@@ -722,7 +737,7 @@ def run_generation(
                     train_loader,
                     count,
                     seed,
-                    workspace=output_dir / "synthcity_workspace",
+                    workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
                     device=device,
                     classification=dataset.target_is_categorical,
                     class_prior=class_prior,
@@ -746,7 +761,7 @@ def run_generation(
                             seed,
                             hpo_eval_fn,
                             hpo_n_samples,
-                            workspace=output_dir / "synthcity_workspace",
+                            workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
                             device=device,
                             classification=dataset.target_is_categorical,
                             class_prior=search_prior,
@@ -759,8 +774,6 @@ def run_generation(
                             gen_cfg.hpo,
                             output_dir,
                             seed,
-                            checkpoint_workspace=output_dir / "synthcity_workspace",
-                            checkpoint_plugin=name,
                             reserve_seconds=untuned_seconds,
                             default_params=sc.default_trial_params(name, gen_cfg.hpo),
                             headroom=hpo_eval_fn.headroom,
@@ -789,7 +802,7 @@ def run_generation(
                             train_loader,
                             count,
                             seed,
-                            workspace=output_dir / "synthcity_workspace",
+                            workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
                             device=device,
                             classification=dataset.target_is_categorical,
                             class_prior=class_prior,
@@ -1024,6 +1037,88 @@ def run_generation(
         )
 
     return _finish(output_dir, synthetic_datasets, _worker)
+
+
+#: Endings of the figures ``plotting.generation_plots.save_model_comparison`` draws per set.
+_FIGURE_SUFFIXES = ("_top_columns", "_filled", "")
+
+
+def _archive_before_run(output_dir: Path, latest: dict, plots_dir: Path | None = None) -> None:
+    """Move what this run would delete or leave misleading to ``superseded/<UTC time>/``.
+
+    The failures list of the earlier run (this run writes its own), and the
+    shareable copies in ``released/`` of sets this run does not ask for (a
+    model taken out of the config, a replicate beyond a lowered
+    ``n_replicates``, a tuned set whose search is now off), so ``released/``
+    holds the current sets only; their real-against-synthetic figures under
+    ``plots_dir/generation`` go the same way. Their scored CSVs stay where they are: they
+    are still listed in the record, a later run that asks for them again
+    reads them from cache and writes their shareable copies again, and
+    evaluation, plots and the report read the current sets only
+    (``record.current_csvs``).
+    """
+    archive_superseded(
+        [output_dir / FAILURES_FILE],
+        output_dir,
+        "the failures of the earlier generation run; this run lists its own",
+    )
+    released = layout.released_dir(output_dir)
+    not_current = [
+        path
+        for path in sorted(released.glob("*.csv"))
+        if not record.in_latest_run(latest, path.stem.removesuffix("_recorded_values"))
+    ]
+    archive_superseded(
+        not_current,
+        output_dir,
+        "shareable copies of sets that are not part of this run (model, replicate or search no "
+        "longer configured); released/ holds the current sets only",
+    )
+    if plots_dir is None or not (plots_dir / "generation").is_dir():
+        return
+    known = set(latest.get("datasets", {})) | set(latest.get("adopted", []))
+    figures = []
+    for path in sorted((plots_dir / "generation").glob("*.*")):
+        name = next(
+            path.stem.removesuffix(suffix)
+            for suffix in _FIGURE_SUFFIXES
+            if path.stem.endswith(suffix)
+        )
+        # Only figures of sets this experiment recorded: anything else in the
+        # folder (the differences table, a file put there by hand) is left.
+        if name in known and not record.in_latest_run(latest, name):
+            figures.append(path)
+    archive_superseded(
+        figures,
+        plots_dir,
+        "figures of sets that are not part of this generation run (model, replicate or search "
+        "no longer configured)",
+    )
+
+
+def _archive_set(output_dir: Path, name: str, reason: str, class_sampling_path: Path) -> None:
+    """Move the set ``name`` an earlier fit left, with its shareable copy, to ``superseded/``.
+
+    The generation record and the class-sampling table are copied next to it
+    as they were before this run changed them: the record holds the SHA-256
+    of the archived CSV, the table its class quotas.
+    """
+    files = [
+        output_dir / f"{name}.csv",
+        layout.released_dir(output_dir) / f"{name}.csv",
+        layout.released_dir(output_dir) / f"{name}_recorded_values.csv",
+    ]
+    if not any(path.exists() for path in files):
+        return
+    # Model processes rewrite the class-sampling table under this lock.
+    with FileLock(f"{class_sampling_path}.lock"):
+        archive_superseded(
+            [record.record_path(output_dir), class_sampling_path],
+            output_dir,
+            "as it was before this run fitted sets again (copy)",
+            copy=True,
+        )
+    archive_superseded(files, output_dir, f"{name} is fitted again: {reason}")
 
 
 def _plot_generated(plot_callback, experiment, name, df, extra) -> None:

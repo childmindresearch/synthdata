@@ -1,5 +1,6 @@
 """Shared low-level helpers: seeding, device selection, logging, simple CSV/JSON caching."""
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -14,6 +15,8 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+
+from synthdata import layout
 
 _LOGGERS: dict = {}
 
@@ -382,40 +385,210 @@ def library_safe_names(columns) -> dict:
     return mapping
 
 
-#: Folder (inside an output folder) that keeps outputs a later run no longer stands behind.
+#: Folder (inside an output folder) that keeps what a later run replaced or no longer produces.
 SUPERSEDED_DIRNAME = "superseded"
+#: Carries one archive time to every process of a stage (its model workers inherit it).
+_ARCHIVE_STAMP_ENV = "SYNTHDATA_ARCHIVE_STAMP"
+#: Files this process wrote through :func:`versioned_write`: writing one again in the
+#: same run (the report, once before and once after the plots) replaces this run's own
+#: draft, not an earlier run's output.
+_WRITTEN_BY_THIS_RUN: set[str] = set()
+#: True while a command wrapped in :func:`one_archive_run` is running in this process.
+_IN_COMMAND = False
 
 
-def archive_superseded(paths, root, reason: str) -> "Path | None":
-    """Move ``paths`` (files under ``root``) to ``root/superseded/<UTC time>/``.
+def archive_stamp() -> str:
+    """The UTC time that names this stage run's ``superseded/<UTC time>/`` folders.
 
-    Outputs are evidence: a file a rerun no longer produces (a model card of
-    a model that is no longer ranked, say) is kept for audit, not deleted,
-    but moved out of the place where it would be read as a result of the
-    current run. Each file keeps its path relative to ``root``; ``reason``
-    goes to the log and to a ``README.txt`` next to the files. Returns the
-    archive folder, or None when no listed file exists.
+    Fixed at first use and passed on through the environment, so everything a
+    stage and its worker processes archive lands in one folder per output folder.
     """
     from datetime import UTC, datetime
 
-    root = Path(root)
-    present = [Path(p) for p in paths if Path(p).is_file()]
+    stamp = os.environ.get(_ARCHIVE_STAMP_ENV)
+    if not stamp:
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        os.environ[_ARCHIVE_STAMP_ENV] = stamp
+    return stamp
+
+
+def start_archive_run() -> str:
+    """Begin a stage run: a new archive time, and no file counts as written by it yet.
+
+    Called by each stage's entry function, so two stages run from one process
+    (a notebook, a test) archive into separate folders. Inside a command
+    wrapped in :func:`one_archive_run` it changes nothing: the command is the
+    run, and everything it archives in one output folder lands in one folder.
+    """
+    if _IN_COMMAND:
+        return archive_stamp()
+    os.environ.pop(_ARCHIVE_STAMP_ENV, None)
+    _WRITTEN_BY_THIS_RUN.clear()
+    return archive_stamp()
+
+
+def one_archive_run(command):
+    """Decorator for a command's ``main``: the whole command is one archive run.
+
+    A command loads the data and then calls a stage function that starts its
+    own run (:func:`start_archive_run`); without this, what the two archive in
+    the same output folder would be split over two ``superseded/<UTC time>/``
+    folders. The command gets its own archive time, whatever its caller's.
+    """
+    import functools
+
+    @functools.wraps(command)
+    def wrapper(*args, **kwargs):
+        global _IN_COMMAND
+        outer = _IN_COMMAND
+        _IN_COMMAND = False
+        start_archive_run()
+        _IN_COMMAND = True
+        try:
+            return command(*args, **kwargs)
+        finally:
+            _IN_COMMAND = outer
+
+    return wrapper
+
+
+def superseded_folders(root: str | Path) -> list[Path]:
+    """The folders this stage run archived into under ``root`` (empty when it archived nothing)."""
+    return sorted((layout.archive_root(root) / SUPERSEDED_DIRNAME).glob(f"{archive_stamp()}*"))
+
+
+def _same_bytes(first: Path, second: Path) -> bool:
+    # Not filecmp.cmp: it remembers results by path, size and modification
+    # time, and the draft of a file has the same path on every write.
+    if first.stat().st_size != second.stat().st_size:
+        return False
+    with open(first, "rb") as a, open(second, "rb") as b:
+        while True:
+            chunk = a.read(1 << 20)
+            if chunk != b.read(1 << 20):
+                return False
+            if not chunk:
+                return True
+
+
+def archive_superseded(paths, root, reason: str, *, copy: bool = False) -> "Path | None":
+    """Move ``paths`` (files or folders under ``root``) to ``root/superseded/<UTC time>/``.
+
+    ``root`` is an output folder; for a stage folder of an experiment the
+    archive is the experiment's (:func:`synthdata.layout.archive_root`), so
+    the paths below are relative to the experiment folder.
+
+    Outputs are evidence: what a rerun replaces or no longer produces is kept
+    for audit, not deleted or overwritten, but moved out of the place where it
+    would be read as a result of the current run. Each path keeps its place
+    relative to ``root``; ``reason`` goes to the log and to the ``README.txt``
+    of the archive folder, which lists every batch. All batches of one stage
+    run share one folder (:func:`archive_stamp`).
+
+    ``copy=True`` leaves the original in place: for a file the run goes on to
+    update (a record, a cache it can still reuse), so the archive holds it as
+    it was. A copy is skipped when the folder already holds that path, so it
+    keeps the state from before the run's first change. Nothing in an archive
+    is ever overwritten: a move whose place is taken goes to a sibling folder
+    ``<UTC time>-2`` (and so on). Returns the archive folder, or None when no
+    listed path exists.
+    """
+    import shutil
+    from datetime import UTC, datetime
+
+    from filelock import FileLock
+
+    # One archive per experiment (and one for the data-level outputs): a
+    # stage folder's files are kept under the folder they share.
+    root = layout.archive_root(root)
+    archive_root = root / SUPERSEDED_DIRNAME
+    present = []
+    for path in dict.fromkeys(Path(p) for p in paths):
+        if path.exists() and archive_root not in (path, *path.parents):
+            present.append(path)
     if not present:
         return None
-    folder = root / SUPERSEDED_DIRNAME / datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    folder.mkdir(parents=True, exist_ok=True)
-    names = ", ".join(str(p.relative_to(root)) for p in present)
-    # Written first, so files moved before a failure are never left unexplained.
-    (folder / "README.txt").write_text(
-        f"Moved here by a later run, which no longer produces these files: {reason}\n"
-        f"Files: {names}\n"
-        "They describe the run that wrote them. That run's other outputs in the folder they "
-        "came from (report, tables) were overwritten in place by the later run, so links "
-        "and numbers in these files refer to outputs that may no longer exist.\n"
-    )
-    for path in present:
-        target = folder / path.relative_to(root)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        path.replace(target)
-    get_logger(__name__).info("[archive] moved %s to %s: %s", names, folder, reason)
-    return folder
+    stamp = archive_stamp()
+    folder = archive_root / stamp
+    archive_root.mkdir(parents=True, exist_ok=True)
+    done: dict[Path, list[str]] = {}
+    # Model processes of one stage archive into the same folder.
+    with FileLock(str(archive_root / ".lock")):
+        for path in present:
+            relative = path.relative_to(root)
+            target_folder, number = folder, 1
+            if copy:
+                if (folder / relative).exists():
+                    continue
+            else:
+                while (target_folder / relative).exists():
+                    number += 1
+                    target_folder = archive_root / f"{stamp}-{number}"
+            target = target_folder / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Written before the file moves, so nothing is left unexplained by a failure.
+            readme = target_folder / "README.txt"
+            if not readme.exists():
+                readme.write_text(
+                    "Outputs of an earlier run of this folder, kept as evidence. A later run "
+                    "replaced them or no longer produces them, so they were taken out of the "
+                    "place where they would be read as its results. Each keeps its path "
+                    f"relative to {root.resolve()}. They describe the run that wrote them: links "
+                    "in an archived report are relative to the folder it was written in, and "
+                    "the files they point to may have been archived or replaced as well.\n"
+                )
+            with open(readme, "a") as f:
+                f.write(
+                    f"\n[{datetime.now(UTC).strftime('%Y-%m-%d %H:%M:%S UTC')}] "
+                    f"{'copied' if copy else 'moved'} {relative.as_posix()}: {reason}\n"
+                )
+            if not copy:
+                os.replace(path, target)
+            elif path.is_dir():
+                shutil.copytree(path, target)
+            else:
+                shutil.copy2(path, target)
+            done.setdefault(target_folder, []).append(relative.as_posix())
+    for target_folder, names in done.items():
+        get_logger(__name__).info(
+            "[archive] %s %s to %s: %s",
+            "copied" if copy else "moved",
+            ", ".join(names),
+            target_folder,
+            reason,
+        )
+    return folder if folder in done else next(iter(done), None)
+
+
+@contextlib.contextmanager
+def versioned_write(path, root=None, reason: str = "a later run wrote it with other content"):
+    """Write ``path`` without losing what an earlier run left there.
+
+    Yields a temporary path next to ``path`` for the caller to write. On a
+    clean exit: when ``path`` already holds the same bytes, it is left as it
+    is (nothing to archive, and the file keeps its time); when it holds other
+    bytes from an earlier run, that file is moved to
+    ``root/superseded/<UTC time>/`` (:func:`archive_superseded`; ``root``
+    defaults to the file's folder) before the new one takes its place. The new
+    file appears whole or not at all. A file this process already wrote is
+    replaced without archiving (see :data:`_WRITTEN_BY_THIS_RUN`).
+    """
+    path = Path(path)
+    ensure_dir(path.parent)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    key = str(path.resolve())
+    try:
+        yield temporary
+        if not temporary.exists():
+            return
+        if path.exists() and key not in _WRITTEN_BY_THIS_RUN:
+            if _same_bytes(path, temporary):
+                # Still the earlier run's file: a later write of this run that
+                # differs must archive it, so it does not count as written.
+                return
+            archive_superseded([path], path.parent if root is None else root, reason)
+        os.replace(temporary, path)
+        _WRITTEN_BY_THIS_RUN.add(key)
+    finally:
+        # Only ever this call's own unfinished temporary file.
+        temporary.unlink(missing_ok=True)

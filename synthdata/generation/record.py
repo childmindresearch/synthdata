@@ -43,7 +43,7 @@ from filelock import FileLock
 
 from synthdata.config import Config
 from synthdata.data import Dataset, dataframe_fingerprint, file_fingerprint
-from synthdata.utils import get_logger, load_json, split_replicate_name
+from synthdata.utils import archive_superseded, get_logger, load_json, split_replicate_name
 
 logger = get_logger(__name__)
 
@@ -287,6 +287,7 @@ def check_and_record(cfg: Config, dataset: Dataset, output_dir, units: list[str]
     version = _synthdata_version()
     with FileLock(f"{record_path(output_dir)}.lock"):
         existing = read_record(output_dir)
+        before = _plain(existing) if existing is not None else None
         record: dict = existing or {
             "record_version": RECORD_VERSION,
             "units": {},
@@ -366,6 +367,15 @@ def check_and_record(cfg: Config, dataset: Dataset, output_dir, units: list[str]
             "searched": [u for u, settings in current["units"].items() if settings["search"]],
             "n_replicates": cfg.generation.n_replicates,
         }
+        if existing is not None and _plain(record) != before:
+            # The record as the earlier run left it (its models, replicates
+            # and versions) is kept before this run's values replace them.
+            archive_superseded(
+                [record_path(output_dir)],
+                output_dir,
+                "as it was before this generation run changed it (copy)",
+                copy=True,
+            )
         _save_record(output_dir, record)
     return record
 
@@ -446,6 +456,24 @@ def recorded_sha256(output_dir, name: str) -> str | None:
     return record.get("datasets", {}).get(name, {}).get("sha256")
 
 
+def in_latest_run(record: dict, name: str) -> bool:
+    """Whether the set ``name`` (``<model>[_hpo]__rep<n>``) is one the latest run asks for.
+
+    Its model is one of that run's models, its replicate is within that
+    run's ``n_replicates`` and, for a tuned set, the model's search was on.
+    """
+    latest = record.get("latest", {})
+    units, searched = set(latest.get("units", [])), set(latest.get("searched", []))
+    base, replicate = split_replicate_name(name)
+    tuned = base.endswith("_hpo") and base not in units
+    unit = base.removesuffix("_hpo") if tuned else base
+    return (
+        unit in units
+        and replicate < latest.get("n_replicates", 0)
+        and (not tuned or unit in searched)
+    )
+
+
 def latest_datasets(output_dir) -> dict[str, str] | None:
     """``{name: sha256}`` of the recorded sets that belong to the latest generation run.
 
@@ -461,20 +489,11 @@ def latest_datasets(output_dir) -> dict[str, str] | None:
     record = read_record(output_dir)
     if record is None:
         return None
-    latest = record.get("latest", {})
-    units, searched = set(latest.get("units", [])), set(latest.get("searched", []))
-    kept = {}
-    for name, entry in record.get("datasets", {}).items():
-        base, replicate = split_replicate_name(name)
-        tuned = base.endswith("_hpo") and base not in units
-        unit = base.removesuffix("_hpo") if tuned else base
-        if (
-            unit in units
-            and replicate < latest.get("n_replicates", 0)
-            and (not tuned or unit in searched)
-        ):
-            kept[name] = entry["sha256"]
-    return kept
+    return {
+        name: entry["sha256"]
+        for name, entry in record.get("datasets", {}).items()
+        if in_latest_run(record, name)
+    }
 
 
 def current_csvs(output_dir) -> list[Path]:

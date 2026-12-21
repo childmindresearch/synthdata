@@ -6,11 +6,11 @@ stages. Controlled by ``plots.sections`` in the config (``data``, ``imputation``
 ``generation``, ``hpo``, ``evaluation``).
 
 The ``data``/``imputation`` sections describe the dataset itself and are saved
-under ``plots.output_dir/<dataset-version>/dataset/`` (shared across
+under ``<output_dir>/data_v_<version>/dataset/plots/`` (shared across
 experiments for that version only). The ``generation``/``hpo``/``evaluation``
-sections are experiment-specific and are nested under
-``plots.output_dir/<dataset-version>/<experiment_id>/``, resolved the same way as
-`synthdata-evaluate` (most recent experiment, or ``--experiment-id``).
+sections are experiment-specific and go to the experiment's ``plots/`` folder,
+resolved the same way as `synthdata-evaluate` (most recent experiment, or
+``--experiment-id``). See :mod:`synthdata.layout`.
 
 The "evaluation" section is artifact-only: rank plots are redrawn from the
 combined evaluation CSV and log-disparity reports are rebuilt from the
@@ -30,7 +30,7 @@ from synthdata.config import load_config
 from synthdata.data import load_dataset, load_imputed_splits
 from synthdata.experiment import dataset_plots_dir, load_experiment
 from synthdata.sensitivity import write_index_safely
-from synthdata.utils import get_logger, set_global_seed
+from synthdata.utils import get_logger, one_archive_run, set_global_seed, superseded_folders
 
 logger = get_logger("run_plots")
 
@@ -47,6 +47,7 @@ def _load_synthetic_datasets(cfg) -> dict:
     return {path.stem: pd.read_csv(path, low_memory=False) for path in current_csvs(output_dir)}
 
 
+@one_archive_run
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Regenerate all figures for the sections listed in plots.sections."
@@ -137,7 +138,10 @@ def main() -> None:
             cfg.plots.output_dir,
         )
         save_log_disparity_plots(log_disparity_reports, cfg.plots.output_dir)
-        verify_native_syntheval_artifacts(cfg.evaluation.output_dir)
+        verify_native_syntheval_artifacts(
+            cfg.evaluation.output_dir,
+            Path(cfg.plots.output_dir) / "evaluation" / "syntheval_plots",
+        )
 
         if cfg.evaluation.generate_report:
             from synthdata.evaluation.report import save_evaluation_report
@@ -155,11 +159,27 @@ def main() -> None:
 
     if experiment is not None:
         experiment.record(
-            "plots", artifacts={"plots_dir": str(experiment.plots_dir)}, sections=sorted(sections)
+            "plots",
+            artifacts={
+                "plots_dir": str(experiment.plots_dir),
+                # Figures, report or model cards that came out different from
+                # the ones an earlier run left were moved here first.
+                "superseded": sorted(
+                    {
+                        str(folder)
+                        for root in (experiment.plots_dir, experiment.evaluation_dir)
+                        for folder in superseded_folders(root)
+                    }
+                ),
+            },
+            sections=sorted(sections),
         )
 
     write_index_safely(cfg, experiment, dataset.data_dir)
-    logger.info("Done. Figures saved under %s", cfg.plots.output_dir)
+    written = [dataset_plots_dir(cfg)] if sections & {"data", "imputation"} else []
+    if experiment is not None:
+        written.append(experiment.plots_dir)
+    logger.info("Done. Figures saved under %s", ", ".join(str(folder) for folder in written))
 
 
 if __name__ == "__main__":

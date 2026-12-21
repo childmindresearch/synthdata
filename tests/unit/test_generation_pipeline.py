@@ -247,6 +247,9 @@ def test_a_failed_model_is_recorded_and_the_others_continue(make_config, make_da
     assert read_failures(output_dir) == {
         "pategan__rep1": "RuntimeError: CUDA out of memory. Tried to allocate 1.42 GiB"
     }
+    # The earlier run's list is kept, not deleted.
+    (kept,) = (output_dir / "superseded").glob(f"*/{FAILURES_FILE}")
+    assert "from an earlier run" in kept.read_text()
 
 
 def test_a_failed_model_stops_the_run_when_continuing_is_off(make_config, make_dataset, mocker):

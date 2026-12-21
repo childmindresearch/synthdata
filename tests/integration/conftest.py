@@ -80,12 +80,17 @@ class PipelineRun:
 
     def run(self, stage: str, *args: str) -> subprocess.CompletedProcess:
         """Run ``scripts.run_<stage>`` and fail the test with its log on error."""
+        return self.run_module(f"scripts.run_{stage}", *args, name=stage)
+
+    def run_module(self, module: str, *args: str, name: str | None = None):
+        """Run a command module with this run's config; its log is kept under ``name``."""
+        stage = name or module
         env = {**os.environ, **THREAD_LIMITS, "MPLBACKEND": "Agg"}
         result = subprocess.run(
             [
                 sys.executable,
                 "-m",
-                f"scripts.run_{stage}",
+                module,
                 "--config",
                 str(self.config_path),
                 *args,
@@ -110,33 +115,49 @@ class PipelineRun:
         return Path(cfg.data.data_dir) / f"data_v_{cfg.data.version}"
 
     @property
-    def experiments_dir(self) -> Path:
-        return Path(self.cfg.generation.output_dir).parent / "experiments" / self.data_dir.name
+    def version_dir(self) -> Path:
+        """``<output root>/data_v_<version>``: the experiments and the data-level outputs."""
+        from synthdata.experiment import version_root
+
+        return version_root(self.cfg)
 
     @property
     def experiment_id(self) -> str:
-        return json.loads((self.experiments_dir / "latest.json").read_text())["experiment_id"]
+        return json.loads((self.version_dir / "latest.json").read_text())["experiment_id"]
 
-    def _scoped(self, output_dir: str) -> Path:
-        return Path(output_dir) / self.data_dir.name / f"exp_v_{self.experiment_id}"
+    @property
+    def experiment_root(self) -> Path:
+        """The one folder of the latest experiment."""
+        return self.version_dir / f"exp_v_{self.experiment_id}"
 
     @property
     def generation_dir(self) -> Path:
-        return self._scoped(self.cfg.generation.output_dir)
+        return self.experiment_root / "generation"
 
     @property
     def evaluation_dir(self) -> Path:
-        return self._scoped(self.cfg.evaluation.output_dir)
+        return self.experiment_root / "evaluation"
 
     @property
     def plots_dir(self) -> Path:
-        return self._scoped(self.cfg.plots.output_dir)
+        return self.experiment_root / "plots"
+
+    @property
+    def released_dir(self) -> Path:
+        return self.experiment_root / "released"
+
+    @property
+    def report_path(self) -> Path:
+        return self.experiment_root / "report.md"
+
+    @property
+    def dataset_dir(self) -> Path:
+        """Reports and figures about the data, shared by every experiment."""
+        return self.version_dir / "dataset"
 
     @property
     def experiment_manifest(self) -> dict:
-        return json.loads(
-            (self.experiments_dir / f"exp_v_{self.experiment_id}" / "manifest.json").read_text()
-        )
+        return json.loads((self.experiment_root / "manifest.json").read_text())
 
     def synthetic(self) -> dict[str, pd.DataFrame]:
         return {path.stem: pd.read_csv(path) for path in sorted(self.generation_dir.glob("*.csv"))}
@@ -179,6 +200,25 @@ INDICATOR_ONLY = {
     "generation": {"synthcity": {"names": ["arf"]}},
 }
 
+#: One cheap model, twice, so a rerun can drop a replicate (see ``test_archived_outputs.py``).
+ARCHIVE = {
+    "experiment": {"id": "archive"},
+    "generation": {
+        "n_replicates": 2,
+        "synthcity": {"names": ["bayesian_network"]},
+        "hpo": {"enabled": False},
+    },
+}
+
+LEGACY = {
+    "experiment": {"id": "legacy"},
+    "generation": {
+        "n_replicates": 1,
+        "synthcity": {"names": ["bayesian_network"]},
+        "hpo": {"enabled": False},
+    },
+}
+
 IMPUTATION = ("imputation",)
 IMPUTE_AND_GENERATE = ("imputation", "generation")
 FULL = ("imputation", "generation", "evaluation")
@@ -211,6 +251,12 @@ RUNS: dict[str, RunSpec] = {
     # Imputed splits only, for in-process evaluation of planted datasets.
     # MissForest here, so the imputer the baseline replaced stays covered.
     "imputed": RunSpec(IMPUTATION, {"imputation": {"method": "missforest"}}),
+    # A small experiment the archive test runs again with a changed config:
+    # one model without a search, two seed replicates, figures drawn.
+    "archive": RunSpec(overrides=ARCHIVE, plots=True),
+    # A small experiment the migration test puts into the layout from before
+    # 0.46.0, runs on there, and moves back with synthdata-migrate-layout.
+    "legacy": RunSpec(overrides=LEGACY, plots=True),
 }
 
 
@@ -311,6 +357,16 @@ def indicator_only_run(pipeline_runs) -> PipelineRun:
 @pytest.fixture(scope="session")
 def cart_canary_run(pipeline_runs) -> PipelineRun:
     return pipeline_runs("cart_canary")
+
+
+@pytest.fixture(scope="session")
+def archive_run(pipeline_runs) -> PipelineRun:
+    return pipeline_runs("archive")
+
+
+@pytest.fixture(scope="session")
+def legacy_run(pipeline_runs) -> PipelineRun:
+    return pipeline_runs("legacy")
 
 
 @pytest.fixture(scope="session")
