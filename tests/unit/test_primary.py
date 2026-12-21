@@ -97,7 +97,56 @@ class TestAnchoring:
 def test_pareto_front():
     u = pd.Series({"a": 0.9, "b": 0.5, "c": 0.4, "d": 0.2})
     p = pd.Series({"a": 0.1, "b": 0.6, "c": 0.5, "d": 0.9})
-    assert primary.pareto_front(u, p).to_dict() == {"a": True, "b": True, "c": False, "d": True}
+    scores = pd.DataFrame({"utility": u, "privacy": p})
+    assert primary.pareto_front(scores).to_dict() == {"a": True, "b": True, "c": False, "d": True}
+
+
+def test_three_way_pareto_front_by_hand():
+    # c loses to b on utility and privacy but has the best fidelity, so only
+    # the three-way front keeps it; e loses to b on all three; f ties b on
+    # two and is worse on one, so it is dominated too.
+    scores = pd.DataFrame(
+        {
+            "fidelity": {"a": 0.8, "b": 0.5, "c": 0.9, "d": 0.3, "e": 0.4, "f": 0.5},
+            "utility": {"a": 0.9, "b": 0.5, "c": 0.4, "d": 0.2, "e": 0.4, "f": 0.5},
+            "privacy": {"a": 0.1, "b": 0.6, "c": 0.5, "d": 0.9, "e": 0.5, "f": 0.4},
+        }
+    )
+    assert primary.pareto_front(scores).to_dict() == {
+        "a": True,
+        "b": True,
+        "c": True,
+        "d": True,
+        "e": False,
+        "f": False,
+    }
+    two_way = primary.pareto_front(scores[["utility", "privacy"]])
+    assert not two_way["c"]
+    # Identical models do not dominate each other.
+    twins = pd.DataFrame({"fidelity": [0.5, 0.5], "privacy": [0.5, 0.5]}, index=["x", "y"])
+    assert primary.pareto_front(twins).all()
+
+
+def test_a_model_with_a_missing_score_is_off_the_front_and_dominates_no_one():
+    scores = pd.DataFrame(
+        {"fidelity": [np.nan, 0.2], "utility": [0.9, 0.2], "privacy": [0.9, 0.2]},
+        index=["incomplete", "weak"],
+    )
+    assert primary.pareto_front(scores).to_dict() == {"incomplete": False, "weak": True}
+
+
+def test_pareto_dims_follow_what_the_run_has():
+    assert primary.pareto_dims(["overall", "fidelity", "utility", "privacy", "fairness"]) == [
+        "fidelity",
+        "utility",
+        "privacy",
+    ]
+    # A run whose fidelity metric lost its scale keeps the utility-privacy front.
+    assert primary.pareto_dims(["utility", "privacy", "fairness"]) == ["utility", "privacy"]
+    assert primary.pareto_dims(["fidelity", "privacy"]) == ["fidelity", "privacy"]
+    # No privacy score, or nothing to trade it against: no front.
+    assert primary.pareto_dims(["fidelity", "utility", "fairness"]) == []
+    assert primary.pareto_dims(["privacy", "fairness"]) == []
 
 
 class TestWeightedMetrics:
@@ -211,6 +260,117 @@ class TestBootstrap:
 
 def _spec_utility(raw):
     return primary.resolve_primary(["tstr_macro_auprc"], raw, pd.DataFrame())
+
+
+CORR = ("custom", "fidelity", "corr_mat_diff_holdout")
+FOUR = {"fidelity": 1, "utility": 1, "privacy": 1, "fairness": 1}
+
+
+def _raw_four(rows: dict) -> pd.DataFrame:
+    table = pd.DataFrame.from_dict(rows, orient="index", columns=[CORR, AUPRC, MIA, DP])
+    table.columns = pd.MultiIndex.from_tuples(table.columns)
+    return table
+
+
+def _four_baselines(**extra):
+    # Correlation difference: lower is better, the copy low and the marginals high.
+    return _raw_four(
+        {
+            "baseline_train_copy": [2.0, 0.40, 1.00, 0.01],
+            "baseline_marginals": [10.0, 0.30, 0.50, 0.09],
+            **extra,
+        }
+    )
+
+
+class TestFidelityDimension:
+    def test_fidelity_is_anchored_like_utility_and_scored_on_its_own(self):
+        raw = _four_baselines(model=[4.0, 0.36, 0.60, 0.05])
+        out = primary.point_scores(raw, _spec(raw), FOUR)
+        anchored, scores = out["anchored"], out["replicates"]
+        assert anchored.loc["baseline_train_copy", CORR] == pytest.approx(1.0)
+        assert anchored.loc["baseline_marginals", CORR] == pytest.approx(0.0)
+        assert anchored.loc["model", CORR] == pytest.approx(0.75)
+        # Fidelity and utility are separate scores, not one average.
+        assert scores.loc["model", "fidelity"] == pytest.approx(0.75)
+        assert scores.loc["model", "utility"] == pytest.approx(0.6)
+        assert list(scores.columns) == ["overall", "fidelity", "utility", "privacy", "fairness"]
+        assert scores.loc["model", "overall"] == pytest.approx((0.75 * 0.6 * 0.8 * 0.5) ** 0.25)
+
+    def test_overall_of_the_train_copy_under_equal_and_under_half_weights(self):
+        raw = _four_baselines()
+        copy = "baseline_train_copy"
+        equal = primary.point_scores(raw, _spec(raw), FOUR)["replicates"]
+        # 1 on three types, privacy 0 floored at 0.01.
+        assert equal.loc[copy, "overall"] == pytest.approx(0.01 ** (1 / 4))
+        # Fidelity and utility at half weight give privacy the third it had
+        # when the two were one type.
+        halves = {"fidelity": 0.5, "utility": 0.5, "privacy": 1, "fairness": 1}
+        half = primary.point_scores(raw, _spec(raw), halves)["replicates"]
+        assert half.loc[copy, "overall"] == pytest.approx(0.01 ** (1 / 3))
+
+    def test_a_run_whose_fidelity_metric_has_no_scale_still_ranks(self):
+        raw = _raw_four(
+            {
+                "baseline_train_copy": [10.0, 0.40, 1.00, 0.01],  # copy worse than marginals
+                "baseline_marginals": [2.0, 0.30, 0.50, 0.09],
+                "model": [4.0, 0.36, 0.60, 0.05],
+            }
+        )
+        spec = _spec(raw)
+        out = primary.point_scores(raw, spec, FOUR)
+        assert "corr_mat_diff_holdout" in spec.dropped
+        assert out["replicates"]["fidelity"].isna().all()
+        assert out["replicates"].loc["model", "overall"] == pytest.approx(
+            (0.6 * 0.8 * 0.5) ** (1 / 3)
+        )
+
+    def test_a_path_with_the_type_a_metric_had_before_is_an_error(self):
+        raw = _four_baselines()
+        with pytest.raises(ValueError, match="custom/fidelity/corr_mat_diff_holdout"):
+            primary.resolve_primary(["custom/utility/corr_mat_diff_holdout"], raw, pd.DataFrame())
+        spec = primary.resolve_primary(
+            ["custom/fidelity/corr_mat_diff_holdout"], raw, pd.DataFrame()
+        )
+        assert spec.columns == [CORR] and spec.types == {CORR: "fidelity"}
+
+    def test_pareto_share_counts_the_three_way_front(self):
+        # Two draws. "wide" has the best fidelity in both, so it is on the
+        # three-way front in both although "strong" beats it on utility and
+        # privacy; "weak" is beaten on all three in the first draw only.
+        models = ["strong", "wide", "weak"]
+        draws = {
+            "fidelity": pd.DataFrame([[0.5, 0.9, 0.4], [0.5, 0.9, 0.95]], columns=models),
+            "utility": pd.DataFrame([[0.8, 0.4, 0.3], [0.8, 0.4, 0.3]], columns=models),
+            "privacy": pd.DataFrame([[0.8, 0.5, 0.4], [0.8, 0.5, 0.4]], columns=models),
+            "overall": pd.DataFrame([[0.7, 0.6, 0.4], [0.7, 0.6, 0.5]], columns=models),
+        }
+        point = pd.DataFrame({d: frame.mean() for d, frame in draws.items()})
+        table = primary.summarize_draws(draws, point, models, 0.95)
+        assert table["pareto_share"].to_dict() == {"strong": 1.0, "wide": 1.0, "weak": 0.5}
+        # Without the fidelity score the front is utility against privacy.
+        two = {d: frame for d, frame in draws.items() if d != "fidelity"}
+        table = primary.summarize_draws(two, point.drop(columns="fidelity"), models, 0.95)
+        assert table["pareto_share"].to_dict() == {"strong": 1.0, "wide": 0.0, "weak": 0.0}
+
+    def test_pareto_share_leaves_out_draws_without_a_scale(self):
+        # In the second draw fidelity has no scale (its baselines swapped), so
+        # no model has a fidelity score: that draw has no front, and must not
+        # count as one with every model on it. In the third only "wide" lacks
+        # a score: it is off that draw's front and beats no one there.
+        models = ["strong", "wide", "weak"]
+        nan = float("nan")
+        draws = {
+            "fidelity": pd.DataFrame(
+                [[0.9, 0.5, 0.4], [nan, nan, nan], [0.4, nan, 0.3]], columns=models
+            ),
+            "utility": pd.DataFrame([[0.8, 0.4, 0.3]] * 3, columns=models),
+            "privacy": pd.DataFrame([[0.8, 0.5, 0.4]] * 3, columns=models),
+            "overall": pd.DataFrame([[0.7, 0.6, 0.4]] * 3, columns=models),
+        }
+        point = pd.DataFrame({d: frame.mean() for d, frame in draws.items()})
+        table = primary.summarize_draws(draws, point, models, 0.95)
+        assert table["pareto_share"].to_dict() == {"strong": 1.0, "wide": 0.0, "weak": 0.0}
 
 
 def test_build_combined_table_ranks_on_primary_and_keeps_the_composite():

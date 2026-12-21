@@ -1,7 +1,8 @@
 """Combines synthcity + SynthEval + custom (log disparity / fork-only fairness)
 results into a single ranked table with 3-level MultiIndex columns:
 ``(framework, type, metric)`` where ``framework in {synthcity, syntheval, custom}``
-and ``type in {utility, privacy, fairness}``.
+and ``type in {fidelity, utility, privacy, fairness}``
+(:data:`synthdata.evaluation.catalog.METRIC_TYPES`).
 
 Ranking (see module docstring of :func:`build_combined_table` for details) is
 appended as extra columns in the same table, both per ``(framework, type)`` group
@@ -16,7 +17,7 @@ from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.catalog import (
     HOLDOUT_CORRELATION_METRIC,
     LOG_DISPARITY_METRICS,
-    SYNTHCITY_CATEGORY_TO_TYPE,
+    METRIC_TYPES,
     SYNTHCITY_UNRANKED_SUBMETRICS,
     SYNTHEVAL_UNRANKED_METRICS,
     TSTR_METRICS,
@@ -24,10 +25,13 @@ from synthdata.evaluation.catalog import (
     is_custom_syntheval_metric,
     is_redundant_synthcity_submetric,
     is_syntheval_fairness_gap,
+    synthcity_submetric_type,
+    syntheval_result_type,
 )
 from synthdata.evaluation.custom_eval import build_log_disparity_summary_table
 from synthdata.evaluation.fairness_gaps import FAIRNESS_GAP_METRICS, FAIRNESS_SIGNAL_COLUMN
 from synthdata.evaluation.primary import (
+    pareto_dims,
     pareto_front,
     point_scores,
     resolve_primary,
@@ -103,10 +107,7 @@ def _synthcity_frames(
 
     def _columns(frame: pd.DataFrame) -> pd.MultiIndex:
         return pd.MultiIndex.from_tuples(
-            [
-                ("synthcity", SYNTHCITY_CATEGORY_TO_TYPE.get(col.split(".")[0], "utility"), col)
-                for col in frame.columns
-            ]
+            [("synthcity", synthcity_submetric_type(col), col) for col in frame.columns]
         )
 
     raw.columns = _columns(raw)
@@ -121,7 +122,9 @@ def _syntheval_frames(
 ) -> "tuple[pd.DataFrame, pd.DataFrame]":
     """Build (raw, oriented) models x metric-name tables from SynthEval results.
 
-    Each column's type is the one SynthEval itself tagged the result with.
+    Each column's type is the one SynthEval itself tagged the result with,
+    its utility tag split into fidelity and utility
+    (:func:`synthdata.evaluation.catalog.syntheval_result_type`).
     Metrics matching is_custom_syntheval_metric() (fork-only additions, plus
     their full_output=True per-(target_var, protected_attribute) sub-columns)
     are tagged framework="custom" instead of "syntheval".
@@ -139,7 +142,9 @@ def _syntheval_frames(
     def _framework(metric: str) -> str:
         return "custom" if is_custom_syntheval_metric(metric) else "syntheval"
 
-    columns = [(_framework(col), types[col], col) for col in raw.columns]
+    columns = [
+        (_framework(col), syntheval_result_type(col, types[col]), col) for col in raw.columns
+    ]
     raw.columns = pd.MultiIndex.from_tuples(columns)
     oriented.columns = pd.MultiIndex.from_tuples(columns)
     # Their classifier is fitted and scored inside the synthetic data, so a
@@ -217,13 +222,13 @@ def _tstr_frames(
 def _holdout_correlation_frames(
     result: dict | None, model_names: list
 ) -> "tuple[pd.DataFrame, pd.DataFrame]":
-    """The holdout-referenced correlation difference as a custom utility column
+    """The holdout-referenced correlation difference as a custom fidelity column
     (lower is better; synthdata.evaluation.association)."""
     scores = (result or {}).get("scores") or {}
     if not scores:
         empty = pd.DataFrame(index=model_names)
         return empty, empty
-    column = pd.MultiIndex.from_tuples([("custom", "utility", HOLDOUT_CORRELATION_METRIC)])
+    column = pd.MultiIndex.from_tuples([("custom", "fidelity", HOLDOUT_CORRELATION_METRIC)])
     raw = pd.DataFrame(
         pd.Series(scores, dtype=float).reindex(model_names).to_numpy(),
         index=model_names,
@@ -319,12 +324,12 @@ def _missing_as_worst(col: pd.Series) -> pd.Series:
 
 #: Types rolled up in the combined table. Order matters for iteration below
 #: but not for correctness (the weighted geometric mean is order-independent).
-_TYPES = ("utility", "privacy", "fairness")
+_TYPES = METRIC_TYPES
 
 #: Equal weighting used when the caller doesn't pass ``rank_weights`` (e.g.
 #: existing direct callers/tests predating evaluation.rank_weights) --
 #: mirrors the pre-existing implicit behavior before per-type weights existed.
-DEFAULT_RANK_WEIGHTS = {"utility": 1.0, "privacy": 1.0, "fairness": 1.0}
+DEFAULT_RANK_WEIGHTS = dict.fromkeys(METRIC_TYPES, 1.0)
 
 #: Type scores are floored here before the geometric mean, so a row that is
 #: worst on every metric of one type (scaled score 0) is still ordered by its
@@ -424,7 +429,7 @@ def build_combined_table(
     the Anonymeter risks and holdout-referenced distances as ``("custom", "privacy")``.
     ``correlation_result`` (from
     :func:`synthdata.evaluation.custom_eval.run_holdout_correlation_evaluation`)
-    adds ``corr_mat_diff_holdout`` to ``("custom", "utility")``.
+    adds ``corr_mat_diff_holdout`` as ``("custom", "fidelity")``.
     ``fairness_gap_table`` (from
     :func:`synthdata.evaluation.fairness_gaps.build_fairness_gap_table`) adds
     the holdout fairness gap errors to ``("custom", "fairness")``; they and
@@ -441,11 +446,11 @@ def build_combined_table(
          (failed or empty) while others have it scores 0, the worst value.
       2. A sub-rank is computed per ``(framework, type)`` group as the MEAN
          of that group's scaled metrics -- column ``(framework, type, "rank")``.
-      3. A rolled-up rank per ``type`` (utility/privacy/fairness) is the MEAN
+      3. A rolled-up rank per ``type`` (fidelity/utility/privacy/fairness) is the MEAN
          of the *group ranks* from step 2 across frameworks (not a flat mean/
          sum of every individual metric of that type) -- column
          ``("__all__", type, "rank")``.
-      4. One overall rank is the WEIGHTED GEOMETRIC MEAN of the 3 type-level
+      4. One overall rank is the WEIGHTED GEOMETRIC MEAN of the type-level
          rollups from step 3, using ``rank_weights`` (default: equal weight 1.0
          each, see ``DEFAULT_RANK_WEIGHTS``) -- column
          ``("__all__", "overall", "rank")``, in [GEOMETRIC_FLOOR, 1]. Unlike a
@@ -462,19 +467,23 @@ def build_combined_table(
     ld_raw, ld_oriented = _log_disparity_frames(log_disparity_reports, model_names)
     ts_raw, ts_oriented = _tstr_frames(tstr_result, model_names)
     hc_raw, hc_oriented = _holdout_correlation_frames(correlation_result, model_names)
-    if not hc_raw.empty and not ts_raw.empty:
-        # One ("custom", "utility") group: keep its columns together.
-        ts_raw = pd.concat([ts_raw, hc_raw], axis=1)
-        ts_oriented = pd.concat([ts_oriented, hc_oriented], axis=1)
-    elif not hc_raw.empty:
-        ts_raw, ts_oriented = hc_raw, hc_oriented
     pa_raw, pa_oriented = _privacy_attack_frames(privacy_result, model_names)
     fg_raw, fg_oriented = _fairness_gap_frames(fairness_gap_table, model_names)
 
-    raw_parts = [df for df in (sc_raw, se_raw, ld_raw, ts_raw, pa_raw, fg_raw) if not df.empty]
+    raw_parts = [
+        df for df in (sc_raw, se_raw, ld_raw, ts_raw, hc_raw, pa_raw, fg_raw) if not df.empty
+    ]
     oriented_parts = [
         df
-        for df in (sc_oriented, se_oriented, ld_oriented, ts_oriented, pa_oriented, fg_oriented)
+        for df in (
+            sc_oriented,
+            se_oriented,
+            ld_oriented,
+            ts_oriented,
+            hc_oriented,
+            pa_oriented,
+            fg_oriented,
+        )
         if not df.empty
     ]
 
@@ -634,18 +643,26 @@ def drop_primary_metrics(
 def load_combined_table(path: "str") -> pd.DataFrame:
     """Load a ``combined_evaluation.csv`` written by :func:`build_combined_table`,
     reconstructing its 3-level ``(framework, type, metric)`` column MultiIndex.
+
+    Numbers are parsed exactly (``round_trip``): pandas' default parser can be
+    one unit in the last place off, and a figure drawn from the file must be
+    the figure the evaluation drew from the table in memory, or the plot stage
+    archives the first one as changed.
     """
-    return pd.read_csv(path, header=[0, 1, 2], index_col=0)
+    # pandas' stubs type float_precision without "round_trip" in this overload.
+    return pd.read_csv(  # ty: ignore[no-matching-overload]
+        path, header=[0, 1, 2], index_col=0, float_precision="round_trip"
+    )
 
 
 def simple_rank_summary(combined: pd.DataFrame) -> pd.DataFrame:
-    """Flatten ``combined`` down to a plain model x {overall,utility,privacy,fairness}
+    """Flatten ``combined`` down to a plain model x {overall,fidelity,utility,privacy,fairness}
     rank table (one row per model, sorted best-to-worst) for readable printing.
     """
     columns = {}
     if (_ALL, "overall", _RANK) in combined.columns:
         columns["overall"] = combined[(_ALL, "overall", _RANK)]
-    for type_ in ("utility", "privacy", "fairness"):
+    for type_ in _TYPES:
         key = (_ALL, type_, _RANK)
         if key in combined.columns:
             columns[type_] = combined[key]
@@ -661,7 +678,7 @@ def simple_rank_summary(combined: pd.DataFrame) -> pd.DataFrame:
 #: and 1 - the significance level of its "tied with best" test.
 CONFIDENCE = 0.95
 
-_SUMMARY_DIMS = ("overall", "utility", "privacy", "fairness")
+_SUMMARY_DIMS = ("overall", *METRIC_TYPES)
 
 
 def mean_and_interval(values: pd.Series, confidence: float) -> tuple[float, float, float]:
@@ -695,7 +712,7 @@ def summarize_replicates(
 ) -> pd.DataFrame:
     """Collapse seed replicates (``<model>__rep<r>``) into one row per model.
 
-    For each rank score (overall, utility, privacy, fairness) the table gives
+    For each rank score (overall, fidelity, utility, privacy, fairness) the table gives
     the mean over replicates and a ``confidence`` Student-t interval
     (``<dim>_mean``, ``<dim>_ci_low``, ``<dim>_ci_high``). The interval is
     NaN for a single replicate: one seed carries no uncertainty estimate.
@@ -711,8 +728,9 @@ def summarize_replicates(
     the intervals and ties with the bootstrap's: percentile intervals, the
     paired difference to the best eligible model (``diff_vs_best`` with
     ``diff_ci_low``/``diff_ci_high``) and ``pareto_share``. ``pareto_front``
-    marks the eligible models no other eligible model beats on both mean
-    utility and mean privacy. ``legacy_overall_mean`` is the composite's
+    marks the eligible models no other eligible model beats on mean
+    fidelity, mean utility and mean privacy together (the dimensions of
+    :data:`synthdata.evaluation.primary.PARETO_DIMS` that the run has). ``legacy_overall_mean`` is the composite's
     overall score when the primary scores rank.
     """
     alpha = 1 - confidence
@@ -755,9 +773,12 @@ def summarize_replicates(
     if (LEGACY, "overall", _RANK) in combined.columns:
         legacy = combined[(LEGACY, "overall", _RANK)].astype(float).groupby(models).mean()
         summary["legacy_overall_mean"] = legacy.reindex(summary.index)
-    if {"utility_mean", "privacy_mean"} <= set(summary.columns) and len(eligible):
+    front_dims = pareto_dims(d for d in dims if f"{d}_mean" in summary.columns)
+    if front_dims and len(eligible):
         front = pareto_front(
-            summary.loc[eligible, "utility_mean"], summary.loc[eligible, "privacy_mean"]
+            summary.loc[eligible, [f"{d}_mean" for d in front_dims]].rename(
+                columns=lambda c: c[: -len("_mean")]
+            )
         )
         summary["pareto_front"] = front.reindex(summary.index).fillna(False).astype(bool)
     if draws:

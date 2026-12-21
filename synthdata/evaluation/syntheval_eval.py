@@ -47,8 +47,10 @@ _CHECKPOINT_SCHEMA_VERSION = 12
 #: SynthEval tags every result row it returns with a ``dim`` of "u", "p" or "f"
 #: (see each metric's ``normalize_output``). That tag, not the preset key the
 #: metric was selected by, decides a result column's type: one preset key can
-#: return several columns of different types (``nnaa`` returns the utility
-#: column ``nnaa`` and the privacy column ``priv_loss_nnaa``).
+#: return several columns of different types (``nnaa`` returns the column
+#: ``nnaa`` and the privacy column ``priv_loss_nnaa``). SynthEval has no
+#: fidelity tag: the combined table splits its "utility" results into fidelity
+#: and utility with ``catalog.syntheval_result_type``.
 _SYNTHEVAL_DIM_TO_TYPE = {"u": "utility", "p": "privacy", "f": "fairness"}
 
 

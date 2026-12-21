@@ -342,7 +342,7 @@ def test_a_report_and_cards_written_again_keep_the_earlier_ones(make_config, mak
     start_archive_run()
     save_evaluation_report(cfg, dataset, combined(0.7), {})
     assert len(_kept(evaluation, "report.md")) == 2
-    index = report.read_text().split("## 7. File index")[1]
+    index = report.read_text().split("## 8. File index")[1]
     assert f"{SUPERSEDED_DIRNAME}/ (evaluation)" in index and "Not this run's results" in index
     assert Path(cfg.evaluation.output_dir) == evaluation
 

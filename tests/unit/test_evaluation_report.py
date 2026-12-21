@@ -22,7 +22,8 @@ pytestmark = pytest.mark.unit
 
 def _combined_table():
     df = pd.DataFrame(index=["model_a", "model_b"])
-    df[("syntheval", "utility", "ks_test")] = [0.9, 0.1]
+    df[("syntheval", "fidelity", "ks_test")] = [0.9, 0.1]
+    df[("__all__", "fidelity", "rank")] = [1.0, 0.0]
     df[("__all__", "utility", "rank")] = [1.0, 0.0]
     df[("__all__", "privacy", "rank")] = [0.5, 0.5]
     df[("__all__", "fairness", "rank")] = [0.5, 0.5]
@@ -46,11 +47,12 @@ class TestBuildEvaluationReport:
             "# Evaluation report",
             "## 1. At a glance",
             "## 2. Ranking",
-            "## 3. Utility",
-            "## 4. Privacy evidence",
-            "## 5. Fairness",
-            "## 6. Data and preparation",
-            "## 7. File index",
+            "## 3. Fidelity",
+            "## 4. Utility",
+            "## 5. Privacy evidence",
+            "## 6. Fairness",
+            "## 7. Data and preparation",
+            "## 8. File index",
         ):
             assert header in text
         assert "privacy gate" not in text.lower()
@@ -73,7 +75,7 @@ class TestBuildEvaluationReport:
         )
         extras = {"selected_datasets": {}, "fairness_gaps": gaps}
         text = build_evaluation_report(make_config(), make_dataset(), _combined_table(), extras)
-        fairness = _section(text, "5. Fairness")
+        fairness = _section(text, "6. Fairness")
         assert "### Holdout fairness gaps" in fairness
         assert "demographic_parity_gap_error" in fairness
         assert "reaches chance (0.333)" in fairness and "erased the disparities" in fairness
@@ -156,7 +158,7 @@ class TestBuildEvaluationReport:
             },
         }
         text = build_evaluation_report(cfg, dataset, combined, extras)
-        fairness_section = _section(text, "5. Fairness")
+        fairness_section = _section(text, "6. Fairness")
         assert "model_a" in fairness_section
         assert "model_b" in fairness_section
 
@@ -185,7 +187,7 @@ class TestBuildEvaluationReport:
         )
         extras = {"selected_datasets": {}, "tstr_table": tstr, "ovr_per_class": ovr}
         text = build_evaluation_report(cfg, dataset, combined, extras)
-        utility = _section(text, "3. Utility")
+        utility = _section(text, "4. Utility")
         assert "trtr (real train)" in utility
         assert "auroc_diff [1]" in utility
 
@@ -209,7 +211,7 @@ class TestBuildEvaluationReport:
         )
         extras = {"selected_datasets": {}, "privacy_result": {"attacks": attacks}}
         text = build_evaluation_report(cfg, make_dataset(), combined, extras)
-        privacy = _section(text, "4. Privacy evidence")
+        privacy = _section(text, "5. Privacy evidence")
         assert "not guarantees" in privacy
         assert "anonymeter_linkability_risk" in privacy and "distance_mia_auc" in privacy
         glance = _section(text, "1. At a glance")
@@ -235,18 +237,18 @@ class TestBuildEvaluationReport:
         )
         extras = {"selected_datasets": {}, "privacy_result": {"subgroups": subgroups}}
         text = build_evaluation_report(cfg, make_dataset(), combined, extras)
-        fairness = _section(text, "5. Fairness")
+        fairness = _section(text, "6. Fairness")
         part = fairness.split("### Privacy by protected group")[1]
         assert "subgroup_distance_mia_auc_gap" in part and "not ranked" in part
         assert "sex = F" in part and "sex = M" in part
         assert "sex = F 40/12" in part
-        assert "Privacy by protected group" in _section(text, "4. Privacy evidence")
+        assert "Privacy by protected group" in _section(text, "5. Privacy evidence")
 
     def test_privacy_by_group_says_when_it_was_not_run(self, make_config, make_dataset):
         text = build_evaluation_report(
             make_config(), make_dataset(), _combined_table(), {"selected_datasets": {}}
         )
-        part = _section(text, "5. Fairness").split("### Privacy by protected group")[1]
+        part = _section(text, "6. Fairness").split("### Privacy by protected group")[1]
         assert "Not computed this run" in part
 
     def test_reads_tables_back_and_embeds_plots_from_disk(self, make_config, make_dataset):
@@ -262,8 +264,8 @@ class TestBuildEvaluationReport:
         (plots / "generation" / "model_a.png").write_bytes(b"png")
         text = build_evaluation_report(cfg, make_dataset(), _combined_table(), {})
         assert "![utility vs privacy](../plots/evaluation/utility_vs_privacy.png)" in text
-        assert "![model a](../plots/generation/model_a.png)" in _section(text, "3. Utility")
-        assert "[tstr_holdout.csv](tstr_holdout.csv)" in _section(text, "7. File index")
+        assert "![model a](../plots/generation/model_a.png)" in _section(text, "3. Fidelity")
+        assert "[tstr_holdout.csv](tstr_holdout.csv)" in _section(text, "8. File index")
 
     def test_wide_data_gets_a_column_summary_and_tall_figures_are_linked(
         self, make_config, make_dataset
@@ -282,7 +284,7 @@ class TestBuildEvaluationReport:
             (generation / f"{model}.png").write_bytes(tall_png)
             (generation / f"{model}_top_columns.png").write_bytes(b"png")
         utility = _section(
-            build_evaluation_report(cfg, make_dataset(), _combined_table(), {}), "3. Utility"
+            build_evaluation_report(cfg, make_dataset(), _combined_table(), {}), "3. Fidelity"
         )
         assert "income (0.40)" in utility  # model_a's worst column
         assert "dropped" not in utility
@@ -344,11 +346,11 @@ def test_data_section_summarizes_the_readiness_findings(make_config, make_datase
         }
     )
     text = build_evaluation_report(cfg, make_dataset(), _combined_table(), {})
-    assert "_Not run" in _section(text, "6. Data and preparation")
+    assert "_Not run" in _section(text, "7. Data and preparation")
     findings.to_csv(imputation_output_dir(cfg) / "data_readiness.csv", index=False)
     data = _section(
         build_evaluation_report(cfg, make_dataset(), _combined_table(), {}),
-        "6. Data and preparation",
+        "7. Data and preparation",
     )
     assert "| constant | warn | 2 | a, b |" in data
     assert "| skewed | info | 1 | c |" in data
@@ -377,7 +379,7 @@ def test_imputation_reports_are_found_after_the_experiment_nests_output_dir(
     cfg.generation.output_dir = str(experiment.generation_dir)
     data = _section(
         build_evaluation_report(cfg, make_dataset(), _combined_table(), {}, experiment=experiment),
-        "6. Data and preparation",
+        "7. Data and preparation",
     )
     assert "| constant | warn | 1 | a |" in data
     assert "imputation_validation_report.csv](" in data
@@ -539,7 +541,7 @@ def test_split_table_pools_levels_under_the_minimum_cell_count(make_config, make
     )
     split.to_csv(Path(dataset.data_dir) / "split_report.csv", index=False)
     data = _section(
-        build_evaluation_report(cfg, dataset, _combined_table(), {}), "6. Data and preparation"
+        build_evaluation_report(cfg, dataset, _combined_table(), {}), "7. Data and preparation"
     )
     assert "RARE" not in data
     assert "| train | target | common | 90 | 0.9 |" in data
@@ -553,7 +555,7 @@ def test_split_table_pools_levels_under_the_minimum_cell_count(make_config, make
 
     cfg.disclosure.min_cell_count = 10
     strict = _section(
-        build_evaluation_report(cfg, dataset, _combined_table(), {}), "6. Data and preparation"
+        build_evaluation_report(cfg, dataset, _combined_table(), {}), "7. Data and preparation"
     )
     assert "| holdout | target | (2 level(s) under 10 rows) | 10 | 0.2 |" in strict
 
@@ -574,7 +576,7 @@ def test_subgroups_under_the_minimum_count_are_not_named(make_config, make_datas
         }
     )
     extras = {"selected_datasets": {}, "privacy_result": {"subgroups": subgroups}}
-    part = _section(build_evaluation_report(cfg, make_dataset(), combined, extras), "5. Fairness")
+    part = _section(build_evaluation_report(cfg, make_dataset(), combined, extras), "6. Fairness")
     assert "sex = F 40/12" in part and "sex = M" not in part
 
 
@@ -591,7 +593,7 @@ def test_file_index_gives_every_file_its_tier(make_config, make_dataset):
     (Path(dataset.data_dir) / "train.csv").write_text("a\n")
     (Path(dataset.data_dir) / "split_report.csv").write_text("split\n")
     (imputation_output_dir(cfg) / "data_readiness_levels.csv").write_text("check\n")
-    index = _section(build_evaluation_report(cfg, dataset, _combined_table(), {}), "7. File index")
+    index = _section(build_evaluation_report(cfg, dataset, _combined_table(), {}), "8. File index")
     assert "| File | Tier | What it holds |" in index
     for tier in ("real-rows", "synthetic-rows", "real-detail", "aggregate", "no-data"):
         assert f"| `{tier}` |" in index  # the legend

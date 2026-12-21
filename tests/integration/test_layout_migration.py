@@ -235,8 +235,8 @@ def test_the_manifest_records_the_migration_and_the_stages_still_run(migration):
     # It differs from the migrated page only in how the file index names the
     # one archive, and the migrated page is kept.
     assert (
-        run.report_path.read_text().split("## 7. File index")[0]
-        == report.split("## 7. File index")[0]
+        run.report_path.read_text().split("## 8. File index")[0]
+        == report.split("## 8. File index")[0]
     )
     assert report in [
         path.read_text() for path in (run.experiment_root / SUPERSEDED_DIRNAME).glob("*/report.md")

@@ -1,7 +1,22 @@
-"""Static metric catalogs: which metrics exist per framework, and their utility/
-privacy/fairness type, used to resolve partial selection (by category or by
-explicit metric name) in :mod:`synthdata.evaluation.combine`.
+"""Static metric catalogs: which metrics exist per framework, and their
+fidelity/utility/privacy/fairness type, used to resolve partial selection (by
+category or by explicit metric name) and to group the combined table in
+:mod:`synthdata.evaluation.combine`.
+
+The four types (docs/verification.md, "Evaluation dimensions"):
+
+* ``fidelity``: the synthetic data compared with real data directly, as
+  distributions, with no downstream task (column distributions, associations
+  between columns, distances between the joint distributions, and whether a
+  classifier can tell real rows from synthetic ones);
+* ``utility``: an analysis run on the synthetic data, here fitting a
+  predictive model, compared with the same analysis on real data;
+* ``privacy``: closeness to, or recoverability of, the training records;
+* ``fairness``: whether protected groups are treated as in the real data.
 """
+
+#: The metric types, in the order tables, plots and the report show them.
+METRIC_TYPES = ("fidelity", "utility", "privacy", "fairness")
 
 # ---------------------------------------------------------------------------
 # synthcity
@@ -89,18 +104,50 @@ SYNTHCITY_OPT_IN_METRICS = frozenset(
     }
 )
 
-#: synthcity's own "category" (sanity/stats/.../attack) rolled up to utility/privacy.
-#: Detection metrics are the AUC of a classifier telling real rows from
-#: synthetic ones, a fidelity measure: a generator that adds noise to every
-#: record scores well on it without being any more private.
+#: synthcity's own "category" (sanity/stats/.../attack) rolled up to a type.
+#: ``sanity`` and ``stats`` compare the two tables as distributions and
+#: ``detection`` is the AUC of a classifier telling real rows from synthetic
+#: ones: fidelity (a generator that adds noise to every record scores well on
+#: detection without being any more private). ``performance`` fits predictive
+#: models on the synthetic data and scores them on real rows: utility.
 SYNTHCITY_CATEGORY_TO_TYPE = {
-    "sanity": "utility",
-    "stats": "utility",
+    "sanity": "fidelity",
+    "stats": "fidelity",
     "performance": "utility",
-    "detection": "utility",
+    "detection": "fidelity",
     "privacy": "privacy",
     "attack": "privacy",
 }
+
+#: Result columns whose type differs from their synthcity category's. Both
+#: measure copying of training rows, a privacy property: ``authenticity`` is
+#: the share of synthetic rows that are not closer to a training row than
+#: that row's nearest real neighbour (Alaa et al. 2022 call it generalisation
+#: and keep it apart from fidelity and diversity), and
+#: ``common_rows_proportion`` the share of exact copies of real rows. Filed
+#: under fidelity they would reward a generator for not resembling the
+#: training rows inside the type that rewards resemblance
+#: (docs/verification.md, "Evaluation dimensions"). Selection by category
+#: still follows the synthcity category: they are computed with ``stats`` and
+#: ``sanity``.
+SYNTHCITY_SUBMETRIC_TYPE = {
+    "stats.alpha_precision.authenticity_OC": "privacy",
+    "stats.alpha_precision.authenticity_naive": "privacy",
+    "sanity.common_rows_proportion.score": "privacy",
+}
+
+
+def synthcity_submetric_type(metric_key: str) -> str:
+    """Type of a synthcity result column (``"<category>.<metric>.<sub-metric>"``)."""
+    if metric_key in SYNTHCITY_SUBMETRIC_TYPE:
+        return SYNTHCITY_SUBMETRIC_TYPE[metric_key]
+    category = metric_key.split(".")[0]
+    if category not in SYNTHCITY_CATEGORY_TO_TYPE:
+        raise ValueError(
+            f"synthcity result {metric_key!r} has no metric type: add its category "
+            f"{category!r} to catalog.SYNTHCITY_CATEGORY_TO_TYPE"
+        )
+    return SYNTHCITY_CATEGORY_TO_TYPE[category]
 
 
 def synthcity_metric_uses_held_out(category: str, name: str) -> bool:
@@ -263,22 +310,24 @@ FAIRNESS_METRICS_WITH_POSITIVE_CLASS = frozenset(
 )
 
 #: Type of each PRESET key, used only to resolve selection by category. A preset
-#: key's result columns can differ in type (``nnaa`` also returns the privacy
-#: column ``priv_loss_nnaa``); the combined table uses SynthEval's own tags.
+#: key's result columns can differ in type: ``nnaa`` returns the fidelity
+#: column ``nnaa`` and the privacy column ``priv_loss_nnaa``, so it runs when
+#: either type is selected. The combined table types each result column with
+#: :func:`syntheval_result_type`.
 SYNTHEVAL_METRIC_TYPE = {
-    "dwm": "utility",
-    "pca": "utility",
-    "cio": "utility",
-    "corr_diff": "utility",
-    "mi_diff": "utility",
-    "ks_test": "utility",
-    "h_dist": "utility",
-    "p_mse": "utility",
-    "q_mse": "utility",
+    "dwm": "fidelity",
+    "pca": "fidelity",
+    "cio": "fidelity",
+    "corr_diff": "fidelity",
+    "mi_diff": "fidelity",
+    "ks_test": "fidelity",
+    "h_dist": "fidelity",
+    "p_mse": "fidelity",
+    "q_mse": "fidelity",
     "auroc_diff": "utility",
     "cls_acc": "utility",
     "nndr": "privacy",
-    "nnaa": "privacy",
+    "nnaa": ("fidelity", "privacy"),
     "dcr": "privacy",
     "hit_rate": "privacy",
     "eps_risk": "privacy",
@@ -288,6 +337,64 @@ SYNTHEVAL_METRIC_TYPE = {
     "equalized_odds": "fairness",
     "equal_opportunity": "fairness",
 }
+
+#: SynthEval tags every result that is not privacy or fairness as utility
+#: (``dim`` "u"). These are the ones that compare the two tables as
+#: distributions, with no predictive model of the target: column
+#: distributions (dwm, cio, ks, Hellinger, qMSE), associations (correlation,
+#: mutual information), principal components, the MMD metrics, and the two
+#: real-versus-synthetic discrimination scores (propensity pMSE and
+#: nearest-neighbour adversarial accuracy).
+SYNTHEVAL_FIDELITY_RESULTS = frozenset(
+    {
+        "avg_dwm_diff",
+        "avg_cio",
+        "ks_tvd_stat",
+        "frac_ks_sigs",
+        "avg_h_dist",
+        "avg_qMSE",
+        "corr_mat_diff",
+        "mutual_inf_diff",
+        "pca_eigval_diff",
+        "pca_eigvec_ang",
+        "avg_pMSE",
+        "nnaa",
+        "b_mmd",
+        "u_mmd",
+    }
+)
+
+#: SynthEval "u" results that fit predictive models on real and on synthetic
+#: rows and compare them: utility.
+SYNTHEVAL_UTILITY_RESULTS = frozenset({"auroc", "avg_F1_diff", "avg_F1_diff_hout"})
+#: Their ``full_output`` sub-columns: per-target AUROC differences, per-model
+#: F1 scores and differences, and the feature-importance overlap metric's.
+_SYNTHEVAL_UTILITY_PREFIXES = ("auroc_", "fio_diff")
+_SYNTHEVAL_UTILITY_SUFFIXES = ("_syn_F1", "_F1_diff", "_syn_F1_hout", "_F1_diff_hout")
+
+
+def syntheval_result_type(metric: str, syntheval_type: str) -> str:
+    """Type of a SynthEval result column, given the type SynthEval tagged it with.
+
+    Privacy and fairness tags are kept. A utility tag is split into fidelity
+    and utility with the tables above; a utility result in neither raises,
+    so that a metric added to SynthEval cannot be typed without a decision.
+    """
+    if syntheval_type != "utility":
+        return syntheval_type
+    if metric in SYNTHEVAL_FIDELITY_RESULTS:
+        return "fidelity"
+    if (
+        metric in SYNTHEVAL_UTILITY_RESULTS
+        or metric.startswith(_SYNTHEVAL_UTILITY_PREFIXES)
+        or metric.endswith(_SYNTHEVAL_UTILITY_SUFFIXES)
+    ):
+        return "utility"
+    raise ValueError(
+        f"SynthEval result {metric!r} is tagged utility and is not classified as fidelity or "
+        "utility: add it to catalog.SYNTHEVAL_FIDELITY_RESULTS or SYNTHEVAL_UTILITY_RESULTS"
+    )
+
 
 #: Prefixes of the per-(target_var, protected_attribute) sub-columns that the
 #: custom (fork-only) fairness metrics return with ``full_output: True`` -- see
@@ -380,12 +487,36 @@ HOLDOUT_CORRELATION_METRIC = "corr_mat_diff_holdout"
 
 CUSTOM_METRIC_TYPE = {
     TSTR_NAME: "utility",
-    HOLDOUT_CORRELATION_NAME: "utility",
+    HOLDOUT_CORRELATION_NAME: "fidelity",
     FAIRNESS_GAPS_NAME: "fairness",
     **{name: "privacy" for name in PRIVACY_ATTACK_NAMES},
     **{name: "fairness" for name in LOG_DISPARITY_METRICS},
     **{name: "fairness" for name in SYNTHEVAL_CUSTOM_FAIRNESS_KEYS},
 }
+
+
+def known_result_type(framework: str, metric: str) -> str | None:
+    """Type the combined table files ``framework``'s result column ``metric``
+    under, where it can be told from the name alone; None otherwise.
+
+    For checking a ``framework/type/metric`` path of
+    ``evaluation.primary_metrics`` when the config is loaded, before any
+    metric runs. SynthEval's privacy and fairness results and most custom
+    columns are typed by their evaluator at run time and return None.
+    """
+    if framework == "synthcity":
+        try:
+            return synthcity_submetric_type(metric)
+        except ValueError:
+            return None
+    if framework == "syntheval":
+        try:
+            return syntheval_result_type(metric, "utility")
+        except ValueError:
+            return None
+    if framework == "custom" and metric == HOLDOUT_CORRELATION_METRIC:
+        return "fidelity"
+    return None
 
 
 def resolve_selection(
@@ -398,8 +529,10 @@ def resolve_selection(
     """Resolve partial-selection config into a concrete list of metric names.
 
     Precedence: disabled -> [] ; explicit `metrics` (validated against
-    `all_metric_names`) -> that list ; `categories` (utility/privacy/fairness,
-    matched via `metric_type_map`) -> matching metrics ; neither given -> all.
+    `all_metric_names`) -> that list ; `categories` (any of METRIC_TYPES,
+    matched via `metric_type_map`, whose values are a type or a tuple of
+    types for a metric that returns columns of several) -> matching metrics ;
+    neither given -> all.
     """
     if not enabled:
         return []
@@ -411,5 +544,12 @@ def resolve_selection(
             )
         return list(metrics)
     if categories:
-        return [m for m in all_metric_names if metric_type_map.get(m) in categories]
+        wanted = set(categories)
+
+        def selected(metric: str) -> bool:
+            types = metric_type_map.get(metric)
+            types = (types,) if isinstance(types, str) or types is None else types
+            return bool(wanted.intersection(types))
+
+        return [m for m in all_metric_names if selected(m)]
     return list(all_metric_names)

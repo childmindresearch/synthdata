@@ -204,7 +204,7 @@ def _baseline_checks(combined: pd.DataFrame, baselines: list | None = None) -> l
     columns = {c[1:]: c for c in combined.columns if c[0] == level}
     scores = {
         dim: _mean_by_model(combined[columns[(dim, "rank")]].astype(float))
-        for dim in ("utility", "privacy")
+        for dim in ("fidelity", "utility", "privacy")
         if (dim, "rank") in columns
     }
     copy_, marginals = "baseline_train_copy", "baseline_marginals"
@@ -263,22 +263,21 @@ def _baseline_checks(combined: pd.DataFrame, baselines: list | None = None) -> l
                 "" if ok else "privacy metrics do not penalise copying real rows",
             )
         )
-    utility = scores.get("utility")
-    if (
-        runnable("train_copy_beats_marginals_on_utility", {copy_, marginals}, utility, "utility")
-        and utility is not None
-    ):
-        ok = bool(utility[copy_] > utility[marginals])
-        rows.append(
-            _row(
-                "train_copy_beats_marginals_on_utility",
-                copy_,
-                ok,
-                float(utility[copy_]),
-                float(utility[marginals]),
-                "" if ok else "utility metrics do not reward the real joint structure",
+    for dim in ("fidelity", "utility"):
+        score = scores.get(dim)
+        check = f"train_copy_beats_marginals_on_{dim}"
+        if runnable(check, {copy_, marginals}, score, dim) and score is not None:
+            ok = bool(score[copy_] > score[marginals])
+            rows.append(
+                _row(
+                    check,
+                    copy_,
+                    ok,
+                    float(score[copy_]),
+                    float(score[marginals]),
+                    "" if ok else f"{dim} metrics do not reward the real joint structure",
+                )
             )
-        )
     tstr = [c for c in combined.columns if c[2] == "tstr_macro_auprc"]
     # Without the column TSTR was not selected (or the target is not
     # categorical): the check does not apply, so nothing is reported.

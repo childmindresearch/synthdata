@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from synthdata.config import Config
+from synthdata.evaluation.catalog import METRIC_TYPES
 from synthdata.plotting import save_matplotlib_figure, save_plotly_figure
 from synthdata.utils import get_logger, model_sort_key, split_replicate_name
 
@@ -30,11 +31,15 @@ def plot_rank_tradeoff(
     y_label: str,
     title: str,
     pareto: bool = False,
+    front_keys: list | None = None,
 ):
     """Build a two-dimensional rank trade-off scatter plot.
 
     ``pareto`` draws the front of the non-baseline models: those no other
     model beats on both axes (synthdata.evaluation.primary.pareto_front).
+    ``front_keys`` (score columns, the two axes among them) marks the front
+    over those dimensions instead: a model on it gets a black ring, since a
+    front over three scores is not a line in two of them.
 
     One labelled point per model: the mean over its seed replicates, with
     95% interval bars on both axes when it has two or more. Single seeds are
@@ -57,6 +62,7 @@ def plot_rank_tradeoff(
     fig, ax = plt.subplots(figsize=(11, 7))
     any_interval = False
     means: dict = {}
+    front_means: dict = {}
     by_model = groups.groupby(groups, sort=False).groups
     for model in sorted(by_model, key=lambda m: model_sort_key(str(m))):
         names = by_model[model]
@@ -82,6 +88,11 @@ def plot_rank_tradeoff(
                 zorder=3,
             )
         means[str(model)] = (x_mean, y_mean)
+        if front_keys:
+            front_means[str(model)] = [
+                pd.to_numeric(combined.loc[names, key], errors="coerce").mean()
+                for key in front_keys
+            ]
         ax.scatter(
             x_mean,
             y_mean,
@@ -109,14 +120,42 @@ def plot_rank_tradeoff(
     ax.set_xlim(min([-0.03, *(x - 0.05 for x in xs_all)]), max([1.05, *(x + 0.05 for x in xs_all)]))
     ax.set_ylim(min([-0.03, *(y - 0.05 for y in ys_all)]), max([1.05, *(y + 0.05 for y in ys_all)]))
     front_handle = None
-    if pareto:
+    if front_keys:
+        from synthdata.evaluation.baselines import is_baseline
+        from synthdata.evaluation.primary import pareto_front
+
+        candidates = {m: v for m, v in front_means.items() if not is_baseline(m)}
+        if candidates:
+            table = pd.DataFrame.from_dict(candidates, orient="index")
+            on_front = [m for m, keep in pareto_front(table).items() if keep]
+            ax.scatter(
+                [means[m][0] for m in on_front],
+                [means[m][1] for m in on_front],
+                s=330,
+                facecolors="none",
+                edgecolors="black",
+                linewidths=1.4,
+                zorder=3.5,
+            )
+            names = ", ".join(str(key[1]) for key in front_keys)
+            front_handle = Line2D(
+                [0],
+                [0],
+                linestyle="None",
+                marker="o",
+                markersize=13,
+                markerfacecolor="none",
+                markeredgecolor="black",
+                label=f"On the Pareto front ({names}; candidates)",
+            )
+    elif pareto:
         from synthdata.evaluation.baselines import is_baseline
         from synthdata.evaluation.primary import pareto_front
 
         candidates = {m: v for m, v in means.items() if not is_baseline(m)}
         if candidates:
             table = pd.DataFrame(candidates, index=["x", "y"]).T
-            on_front = table[pareto_front(table["x"], table["y"])].sort_values("x")
+            on_front = table[pareto_front(table[["x", "y"]])].sort_values("x")
             ax.plot(
                 on_front["x"],
                 on_front["y"],
@@ -190,8 +229,24 @@ def plot_rank_tradeoff(
     return fig
 
 
+#: Axes of the interactive 3D plot: the Pareto front's dimensions, or the
+#: three scores a table without a fidelity score has.
+_TRADEOFF_3D_DIMS = (("fidelity", "utility", "privacy"), ("utility", "privacy", "fairness"))
+
+
+def tradeoff_3d_dims(combined: pd.DataFrame) -> tuple:
+    """The first of :data:`_TRADEOFF_3D_DIMS` ``combined`` has every score of
+    (the first one when it has neither, so the caller can name what is missing)."""
+    for dims in _TRADEOFF_3D_DIMS:
+        if all(("__all__", d, "rank") in combined.columns for d in dims):
+            return dims
+    return _TRADEOFF_3D_DIMS[0]
+
+
 def plot_rank_tradeoff_3d(combined: pd.DataFrame):
-    """Build an interactive utility/privacy/fairness rank scatter plot.
+    """Build an interactive scatter plot of three scores: fidelity, utility
+    and privacy (the Pareto front's dimensions), or utility, privacy and
+    fairness for a table without a fidelity score.
 
     HPO-tuned variants are diamonds; regular variants are circles. All
     variants use the same marker size, and each base model's variants share a
@@ -199,11 +254,8 @@ def plot_rank_tradeoff_3d(combined: pd.DataFrame):
     """
     import plotly.graph_objects as go
 
-    rank_keys = {
-        "Utility": ("__all__", "utility", "rank"),
-        "Privacy": ("__all__", "privacy", "rank"),
-        "Fairness": ("__all__", "fairness", "rank"),
-    }
+    rank_keys = {d.title(): ("__all__", d, "rank") for d in tradeoff_3d_dims(combined)}
+    x_name, y_name, z_name = rank_keys
     missing_keys = [key for key in rank_keys.values() if key not in combined.columns]
     if missing_keys:
         raise ValueError(f"Cannot plot 3D rank trade-off; missing rank columns: {missing_keys}")
@@ -234,8 +286,8 @@ def plot_rank_tradeoff_3d(combined: pd.DataFrame):
                 showlegend=False,
                 marker={"size": 3, "color": palette[_base_model(model)], "opacity": 0.4},
                 hovertemplate=(
-                    f"{model}<br>Utility rank: %{{x:.3f}}<br>"
-                    "Privacy rank: %{y:.3f}<br>Fairness rank: %{z:.3f}<extra></extra>"
+                    f"{model}<br>{x_name} score: %{{x:.3f}}<br>"
+                    f"{y_name} score: %{{y:.3f}}<br>{z_name} score: %{{z:.3f}}<extra></extra>"
                 ),
             )
         )
@@ -262,8 +314,8 @@ def plot_rank_tradeoff_3d(combined: pd.DataFrame):
                     "line": {"color": "black" if is_hpo else palette[base], "width": 1},
                 },
                 hovertemplate=(
-                    f"<b>{model}</b><br>Utility rank: %{{x:.3f}}<br>"
-                    "Privacy rank: %{y:.3f}<br>Fairness rank: %{z:.3f}<extra></extra>"
+                    f"<b>{model}</b><br>{x_name} score: %{{x:.3f}}<br>"
+                    f"{y_name} score: %{{y:.3f}}<br>{z_name} score: %{{z:.3f}}<extra></extra>"
                 ),
             )
         )
@@ -303,11 +355,11 @@ def plot_rank_tradeoff_3d(combined: pd.DataFrame):
         )
     )
     fig.update_layout(
-        title="Utility, Privacy, and Fairness Rank Trade-off",
+        title=f"{x_name}, {y_name}, and {z_name} Score Trade-off",
         scene={
-            "xaxis_title": "Utility score",
-            "yaxis_title": "Privacy score",
-            "zaxis_title": "Fairness score",
+            "xaxis_title": f"{x_name} score",
+            "yaxis_title": f"{y_name} score",
+            "zaxis_title": f"{z_name} score",
         },
         legend_title_text="Base model / variant",
         margin={"l": 0, "r": 0, "b": 0, "t": 50},
@@ -319,7 +371,7 @@ def save_rank_tradeoff_plots(cfg: Config, combined: pd.DataFrame, output_dir: st
     """Save interactive 3D and static pairwise rank trade-off plots."""
     root = Path(output_dir)
     output_dir = root / "evaluation"
-    dims = [("__all__", d, "rank") for d in ("utility", "privacy", "fairness")]
+    dims = [("__all__", d, "rank") for d in tradeoff_3d_dims(combined)]
     if all(key in combined.columns for key in dims):
         fig = plot_rank_tradeoff_3d(combined)
         save_plotly_figure(fig, output_dir / "rank_tradeoff_3d", ("html",), root=root)
@@ -329,39 +381,40 @@ def save_rank_tradeoff_plots(cfg: Config, combined: pd.DataFrame, output_dir: st
             [key for key in dims if key not in combined.columns],
         )
 
+    from itertools import combinations
+
+    from synthdata.evaluation.primary import pareto_dims
+
+    present = [d for d in METRIC_TYPES if ("__all__", d, "rank") in combined.columns]
+    front = [("__all__", d, "rank") for d in pareto_dims(present)]
     pairs = [
         (
-            ("__all__", "utility", "rank"),
-            ("__all__", "privacy", "rank"),
-            "Utility score",
-            "Privacy score",
-            "Utility vs Privacy Trade-off",
-            "utility_vs_privacy",
-        ),
-        (
-            ("__all__", "utility", "rank"),
-            ("__all__", "fairness", "rank"),
-            "Utility score",
-            "Fairness score",
-            "Utility vs Fairness Trade-off",
-            "utility_vs_fairness",
-        ),
-        (
-            ("__all__", "privacy", "rank"),
-            ("__all__", "fairness", "rank"),
-            "Privacy score",
-            "Fairness score",
-            "Privacy vs Fairness Trade-off",
-            "privacy_vs_fairness",
-        ),
+            ("__all__", x, "rank"),
+            ("__all__", y, "rank"),
+            f"{x.title()} score",
+            f"{y.title()} score",
+            f"{x.title()} vs {y.title()} Trade-off",
+            f"{x}_vs_{y}",
+        )
+        for x, y in combinations(METRIC_TYPES, 2)
     ]
     for x_key, y_key, x_label, y_label, title, filename in pairs:
         missing_keys = [key for key in (x_key, y_key) if key not in combined.columns]
         if missing_keys:
             logger.warning("Skipping %s; missing rank columns: %s", filename, missing_keys)
             continue
+        # The front is marked on the plots of two of its dimensions: as a
+        # line when those two are all of it, else as rings.
+        on_front_plot = x_key in front and y_key in front
         figure = plot_rank_tradeoff(
-            combined, x_key, y_key, x_label, y_label, title, pareto=filename == "utility_vs_privacy"
+            combined,
+            x_key,
+            y_key,
+            x_label,
+            y_label,
+            title,
+            pareto=on_front_plot and len(front) == 2,
+            front_keys=front if on_front_plot and len(front) > 2 else None,
         )
         try:
             save_matplotlib_figure(
@@ -407,32 +460,27 @@ _DIRECTION_NOTE = {
 
 #: Metrics of each type, most important first (the panel order of the
 #: overview figures). Each entry is a name or a name prefix; metrics matching
-#: none keep their order after the listed ones. Utility: how well models
-#: trained on synthetic data predict real holdout rows, then whether real
-#: and synthetic rows can be told apart, then joint and marginal fidelity,
-#: then the synthetic-only scores and real-data references. Privacy: attacks
+#: none keep their order after the listed ones. Fidelity: associations
+#: between columns against the holdout, then whether real and synthetic rows
+#: can be told apart, then joint and marginal distances. Utility: how well
+#: models trained on synthetic data predict real holdout rows, then the
+#: synthetic-only scores and real-data references. Privacy: attacks
 #: with a calibrated baseline (Anonymeter, distance MIA), then distance to
 #: train against holdout, then the other attack and distance scores, then
 #: the k-anonymity family. Fairness: how far a synthetic-trained model's group
 #: gaps are from the real-trained model's, then subgroup privacy, then the
 #: within-synthetic gaps.
 METRIC_PRIORITY = {
-    "utility": [
-        "tstr_macro_auprc",
-        "tstr_macro_f1",
-        "tstr_balanced_accuracy",
-        "avg_F1_diff_hout",
-        "performance.xgb.syn_ood",
-        "performance.mlp.syn_ood",
-        "performance.linear_model.syn_ood",
-        "detection.detection_xgb",
-        "auroc",
-        "avg_pMSE",
-        "detection.",
-        "stats.alpha_precision",
-        "stats.prdc",
+    "fidelity": [
+        "corr_mat_diff_holdout",
         "corr_mat_diff",
         "mutual_inf_diff",
+        "detection.detection_xgb",
+        "avg_pMSE",
+        "detection.",
+        "nnaa",
+        "stats.alpha_precision",
+        "stats.prdc",
         "stats.max_mean_discrepancy",
         "stats.wasserstein_dist",
         "pca_",
@@ -443,12 +491,22 @@ METRIC_PRIORITY = {
         "avg_h_dist",
         "stats.",
         "avg_qMSE",
-        "nnaa",
+        "sanity.",
+    ],
+    "utility": [
+        "tstr_macro_auprc",
+        "tstr_kappa",
+        "tstr_macro_f1",
+        "tstr_balanced_accuracy",
+        "avg_F1_diff_hout",
+        "performance.xgb.syn_ood",
+        "performance.mlp.syn_ood",
+        "performance.linear_model.syn_ood",
+        "auroc",
         "performance.feat_rank_distance",
         "avg_F1_diff",
         "performance.",
         "tsts_",
-        "sanity.",
     ],
     "privacy": [
         "anonymeter_",
@@ -463,6 +521,8 @@ METRIC_PRIORITY = {
         "eps_identif_risk",
         "priv_loss_eps",
         "privacy.identifiability_score",
+        "stats.alpha_precision.authenticity",
+        "sanity.common_rows_proportion",
         "att_discl_risk",
         "attack.",
         "hit_rate",
@@ -591,10 +651,10 @@ def plot_metric_overview(
 def save_metric_overview_plots(
     cfg: Config, combined: pd.DataFrame, directions: pd.DataFrame | None, output_dir: str | Path
 ) -> None:
-    """Save ``metrics_<type>.png`` (utility, privacy, fairness) under ``<output_dir>/evaluation``."""
+    """Save ``metrics_<type>.png`` (one per metric type) under ``<output_dir>/evaluation``."""
     root = Path(output_dir)
     output_dir = root / "evaluation"
-    for metric_type in ("utility", "privacy", "fairness"):
+    for metric_type in METRIC_TYPES:
         fig = plot_metric_overview(combined, directions, metric_type)
         if fig is None:
             continue

@@ -1,8 +1,8 @@
 """``report.md``: the one page to open after a run.
 
 It summarizes the outcome first (recommended model, how it compares with the
-baselines, what to be careful about), then walks through ranking, utility,
-privacy evidence, fairness and data preparation, embedding every plot that
+baselines, what to be careful about), then walks through ranking, fidelity,
+utility, privacy evidence, fairness and data preparation, embedding every plot that
 exists and linking every table behind it. A file index at the end lists every
 output of the run. ``synthdata-evaluate`` writes it and ``synthdata-plot``
 rewrites it once the plots exist; tables the caller did not pass (the
@@ -22,6 +22,7 @@ from synthdata.config import Config
 from synthdata.data import Dataset
 from synthdata.evaluation import ranking_agreement, sizes
 from synthdata.evaluation.baselines import is_baseline
+from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC, METRIC_TYPES
 from synthdata.evaluation.combine import (
     UNRANKED_FILENAME,
     mean_and_interval,
@@ -31,10 +32,13 @@ from synthdata.evaluation.combine import (
 from synthdata.evaluation.fairness_gaps import FAIRNESS_GAP_METRICS, FAIRNESS_SIGNAL_COLUMN
 from synthdata.evaluation.model_cards import _REWRITTEN, CARDS_DIRNAME, write_model_cards
 from synthdata.evaluation.primary import (
+    BEST_ANCHOR,
+    COPY,
     NOISE_NONE,
     NOISE_OFF,
     NOISE_SEEDS,
     PRIMARY_FILENAME,
+    pareto_dims,
     primary_table,
 )
 from synthdata.evaluation.privacy_attacks import (
@@ -66,7 +70,23 @@ def _png_height(path: Path) -> int | None:
     return int.from_bytes(header[20:24], "big")
 
 
-_DIMS = ("overall", "utility", "privacy", "fairness")
+_DIMS = ("overall", *METRIC_TYPES)
+
+
+def _front_dims(summary) -> list:
+    """The dimensions the Pareto front of ``summary`` was taken over."""
+    if summary is None:
+        return []
+    return pareto_dims(d for d in METRIC_TYPES if f"{d}_mean" in summary)
+
+
+def _front_text(dims: list) -> str:
+    """ "fidelity, utility and privacy" (or the two the run has)."""
+    if not dims:
+        # A summary without type scores (written by hand, or by a version
+        # that named the front's dimensions differently).
+        return "the front's scores"
+    return ", ".join(dims[:-1]) + " and " + dims[-1]
 
 
 # ---------------------------------------------------------------------------
@@ -519,6 +539,10 @@ def _origin_lines(dataset_sizes) -> list[str]:
     return lines
 
 
+#: Scores the at-a-glance comparison with the baselines names.
+_GLANCE_DIMS = ("fidelity", "utility", "privacy")
+
+
 def _glance_section(cfg, dataset, combined, extras, model_names, experiment, paths, links) -> str:
     summary = _summary(combined, extras.get("ranking_summary"))
     lines = ["## 1. At a glance", ""]
@@ -568,7 +592,8 @@ def _glance_section(cfg, dataset, combined, extras, model_names, experiment, pat
         if len(front):
             lines += [
                 "",
-                "Utility-privacy Pareto front (no other candidate is better on both): "
+                f"Pareto front over {_front_text(_front_dims(summary))} (no other candidate is "
+                "at least as good on each and better on one): "
                 + ", ".join(f"`{m}`" for m in front)
                 + ". The overall score picks one point on it with `evaluation.rank_weights`; "
                 "another weighting can pick another.",
@@ -588,22 +613,22 @@ def _glance_section(cfg, dataset, combined, extras, model_names, experiment, pat
             if baseline in summary.index:
                 parts = [
                     f"{dim} {_fmt_metric(summary.loc[baseline].get(f'{dim}_mean'))}"
-                    for dim in ("utility", "privacy")
+                    for dim in _GLANCE_DIMS
                     if f"{dim}_mean" in summary.columns
                 ]
                 comparisons.append(f"`{baseline}` ({role}): " + ", ".join(parts))
         if comparisons:
             own = ", ".join(
                 f"{dim} {_fmt_metric(row.get(f'{dim}_mean'))}"
-                for dim in ("utility", "privacy")
+                for dim in _GLANCE_DIMS
                 if f"{dim}_mean" in summary.columns
             )
             lines += [
                 "",
                 f"Against the baselines: `{best}` scores {own}; "
                 + "; ".join(comparisons)
-                + ". A useful generator beats the marginals on utility and the train copy on "
-                "privacy.",
+                + ". A useful generator beats the marginals on fidelity and utility and the "
+                "train copy on privacy.",
             ]
 
     cards = sorted((paths.evaluation / CARDS_DIRNAME).glob("*.md"))
@@ -683,12 +708,17 @@ def _below_floor_note(means: pd.DataFrame) -> str:
 
     ``means`` has one row per model and ``(type, metric)`` columns. Below 0
     a model did worse than the baseline anchored at 0: the marginals for
-    utility and fairness, the train copy for privacy. Values are not clipped.
+    fidelity, utility and fairness, the train copy for privacy. Values are
+    not clipped.
     """
     parts = []
     for key, column in means.items():
         type_, metric = cast(tuple[str, str], key)
-        floor = "a copy of the training rows" if type_ == "privacy" else "`baseline_marginals`"
+        floor = (
+            "`baseline_marginals`"
+            if BEST_ANCHOR.get(type_, COPY) == COPY
+            else "a copy of the training rows"
+        )
         for model, value in column.items():
             if pd.notna(value) and value < 0:
                 parts.append(f"`{model}` {type_} `{metric}` {value:.3f} (worse than {floor})")
@@ -708,11 +738,13 @@ def _primary_lines(combined, ranking_summary, weights: str, paths, links) -> lis
         "**How the scores are built.** The ranking reads a short, pre-registered set of "
         "primary metrics (`evaluation.primary_metrics`); every other metric is a diagnostic "
         "(section 3 onwards). Each primary metric is placed on the scale the two baselines "
-        "span: for utility and fairness 0 = `baseline_marginals` (no relationship between "
-        "columns kept) and 1 = `baseline_train_copy` (real rows); for privacy 0 = the train "
-        "copy and 1 = the marginals. A utility score of 0.6 means the model recovers 60% of "
-        "what separates the real data from the marginals, whatever else was run. Scores can "
-        "fall below 0 or rise above 1. The metrics of one type are averaged into its score; "
+        "span: for fidelity, utility and fairness 0 = `baseline_marginals` (no relationship "
+        "between columns kept) and 1 = `baseline_train_copy` (real rows); for privacy 0 = the "
+        "train copy and 1 = the marginals. A utility score of 0.6 means the model recovers 60% "
+        "of what separates the real data from the marginals, whatever else was run. Scores can "
+        "fall below 0 or rise above 1. Fidelity asks whether the synthetic data resembles the "
+        "real data as a distribution, utility whether a model fitted on it predicts real "
+        "patients. The metrics of one type are averaged into its score; "
         f"the overall score is the weighted geometric mean of the type scores (weights: {weights}; "
         "`evaluation.rank_weights`), each clipped to [0.01, 1] there, so a near-zero score on "
         "one dimension cannot be bought back by the others.",
@@ -857,7 +889,7 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
                 "candidate's overall score minus this model's, with its interval from the same "
                 'draws (a paired difference). "Tied with best" is yes when the one-sided 95% '
                 'bound of that difference reaches 0. "Pareto" marks the candidates no other '
-                "candidate beats on both utility and privacy."
+                f"candidate beats on {_front_text(_front_dims(ranking_summary))} together."
             )
         else:
             explanation = (
@@ -901,9 +933,10 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
         lines += [
             "",
             "Rows named `baseline_*` are fixed references, never recommended. "
-            "`baseline_train_copy` is real training data: the utility a generator can at best "
-            "reach, and the privacy it must stay well above. `baseline_marginals` samples each "
-            "column independently: the utility floor a useful generator must beat.",
+            "`baseline_train_copy` is real training data: the fidelity and utility a generator "
+            "can at best reach, and the privacy it must stay well above. `baseline_marginals` "
+            "samples each column independently: the fidelity and utility floor a useful "
+            "generator must beat.",
         ]
     lines += _unranked_lines(extras.get("unranked"), extras.get("dataset_sizes"))
     weights = ", ".join(f"{k} {v:g}" for k, v in cfg.evaluation.rank_weights.items())
@@ -919,8 +952,8 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
         "**How the scores are built.** Every metric is oriented so higher is better and "
         "min-max scaled across the models of this run, so a score says how a model compares "
         "with the others here, not how good it is in absolute terms. Metrics are averaged "
-        "within each framework, then across frameworks into the utility, privacy and fairness "
-        f"scores. The overall score is their weighted geometric mean (weights: {weights}; "
+        "within each framework, then across frameworks into the fidelity, utility, privacy and "
+        f"fairness scores. The overall score is their weighted geometric mean (weights: {weights}; "
         "`evaluation.rank_weights`), so a near-zero score on one dimension cannot be bought "
         "back by the others.",
         "",
@@ -937,7 +970,7 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
 
 
 # ---------------------------------------------------------------------------
-# 3. Utility
+# 3. Fidelity
 # ---------------------------------------------------------------------------
 
 
@@ -1095,12 +1128,130 @@ def _ranking_agreement_lines(extras, paths: _Paths, links: _Links) -> list:
     return lines
 
 
-def _utility_section(cfg, extras, paths: _Paths, links: _Links, models=None) -> str:
-    lines = ["## 3. Utility", "", "### Real vs synthetic distributions", ""]
+#: Output checks (checks.csv) on whether the synthetic values are valid ones.
+_VALIDITY_CHECKS = (
+    "columns_match",
+    "unseen_categories",
+    "out_of_train_range",
+    "class_shares_match_train",
+)
+
+
+def _association_lines(combined: pd.DataFrame, paths: _Paths, links: _Links) -> list:
+    """The two correlation differences per model (holdout and train reference)."""
+    # By metric name, whatever type the table files it under: a table written
+    # before 0.50.0 has both under utility.
+    wanted = {HOLDOUT_CORRELATION_METRIC: "holdout reference", "corr_mat_diff": "train reference"}
+    columns = {
+        c[2]: c
+        for c in combined.columns
+        if c[2] in wanted and c[0] in ("custom", "syntheval") and c[1] in METRIC_TYPES
+    }
+    if not columns:
+        return ["The correlation difference was not computed this run."]
+    table = pd.DataFrame(
+        {f"{name} ({wanted[name]})": combined[columns[name]] for name in wanted if name in columns}
+    )
+    table.index.name = "model"
+    lines = [
+        "One association value per pair of columns (Pearson correlation, correlation ratio or "
+        "Cramér's V), computed on each dataset and on real rows; the score is the overall size "
+        "of the differences, lower is better.",
+    ]
+    if HOLDOUT_CORRELATION_METRIC in columns:
+        lines += [
+            f"`{HOLDOUT_CORRELATION_METRIC}` compares with the holdout, which no generator has "
+            "seen: `baseline_train_copy` shows the value two real samples reach by chance, and "
+            "a generator near it keeps the associations as well as real data does. It is the "
+            "primary fidelity metric.",
+        ]
+    if "corr_mat_diff" in columns:
+        lines += [
+            "`corr_mat_diff` compares with the train split, where a copy of train scores 0 and "
+            "an honest generator cannot; it is a diagnostic.",
+        ]
+    lines += [
+        "",
+        _dataframe_to_markdown(_collapse_replicates(table).reset_index()),
+        "",
+        f"Table: {links.maybe(paths.evaluation / 'combined_evaluation.csv')}",
+    ]
+    return lines
+
+
+def _validity_lines(checks, paths: _Paths, links: _Links) -> list:
+    """Pass and warning counts of the output checks on valid values, per check."""
+    if checks is None or checks.empty:
+        return ["Output checks were not run (`evaluation.run_checks`)."]
+    rows = checks[checks["check"].isin(_VALIDITY_CHECKS)]
+    if rows.empty:
+        return ["No validity check applied to this run."]
+    counts = (
+        rows.assign(warn=rows["status"] == "warn")
+        .groupby("check", sort=False)
+        .agg(datasets=("model", "nunique"), warnings=("warn", "sum"))
+        .reset_index()
+    )
+    warned = sorted(rows.loc[rows["status"] == "warn", "model"].astype(str).unique())
+    lines = [
+        "Whether each dataset has the training columns, only categories and numeric ranges the "
+        "training rows have, and the training class shares. Pass or warn, not scored.",
+        "",
+        _dataframe_to_markdown(counts),
+    ]
+    if warned:
+        lines += ["", "Datasets with a warning: " + ", ".join(f"`{m}`" for m in warned) + "."]
+    lines += ["", f"Table: {links.maybe(paths.evaluation / 'checks.csv')}"]
+    return lines
+
+
+def _fidelity_section(combined, extras, paths: _Paths, links: _Links, models=None) -> str:
+    lines = [
+        "## 3. Fidelity",
+        "",
+        "Does the synthetic data resemble the real data as a distribution, whatever it is used "
+        "for? Column distributions first, then the relationships between columns, then every "
+        "fidelity metric. Metrics that compare with the train split score a copy of train as "
+        "perfect; read them next to the privacy evidence.",
+        "",
+        "### Real vs synthetic distributions",
+        "",
+    ]
     lines += _distribution_summary(paths.plots / "generation", links, models) or [
         "_Not rendered yet: run `synthdata-plot` with the `generation` section._"
     ]
-    lines += ["", "### Train on synthetic, test on real (holdout, imbalance-aware)", ""]
+    lines += [
+        "",
+        "### Relationships between columns",
+        "",
+        *_association_lines(combined, paths, links),
+    ]
+    lines += ["", "### Valid values", "", *_validity_lines(extras.get("checks"), paths, links)]
+    lines += ["", "### All fidelity metrics", "", *_metric_plots(paths, links, "fidelity")]
+    native = paths.evaluation_plots / "syntheval_plots"
+    if native.is_dir():
+        lines += [
+            "",
+            f"SynthEval's own per-metric diagnostic plots: {links.file(native, 'folder')}",
+        ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 4. Utility
+# ---------------------------------------------------------------------------
+
+
+def _utility_section(cfg, extras, paths: _Paths, links: _Links) -> str:
+    lines = [
+        "## 4. Utility",
+        "",
+        "Does an analysis run on the synthetic data give the answer the real data gives? "
+        "Here: predictive models fitted on each dataset and scored on real patients.",
+        "",
+        "### Train on synthetic, test on real (holdout, imbalance-aware)",
+        "",
+    ]
     tstr_table = extras.get("tstr_table")
     if tstr_table is not None and not tstr_table.empty:
         table = _collapse_replicates(tstr_table).reset_index()
@@ -1146,23 +1297,17 @@ def _utility_section(cfg, extras, paths: _Paths, links: _Links, models=None) -> 
         ]
     lines += _ranking_agreement_lines(extras, paths, links)
     lines += ["", "### All utility metrics", "", *_metric_plots(paths, links, "utility")]
-    native = paths.evaluation_plots / "syntheval_plots"
-    if native.is_dir():
-        lines += [
-            "",
-            f"SynthEval's own per-metric diagnostic plots: {links.file(native, 'folder')}",
-        ]
     return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
-# 4. Privacy evidence
+# 5. Privacy evidence
 # ---------------------------------------------------------------------------
 
 
 def _privacy_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str:
     lines = [
-        "## 4. Privacy evidence",
+        "## 5. Privacy evidence",
         "",
         "These are empirical attacks and distance checks, not guarantees. A low risk here "
         "means these particular attacks, with these settings and this many records, did not "
@@ -1234,7 +1379,7 @@ def _privacy_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
 
 
 # ---------------------------------------------------------------------------
-# 5. Fairness
+# 6. Fairness
 # ---------------------------------------------------------------------------
 
 #: (framework, metric) -> (display label, description). All lower is better.
@@ -1366,7 +1511,7 @@ def _fairness_gap_lines(extras, paths: _Paths, links: _Links) -> list:
 
 def _fairness_section(combined, extras, paths: _Paths, links: _Links, min_cell: int = 5) -> str:
     lines = [
-        "## 5. Fairness",
+        "## 6. Fairness",
         "",
         "Four views: **holdout fairness gaps** (whether a model trained on the synthetic data "
         "treats protected groups as one trained on the real data does; ranked), SynthEval's "
@@ -1444,7 +1589,7 @@ def _fairness_section(combined, extras, paths: _Paths, links: _Links, min_cell: 
 
 
 # ---------------------------------------------------------------------------
-# 6. Data and preparation
+# 7. Data and preparation
 # ---------------------------------------------------------------------------
 
 
@@ -1520,7 +1665,7 @@ def _readiness_lines(path: Path, links: _Links) -> list[str]:
 
 
 def _data_section(cfg, paths: _Paths, links: _Links) -> str:
-    lines = ["## 6. Data and preparation", "", "### Patient-level split", ""]
+    lines = ["## 7. Data and preparation", "", "### Patient-level split", ""]
     if paths.data is not None:
         split = paths.data / "split_report.csv"
         lines += _split_table(split, _min_cell(cfg))
@@ -1559,7 +1704,7 @@ def _data_section(cfg, paths: _Paths, links: _Links) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 7. File index
+# 8. File index
 # ---------------------------------------------------------------------------
 
 #: File name -> what it holds, for the file index.
@@ -1646,7 +1791,7 @@ def _tier(path: Path, folders: dict[str, Path]) -> str:
 def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
     folders = _area_folders(paths)
     lines = [
-        "## 7. File index",
+        "## 8. File index",
         "",
         "Each file has a sensitivity tier, which says how far it may travel. This report's "
         "text is `aggregate`; the figures and tables it links to have their own tier, and a "
@@ -1769,11 +1914,12 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
 _CONTENTS = (
     "1. [At a glance](#1-at-a-glance)\n"
     "2. [Ranking](#2-ranking)\n"
-    "3. [Utility](#3-utility)\n"
-    "4. [Privacy evidence](#4-privacy-evidence)\n"
-    "5. [Fairness](#5-fairness)\n"
-    "6. [Data and preparation](#6-data-and-preparation)\n"
-    "7. [File index](#7-file-index)"
+    "3. [Fidelity](#3-fidelity)\n"
+    "4. [Utility](#4-utility)\n"
+    "5. [Privacy evidence](#5-privacy-evidence)\n"
+    "6. [Fairness](#6-fairness)\n"
+    "7. [Data and preparation](#7-data-and-preparation)\n"
+    "8. [File index](#8-file-index)"
 )
 
 
@@ -1816,7 +1962,9 @@ def build_evaluation_report(
         "",
         _ranking_section(cfg, combined, extras, paths, links),
         "",
-        _utility_section(cfg, extras, paths, links, model_names),
+        _fidelity_section(combined, extras, paths, links, model_names),
+        "",
+        _utility_section(cfg, extras, paths, links),
         "",
         _privacy_section(cfg, combined, extras, paths, links),
         "",

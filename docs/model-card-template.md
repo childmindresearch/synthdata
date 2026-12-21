@@ -37,12 +37,17 @@ real population unchecked, release before a privacy review). Fixed text.
 
 Rank, overall score with its 95% interval, the type scores, the gap to the best
 model with its interval and whether it is tied, and whether the model is on the
-utility-privacy Pareto front [ranking_summary.csv]
+Pareto front over fidelity, utility and privacy [ranking_summary.csv]
 
 ## Primary metrics
 
 One row per primary metric: mean value over replicates, the two baseline anchors
 (which baseline scores 0 and which 1) and the anchored score [primary_metrics.csv]
+
+## Fidelity
+
+The correlation difference against the holdout (the primary fidelity metric) and
+against the train split, for the model and both baselines [combined_evaluation.csv]
 
 ## Utility
 

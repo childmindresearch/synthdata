@@ -8,7 +8,7 @@ because that would change the released schema, which is the user's call.
 
 Results go to ``data_readiness.csv`` (one row per finding: check, column,
 value, threshold, status, action) in the imputation output folder, a grouped
-warning per check in the log, and a table in report.md (section 6).
+warning per check in the log, and a table in report.md (section 7).
 
 ``data_readiness.csv`` is meant to be shareable (sensitivity tier
 ``aggregate``, see :mod:`synthdata.sensitivity`), so it names columns but no
