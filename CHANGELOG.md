@@ -4,6 +4,18 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.51.1 (2026-12-18)
+
+Documentation for coding agents only. No code, config key, output file or result changes; no new experiment id or golden re-record is needed.
+
+### Changed
+
+- **AGENTS.md** is cut to what the code cannot show: rules with their reasons, the pipeline invariants and the traps that give wrong results without failing a test. Every remaining line was checked against the code.
+  - Removed the Layout and Config sections (module, script and key lists that the code, `pyproject.toml` and the docstrings of `synthdata/config.py` already give, and that had fallen behind: several modules and four CLI commands were missing). Removed three pitfalls that the pipeline enforces or documents itself (the run lock, the opt-in status of `DomiasMIA_prior`, the legacy notebooks note that README.md carries).
+  - The pre-push check commands are no longer repeated: they are listed once, in `.claude/skills/verify/SKILL.md`, and AGENTS.md points there.
+  - Each rule now gives its reason in a sentence, and details that a function's docstring already holds (tier definitions, helper names, how the generation record is built, the functions of `synthdata/layout.py`) are replaced by the name of the place to read. The two statements of "outputs are evidence" are one rule.
+  - Four rules that were in force but not written down here are added: fitted generators are not saved for sharing or taken out of the data environment; a change to a rule, command or trap updates AGENTS.md in the same PR and stale lines are deleted; a branch is brought up to date by merging `main`, not rebasing; column types come only from the variable schema (moved from the removed Config section).
+
 ## 0.51.0 (2026-12-16)
 
 Also in this release: the golden references (Linux CUDA and CPU) are re-recorded for the changes of 0.38.0 to 0.48.0, and the runner of the differentially private generators no longer lets its compiled programs fill the memory on machines with a high `vm.max_map_count` (97 GB at 120 columns before, 16 GB after; no number changes). Timings from the first runs on the Linux GPU box are in `docs/verification.md` (rows "mst, aim", "Model-ranking agreement" and "Feature-importance agreement"). The all-generators test of the slow tier (`tests/integration/test_full_generators.py`) is brought up to date: it no longer asks every generator for a full dataset with both classes and every search for a tuned model, which the pipeline has not promised since short classes stay short and a search without a passing trial gives no tuned model, but that each shortfall is recorded in `class_sampling.csv`, `checks.csv`, `dataset_sizes.csv` and the report, and it now checks the current metric families, the model cards and the ranking-agreement and feature-importance tables for every scored dataset. With `generation.hpo.final_n_iter_override` set, a tuned model whose search had no passing trial was still fitted (at the overridden training length) and then left out of the evaluation, while the report said it was not fitted; it is now not fitted, as without the override. No score changes, since such a set was never evaluated.
