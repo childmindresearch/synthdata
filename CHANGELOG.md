@@ -10,7 +10,7 @@ Two rules for people and coding agents change. Nothing in the pipeline changes: 
 
 ### Changed
 
-- **Existing tests may be edited when the reason is documented.** Claude Code no longer asks the person before each edit under `tests/`. Instead, a change to or removal of an existing test says, in the commit message and the pull request text, which test changed and why; `REVIEW.md` treats a test edit without a stated reason as a real finding. Skipping or loosening a test only to get a pass stays forbidden. The golden references, the test that compares against them (`tests/integration/test_golden_metrics.py`) and the tests of the guards themselves (`tests/unit/test_agent_hooks.py`, `tests/unit/test_check_wording.py`) stay closed to agents.
+- **Existing tests may be edited when the reason is documented.** Claude Code no longer asks the person before each edit under `tests/`. Instead, a change to or removal of an existing test says, in the commit message and the pull request text, which test changed and why; `REVIEW.md` treats a test edit without a stated reason as a real finding. Skipping or loosening a test only to get a pass stays forbidden. The golden references, the test that compares against them (`tests/integration/test_golden_metrics.py`) and the tests of the guards themselves (`tests/unit/test_agent_hooks.py`, `tests/unit/test_check_wording.py`) stay closed to agents. A change to any of the closed files needs the maintainer's explicit approval of that specific change.
 
 ### Removed
 

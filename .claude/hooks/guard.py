@@ -386,7 +386,8 @@ def check_path(
         return "deny", (
             f"{relative} is one of the files that check agents' work (settings, hooks, CI, "
             "check scripts and their tests, the golden check), so agents do not edit it. "
-            "Describe the change you need and let the maintainer make it; re-record golden "
+            "Describe the change you need and wait for the maintainer's explicit approval of "
+            "that specific change; re-record golden "
             "references with the command in tests/integration/README.md."
         )
     return None
