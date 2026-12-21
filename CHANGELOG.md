@@ -4,6 +4,26 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.49.0 (2026-12-15)
+
+Two generators with a differential privacy guarantee, MST and AIM. They are off by default and nothing else changes: existing experiments, results and the golden reference stay as they are.
+
+### Added
+
+- **MST and AIM** (`generation.dp`, off by default), from the OpenDP Library, in their own environment `envs/opendp` (`uv sync --project envs/opendp`; `synthdata-run` installs and checks it like the other generator environments). One dataset per mechanism and privacy budget, named `mst_eps1`, `aim_eps0p5` and so on. Keys: `enabled`, `mechanisms`, `epsilons`, `delta` (1e-9), `privacy_unit` (`patient` or `row`), `max_rows_per_patient` (1), `domain` (`schema` or `data`), `domain_path`, `n_bins` (16), `mst_params`, `aim_params`, `env_dir`.
+- **A public domain in the variable schema.** The guarantee needs the values each column can take to come from outside the data, so the schema CSV takes five optional fields: `levels`, `min`, `max`, `decimals`, `nullable`. They can go in the schema CSV or in a CSV of their own (`generation.dp.domain_path`). Use a separate file for a dataset that already has experiments: editing the schema file changes its fingerprint, which rebuilds the imputation cache and makes existing experiments need a new id. A run with `generation.dp.enabled` stops before any fit and names the columns that lack the fields. `domain: data` reads them from the training rows instead, for trying the generators out; the result is recorded as carrying no guarantee.
+- **Files**: `released/<name>.csv` for these models has the original columns with missing values kept and as many rows as the model's own noisy row count. `released/<name>_privacy.json` (tier `aggregate`) records epsilon, delta, the privacy unit, the budget the mechanism ran at, the library version, and each setting of the run that breaks the guarantee (a domain read from the data, outlier masking, `data.remap_binary_one_two`).
+
+### Notes
+
+- These models are treated differently from the others so that nothing about the private rows bypasses the mechanism: they fit on the training rows before imputation with "missing" as a value, have no hyperparameter search, no class quotas and no numeric format learned from the training rows. The CSV evaluation scores is a second sample of the same fitted model at the size of every other model's; it is not for release.
+- Every dataset released from the same rows spends its own epsilon, replicates included. A run logs a warning when `n_replicates` is above 1 and when `delta` is above 1 divided by the square of the training rows.
+- **Not repeatable.** The library's noise takes no seed, so two runs of the same settings differ. These models are therefore not part of the golden reference.
+- **Pinned to a pre-release build of OpenDP** (`0.16.0a20261213001`): the stable releases up to 0.16.0 stop with "insufficient budget for query" on most tables of more than about ten columns (a rounding error in the library's bookkeeping that raises instead of overspending). The pin moves to the first stable release that passes the new tests.
+- Run time grows with the square of the number of columns and has only been measured up to 60 generated columns. Time a run before planning on a wide table.
+- New tests with the real mechanisms in `tests/integration/test_dp_generators.py` (`-m slow`, run by `scripts/scheduled_tests.sh`). The Hepatitis schema does not have the new fields yet.
+- Why this implementation, every difference from the papers, and what the guarantee does not cover are in [docs/verification.md](docs/verification.md), row "mst, aim".
+
 ## 0.48.0 (2026-12-14)
 
 Evaluation now checks whether predictive models rank on each synthetic dataset as they do on real data. This is reported next to the generator ranking and does not change it. A second change makes real-trained reference models use as many rows as the synthetic datasets have; it only matters for configs that set `generation.n_samples` below the train size (see Changed).

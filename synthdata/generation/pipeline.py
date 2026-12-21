@@ -1,4 +1,4 @@
-"""Orchestrates synthetic data generation across synthcity, TabPFN, TabPFGen, TabularARGN and CDTD.
+"""Orchestrates synthetic data generation: synthcity, TabPFN, TabPFGen, TabularARGN, CDTD, AIM and MST.
 
 For each enabled model family, generates a default synthetic dataset and,
 if ``generation.hpo.enabled``, an Optuna-tuned ``*_hpo`` variant. Everything is
@@ -53,6 +53,10 @@ from synthdata.utils import (
 # only the base dependencies installed.
 
 logger = get_logger(__name__)
+
+#: Ending of the privacy record written next to a differentially private
+#: model's release (``released/<name>_privacy.json``).
+PRIVACY_RECORD_SUFFIX = "_privacy.json"
 
 #: Models whose generation failed in the latest run, by name, with the error
 #: (in ``generation.output_dir``; not a CSV, so evaluation never reads it).
@@ -134,6 +138,8 @@ def generation_units(gen_cfg) -> list[str]:
         units.append("tabularargn")
     if gen_cfg.cdtd.enabled:
         units.append("cdtd")
+    if gen_cfg.dp.enabled:
+        units += gen_cfg.dp.model_names()
     return units
 
 
@@ -157,6 +163,15 @@ def _only(gen_cfg, unit: str) -> None:
         gen_cfg.tabpfgen.variants = [tabpfgen]
     gen_cfg.tabularargn.enabled = gen_cfg.tabularargn.enabled and unit == "tabularargn"
     gen_cfg.cdtd.enabled = gen_cfg.cdtd.enabled and unit == "cdtd"
+    dp = [
+        (mechanism, epsilon)
+        for mechanism in gen_cfg.dp.mechanisms
+        for epsilon in gen_cfg.dp.epsilons
+        if type(gen_cfg.dp)(mechanisms=[mechanism], epsilons=[epsilon]).model_names() == [unit]
+    ]
+    gen_cfg.dp.enabled = gen_cfg.dp.enabled and bool(dp)
+    if dp:
+        gen_cfg.dp.mechanisms, gen_cfg.dp.epsilons = [dp[0][0]], [dp[0][1]]
 
 
 def _unit_worker(cfg: Config, dataset: Dataset, unit: str, device: str):
@@ -331,6 +346,12 @@ def run_generation(
         raise RuntimeError(
             "Dataset must be imputed before generation (run synthdata.imputation.run_imputation first)"
         )
+    if cfg.generation.dp.enabled and not _worker:
+        # An incomplete public domain stops the run here, before any model is
+        # fitted, not hours later as one skipped model. Reads no data.
+        from synthdata.generation import dp_backend
+
+        dp_backend.build_domain(cfg, dataset)
     if cfg.generation.hpo.enabled and dataset.tuning_index.empty:
         raise RuntimeError(
             "generation.hpo.enabled needs a tuning split to score candidates on; set "
@@ -440,7 +461,7 @@ def run_generation(
             n_samples=hpo_n_samples,
         )
 
-    def _cached_or_build(name, build_fn, top_up=True):
+    def _cached_or_build(name, build_fn, top_up=True, private=False):
         """Load or build every replicate of ``name``; ``build_fn(seed, count)`` makes one.
 
         Replicate ``r`` (from 0) is saved as ``replicate_name(name, r)``
@@ -448,10 +469,15 @@ def run_generation(
         model's scores depend on its random seed. ``top_up=False`` keeps a
         class short instead of drawing more batches for it, for backends where
         each batch is a whole new fit (TabPFN: hours per fit on wide data).
+        ``private=True`` is for the differentially private generators, whose
+        output must not be adjusted with anything read from the real rows
+        (see :func:`_build_one`).
         """
         for replicate in range(gen_cfg.n_replicates):
             with _skip_on_failure(replicate_name(name, replicate)):
-                _build_one(replicate_name(name, replicate), seed + replicate, build_fn, top_up)
+                _build_one(
+                    replicate_name(name, replicate), seed + replicate, build_fn, top_up, private
+                )
 
     remask = cfg.imputation.missing_indicators.remask_synthetic and bool(
         dataset.missing_indicator_columns or dataset.missing_block_columns
@@ -502,6 +528,12 @@ def run_generation(
                 out = pd.concat([out, filled], axis=1)
                 report.to_csv(released.with_name(f"{name}_recorded_values.csv"), index=False)
             out.to_csv(released, index=False)
+
+    def _write_private_release(name, made):
+        """Save a differentially private model's release and its privacy record."""
+        released = ensure_dir(layout.released_dir(output_dir)) / f"{name}.csv"
+        made["release"].to_csv(released, index=False)
+        save_json(released.with_name(f"{name}{PRIVACY_RECORD_SUFFIX}"), made["report"])
 
     def _skip_untuned_repeat(name):
         """Leave ``<name>_hpo`` out when no HPO trial passed the screens.
@@ -608,7 +640,16 @@ def run_generation(
             formats["train"] = numeric_format.learn_format(reference, numeric)
         return formats["train"]
 
-    def _build_one(name, replicate_seed, build_fn, top_up=True):
+    def _build_one(name, replicate_seed, build_fn, top_up=True, private=False):
+        """Load or fit one dataset.
+
+        ``private=True`` (AIM, MST): ``build_fn`` returns the scored frame and
+        ``{"release": frame, "report": dict}``. The class quotas (the real
+        class counts), the numeric format learned from train, the re-masking
+        and the CART fill (fitted on real rows) are all skipped: the backend
+        has already made the scored frame and the release from the mechanism's
+        output alone, and the release is written as it is.
+        """
         path = output_dir / f"{name}.csv"
         refit_reason = (
             "generation.force_retrain is on"
@@ -629,7 +670,15 @@ def run_generation(
             if df is not None:
                 logger.info("[%s] using cached synthetic data at %s", name, path)
                 synthetic_datasets[name] = df
-                _write_released(name, df, overwrite=False, replicate_seed=replicate_seed)
+                if not private:
+                    _write_released(name, df, overwrite=False, replicate_seed=replicate_seed)
+                elif not (layout.released_dir(output_dir) / f"{name}.csv").exists():
+                    logger.warning(
+                        "[%s] the scored set is cached but its release is no longer in %s; "
+                        "only a new fit can make it again (generation.force_retrain)",
+                        name,
+                        layout.released_dir(output_dir),
+                    )
                 record.record_dataset(output_dir, name, path)
                 return df
 
@@ -651,7 +700,7 @@ def run_generation(
         with logged_usage(name, "fit"):
             result = build_fn(replicate_seed, n_samples)
             df, extra = result if isinstance(result, tuple) else (result, None)
-            if match_prior and dataset.target_column in df:
+            if match_prior and not private and dataset.target_column in df:
                 report = df.attrs.get("class_sampling")
                 if report is None:
                     # Backend without per-class sampling: draw whole new datasets
@@ -672,7 +721,8 @@ def run_generation(
                     )
                 df.attrs.pop("class_sampling", None)
                 _record_class_sampling(name, report)
-        df = numeric_format.apply_format(df, _numeric_format())
+        if not private:
+            df = numeric_format.apply_format(df, _numeric_format())
         df = in_reference_order(df, dataset.train_df)
         # Written whole or not at all: an interrupted write never leaves a
         # shortened CSV that reads as a valid, smaller dataset.
@@ -682,7 +732,11 @@ def run_generation(
         # Recorded at once: if the shareable copy below fails, the fit is not lost
         # (a rerun reads this CSV from cache and only writes the copy again).
         record.record_dataset(output_dir, name, path)
-        _write_released(name, df, overwrite=True, replicate_seed=replicate_seed)
+        if private:
+            _write_private_release(name, extra)
+            extra = None
+        else:
+            _write_released(name, df, overwrite=True, replicate_seed=replicate_seed)
         synthetic_datasets[name] = df
         base, replicate = split_replicate_name(name)
         first = replicate_name(base, 0)
@@ -1037,6 +1091,46 @@ def run_generation(
             ),
         )
 
+    # ------------------------------------------------------------------
+    # AIM and MST (differentially private; train split before imputation;
+    # their own environment, no HPO, no class quotas)
+    # ------------------------------------------------------------------
+    if gen_cfg.dp.enabled:
+        from synthdata.generation import dp_backend
+
+        dp_cfg = gen_cfg.dp
+        n_fitted = len(dataset.train_df)
+        if dp_cfg.delta > 1 / max(n_fitted, 1) ** 2:
+            logger.warning(
+                "[dp] generation.dp.delta %g is above 1 / (train rows squared) = %.2g; NIST SP "
+                "800-226 asks for a delta well below that",
+                dp_cfg.delta,
+                1 / max(n_fitted, 1) ** 2,
+            )
+        if gen_cfg.n_replicates > 1:
+            logger.warning(
+                "[dp] each of the %d replicates is a new fit of the mechanism on the same rows; "
+                "releasing more than one adds their epsilons",
+                gen_cfg.n_replicates,
+            )
+        for mechanism in dp_cfg.mechanisms:
+            for epsilon in dp_cfg.epsilons:
+                name = type(dp_cfg)(mechanisms=[mechanism], epsilons=[epsilon]).model_names()[0]
+
+                def build(seed, count, mechanism=mechanism, epsilon=epsilon):
+                    scored, release, report = dp_backend.generate_dp(
+                        cfg,
+                        dataset,
+                        mechanism,
+                        epsilon,
+                        count,
+                        seed,
+                        scratch_dir=sidecar_scratch_dir(dataset),
+                    )
+                    return scored, {"release": release, "report": report}
+
+                _cached_or_build(name, build, private=True)
+
     return _finish(output_dir, synthetic_datasets, _worker)
 
 
@@ -1066,8 +1160,10 @@ def _archive_before_run(output_dir: Path, latest: dict, plots_dir: Path | None =
     released = layout.released_dir(output_dir)
     not_current = [
         path
-        for path in sorted(released.glob("*.csv"))
-        if not record.in_latest_run(latest, path.stem.removesuffix("_recorded_values"))
+        for path in sorted([*released.glob("*.csv"), *released.glob(f"*{PRIVACY_RECORD_SUFFIX}")])
+        if not record.in_latest_run(
+            latest, path.stem.removesuffix("_recorded_values").removesuffix("_privacy")
+        )
     ]
     archive_superseded(
         not_current,
@@ -1108,6 +1204,7 @@ def _archive_set(output_dir: Path, name: str, reason: str, class_sampling_path: 
         output_dir / f"{name}.csv",
         layout.released_dir(output_dir) / f"{name}.csv",
         layout.released_dir(output_dir) / f"{name}_recorded_values.csv",
+        layout.released_dir(output_dir) / f"{name}{PRIVACY_RECORD_SUFFIX}",
     ]
     if not any(path.exists() for path in files):
         return
