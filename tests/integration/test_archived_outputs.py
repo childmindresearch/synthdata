@@ -18,7 +18,7 @@ import pytest
 
 from synthdata.utils import SUPERSEDED_DIRNAME
 
-from .conftest import ARCHIVE, _deep_merge, render_config
+from .conftest import ARCHIVE, _deep_merge, after_run, render_config
 
 pytestmark = pytest.mark.integration
 
@@ -38,10 +38,9 @@ def _links(markdown_path) -> list[str]:
     return [target for target in targets if "://" not in target]
 
 
-@pytest.fixture(scope="module")
-def rerun(archive_run):
+@after_run("archive")
+def rerun(run):
     """The files of the first run, then the same experiment run again with one replicate."""
-    run = archive_run
     roots = {"experiment": run.experiment_root, "dataset": run.dataset_dir, "data": run.data_dir}
     before = {name: _files(root) for name, root in roots.items()}
     render_config(run.root, _deep_merge(ARCHIVE, {"generation": {"n_replicates": 1}}))

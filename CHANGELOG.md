@@ -4,6 +4,18 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.52.2 (2026-12-21)
+
+The integration tests run in about a third of the time. Nothing in the pipeline changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.
+
+### Changed
+
+- **The integration tier in CI takes about 8 minutes instead of 21.** It had grown from about 8 minutes as the evaluation gained steps: the suite runs eleven evaluations, and after the eight parallel pipeline runs ended, about twelve minutes of further stages ran one at a time on one core. Three changes, none of which removes a test or changes an assertion (the 122 tests are the same):
+  - The steps that prepare a finished run for one test module (the second generation and evaluation of the archive test, the move and migration of the layout test, the planted evaluations of the known-answer tests) now start when their run ends, beside the runs still going, instead of when their module's first test is reached. The planted evaluations each run in a process of their own (`tests/integration/planted.py`).
+  - The `archive`, `legacy` and `imputed` fixture runs use one worker process. With two, every per-dataset step of an evaluation starts a fresh process, whose imports cost more than the work on the small fixture table. The parallel scheduler stays covered by the `baseline` run, whose data and metrics must equal those of the one-worker `rerun`.
+  - CI runs the tier as two jobs side by side, "Integration (end-to-end pipeline)" and "Integration (reruns and known answers)". The first keeps the earlier job's name. A branch protection rule that requires the integration check should list both.
+- Running the tier locally is the same command as before and takes about 11 minutes on four cores (21 before).
+
 ## 0.52.1 (2026-12-21)
 
 Two rules for people and coding agents change. Nothing in the pipeline changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.

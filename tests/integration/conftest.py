@@ -6,7 +6,10 @@ subprocesses, exactly as a user would. Subprocesses keep each stage's global
 state (seeds, logging, torch threads) isolated and exercise the real exit
 codes. Session-scoped fixtures share each run across many assertions, and the
 independent runs execute concurrently (see ``RUNS``), so the expensive
-training happens once per pytest session and in parallel.
+training happens once per pytest session and in parallel. What a test module
+does to a finished run before its tests read it (running a stage again,
+scoring planted datasets) is a follow-up of that run (see ``after_run``) and
+executes on the same pool, next to the runs still going.
 """
 
 from __future__ import annotations
@@ -15,9 +18,12 @@ import copy
 import dataclasses
 import json
 import os
+import pickle
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import pandas as pd
@@ -30,6 +36,7 @@ from synthdata.data import load_dataset
 FIXTURES = Path(__file__).parent / "fixtures"
 CONFIG_TEMPLATE = FIXTURES / "clinic_config.yaml"
 FIXTURE_CSV = FIXTURES / "clinic.csv"
+REPO_ROOT = Path(__file__).resolve().parents[2]
 STAGE_TIMEOUT_SECONDS = 1800
 #: The runs execute side by side (see ``RUNS``), so each stage process gets one
 #: math thread. Left at the default, every torch/BLAS/OpenMP pool claims every
@@ -200,8 +207,17 @@ INDICATOR_ONLY = {
     "generation": {"synthcity": {"names": ["arf"]}},
 }
 
+#: One process for a run whose tests are not about the parallel scheduler.
+#: With more workers every per-dataset step of the evaluation starts a fresh
+#: process (seconds of imports each, dozens per evaluation), which on this
+#: small fixture costs more than the work itself. The "baseline" run keeps the
+#: fixture's two workers, "rerun" has one, and their metrics must be identical
+#: (``test_reproducibility_and_leakage.py``).
+ONE_WORKER = {"compute": {"workers": 1}}
+
 #: One cheap model, twice, so a rerun can drop a replicate (see ``test_archived_outputs.py``).
 ARCHIVE = {
+    **ONE_WORKER,
     "experiment": {"id": "archive"},
     "generation": {
         "n_replicates": 2,
@@ -211,6 +227,7 @@ ARCHIVE = {
 }
 
 LEGACY = {
+    **ONE_WORKER,
     "experiment": {"id": "legacy"},
     "generation": {
         "n_replicates": 1,
@@ -238,19 +255,20 @@ class RunSpec:
 
 #: Every pipeline run in the non-slow suite. They don't depend on each other,
 #: so they start together on a thread pool (each run is a chain of subprocess
-#: stages) and the suite takes about as long as its slowest run, not their
-#: sum. Each test asks for its run by fixture name (``<name>_run``).
+#: stages) and the suite takes about as long as its CPU work divided by the
+#: cores, not the sum of the runs. Each test asks for its run by fixture name
+#: (``<name>_run``).
 RUNS: dict[str, RunSpec] = {
     "baseline": RunSpec(plots=True),
     # One model at a time, so the identical-data and identical-metric checks
     # against "baseline" (two worker processes) also cover parallel runs.
-    "rerun": RunSpec(overrides={"compute": {"workers": 1}}),
+    "rerun": RunSpec(overrides=ONE_WORKER),
     "holdout_canary": RunSpec(IMPUTE_AND_GENERATE, perturb_holdout=True),
     "indicator_only": RunSpec(IMPUTE_AND_GENERATE, INDICATOR_ONLY),
     "cart_canary": RunSpec(IMPUTE_AND_GENERATE, INDICATOR_ONLY, perturb_holdout=True),
     # Imputed splits only, for in-process evaluation of planted datasets.
     # MissForest here, so the imputer the baseline replaced stays covered.
-    "imputed": RunSpec(IMPUTATION, {"imputation": {"method": "missforest"}}),
+    "imputed": RunSpec(IMPUTATION, {"imputation": {"method": "missforest"}, **ONE_WORKER}),
     # A small experiment the archive test runs again with a changed config:
     # one model without a search, two seed replicates, figures drawn.
     "archive": RunSpec(overrides=ARCHIVE, plots=True),
@@ -292,43 +310,147 @@ def _execute(run: PipelineRun, spec: RunSpec) -> PipelineRun:
     return run
 
 
+#: ``{fixture name: (run name, function)}``: see :func:`after_run`.
+FOLLOW_UPS: dict[str, tuple[str, Callable]] = {}
+
+
+def after_run(run_name: str):
+    """Make ``fn(run)`` a session fixture computed on the pool once ``run_name`` ends.
+
+    For what a test module does to a finished run before its tests read the
+    result: run a stage again, move the outputs, score planted datasets. As
+    the body of an ordinary fixture that work would start when the module's
+    first test is reached, one module after another on the main thread, with
+    the other cores idle. A follow-up starts the moment its run finishes,
+    beside the runs still going. The fixture has the function's name and
+    returns what the function returns; an exception in it is raised in every
+    test that asks for the fixture, as from an ordinary fixture.
+
+    Several follow-ups of one run execute side by side, so each must leave
+    the run's folders as the others expect them: at most one follow-up per
+    run may write there.
+    """
+
+    def decorate(fn: Callable):
+        name = fn.__name__
+        assert name not in FOLLOW_UPS, name
+        FOLLOW_UPS[name] = (run_name, fn)
+
+        @pytest.fixture(scope="session", name=name)
+        def follow_up(pipeline_runs):
+            return pipeline_runs.after(name)
+
+        return follow_up
+
+    return decorate
+
+
+def run_planted_case(run: PipelineRun, case: str):
+    """Score one case of ``planted.py`` in its own process; return what the case returns."""
+    folder = run.root / "planted" / case
+    folder.mkdir(parents=True)
+    result_path = folder.parent / f"{case}.pkl"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "tests.integration.planted",
+            case,
+            str(run.config_path),
+            str(folder),
+            str(result_path),
+        ],
+        cwd=REPO_ROOT,
+        env={**os.environ, **THREAD_LIMITS, "MPLBACKEND": "Agg"},
+        capture_output=True,
+        text=True,
+        timeout=STAGE_TIMEOUT_SECONDS,
+        check=False,
+    )
+    if result.returncode != 0:
+        tail = "\n".join((result.stdout + result.stderr).splitlines()[-60:])
+        pytest.fail(f"planted case {case} exited {result.returncode}:\n{tail}", pytrace=False)
+    with open(result_path, "rb") as f:
+        return pickle.load(f)
+
+
+class PipelineRuns:
+    """The session's runs and their follow-ups on one thread pool.
+
+    At most ``max(8, 2 x cores)`` of them execute at once (the eight runs
+    always did): each is a chain of single-threaded processes that also wait
+    on files, and more would only add memory pressure.
+    """
+
+    def __init__(self, tmp_path_factory, runs: set[str], follow_ups: set[str]):
+        self._tmp_path_factory = tmp_path_factory
+        self._lock = threading.Lock()
+        self._follow_ups = follow_ups
+        self._runs: dict[str, Future] = {}
+        self._after: dict[str, Future] = {}
+        limit = max(8, 2 * (os.cpu_count() or 1))
+        self._pool = ThreadPoolExecutor(max_workers=max(1, min(len(runs) + len(follow_ups), limit)))
+        for name in sorted(runs):
+            self._submit(name)
+
+    def _submit(self, name: str) -> Future:
+        with self._lock:
+            if name not in self._runs:
+                run = _start(self._tmp_path_factory, name, RUNS[name])
+                self._runs[name] = self._pool.submit(self._execute, name, run)
+            return self._runs[name]
+
+    def _execute(self, name: str, run: PipelineRun) -> PipelineRun:
+        _execute(run, RUNS[name])
+        # Queued here, so a follow-up never holds a thread while its run is going.
+        for fixture in sorted(self._follow_ups):
+            if FOLLOW_UPS[fixture][0] == name:
+                self._start_follow_up(fixture, run)
+        return run
+
+    def _start_follow_up(self, fixture: str, run: PipelineRun) -> Future:
+        with self._lock:
+            if fixture not in self._after:
+                self._after[fixture] = self._pool.submit(FOLLOW_UPS[fixture][1], run)
+            return self._after[fixture]
+
+    def __call__(self, name: str) -> PipelineRun:
+        """The finished run ``name`` (started now if no selected test announced it)."""
+        return self._submit(name).result()
+
+    def after(self, fixture: str):
+        """What the follow-up behind ``fixture`` returned."""
+        run = self(FOLLOW_UPS[fixture][0])
+        return self._start_follow_up(fixture, run).result()
+
+    def shutdown(self) -> None:
+        self._pool.shutdown(wait=True, cancel_futures=True)
+
+
 @pytest.fixture(scope="session")
 def pipeline_runs(request, tmp_path_factory):
-    """Start every run some selected test needs, in parallel; return a getter.
+    """Start every run and follow-up some selected test needs, in parallel.
 
-    Only runs reachable from the collected tests' fixtures are started, so
-    ``-k`` selections stay cheap.
+    Only what is reachable from the collected tests' fixtures is started, so
+    ``-k`` selections stay cheap. Call it with a run's name for the finished
+    run, or ``.after(<fixture name>)`` for a follow-up's result.
     """
     pytest.importorskip("catboost", reason="RefiDiff imputation needs catboost")
-    # In-process evaluations (known answers) share the cores with the runs too.
+    # Work the tests do in this process shares the cores with the runs too.
     import torch
     from threadpoolctl import threadpool_limits
 
     torch.set_num_threads(1)
     limits = threadpool_limits(1)
-    needed = {
-        name
-        for item in request.session.items
-        for name in RUNS
-        if f"{name}_run" in getattr(item, "fixturenames", ())
-    }
-    if any("pipeline_run" in getattr(item, "fixturenames", ()) for item in request.session.items):
+    wanted = {name for item in request.session.items for name in getattr(item, "fixturenames", ())}
+    follow_ups = {name for name in FOLLOW_UPS if name in wanted}
+    needed = {name for name in RUNS if f"{name}_run" in wanted}
+    needed |= {FOLLOW_UPS[name][0] for name in follow_ups}
+    if "pipeline_run" in wanted:
         needed.add("baseline")
-    pool = ThreadPoolExecutor(max_workers=max(1, len(needed)))
-    futures = {
-        name: pool.submit(_execute, _start(tmp_path_factory, name, RUNS[name]), RUNS[name])
-        for name in sorted(needed)
-    }
-
-    def get(name: str) -> PipelineRun:
-        if name not in futures:
-            futures[name] = pool.submit(
-                _execute, _start(tmp_path_factory, name, RUNS[name]), RUNS[name]
-            )
-        return futures[name].result()
-
-    yield get
-    pool.shutdown(wait=True, cancel_futures=True)
+    runs = PipelineRuns(tmp_path_factory, needed, follow_ups)
+    yield runs
+    runs.shutdown()
     limits.restore_original_limits()
 
 

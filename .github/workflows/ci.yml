@@ -60,8 +60,26 @@ jobs:
         run: uv run pytest -m "not integration and not slow and not network" --cov=synthdata --cov-report=term-missing
 
   integration:
-    name: Integration (end-to-end pipeline)
+    # Two jobs side by side, each on its own runner, so the tier takes as long
+    # as its longer half. The second job names its files; every other file
+    # under tests/integration, also one added later, runs in the first.
+    name: Integration (${{ matrix.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: end-to-end pipeline
+            tests: >-
+              tests/integration
+              --ignore=tests/integration/test_archived_outputs.py
+              --ignore=tests/integration/test_layout_migration.py
+              --ignore=tests/integration/test_metric_known_answers.py
+          - name: reruns and known answers
+            tests: >-
+              tests/integration/test_archived_outputs.py
+              tests/integration/test_layout_migration.py
+              tests/integration/test_metric_known_answers.py
     env:
       UV_TORCH_BACKEND: cpu
     steps:
@@ -75,9 +93,9 @@ jobs:
       - run: uv sync
       # Runs the real impute -> generate -> evaluate -> plot CLIs on the
       # committed fixture (tests/integration). The independent pipeline runs
-      # execute side by side on the runner's cores (see RUNS in
-      # tests/integration/conftest.py). RefiDiff imputation needs catboost,
-      # which lives in the `refidiff` extra next to CUDA-only packages, so it
-      # is added on its own here.
+      # and their follow-ups execute side by side on the runner's cores (see
+      # RUNS and after_run in tests/integration/conftest.py). RefiDiff
+      # imputation needs catboost, which lives in the `refidiff` extra next to
+      # CUDA-only packages, so it is added on its own here.
       - name: Run end-to-end tests on the fixture dataset
-        run: uv run --with catboost==1.2.10 pytest tests/integration -m "integration and not slow and not network and not regression" --durations=10
+        run: uv run --with catboost==1.2.10 pytest ${{ matrix.tests }} -m "integration and not slow and not network and not regression" --durations=10
