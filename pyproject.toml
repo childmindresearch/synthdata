@@ -1,6 +1,6 @@
 [project]
 name = "synthdata"
-version = "0.51.1"
+version = "0.51.2"
 description = "Sandbox for synthetic data generation and evaluation"
 authors = [
     {name = "Alp Erkent", email = "alp.erkent@childmind.org"},
@@ -138,7 +138,7 @@ line-length = 100
 # on the command line (as pre-commit does), so notebooks/ and
 # submodules/ (vendored syntheval/synthcity) must also be listed in `extend-exclude` below to stay out of scope in both
 # invocation styles.
-include = ["synthdata/**/*.py", "scripts/**/*.py", "tests/**/*.py"]
+include = ["synthdata/**/*.py", "scripts/**/*.py", "tests/**/*.py", ".claude/hooks/**/*.py"]
 extend-exclude = ["notebooks", "submodules"]
 # pre-commit passes explicit file paths on the command line, which ruff
 # otherwise always lints regardless of exclude/extend-exclude (force-exclude
@@ -156,8 +156,9 @@ ignore = [
 quote-style = "double"
 
 [tool.ty.src]
-# Same scope as ruff: the pipeline, its CLI entry points and its tests.
-include = ["synthdata", "scripts", "tests"]
+# Same scope as ruff: the pipeline, its CLI entry points, its tests and the
+# Claude Code hooks.
+include = ["synthdata", "scripts", "tests", ".claude/hooks"]
 
 [tool.ty.terminal]
 # Show warnings, but let only errors fail `ty check` (see the rules below).

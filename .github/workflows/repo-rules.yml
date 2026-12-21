@@ -1,0 +1,44 @@
+name: Repository rules
+
+# Checks the rules in AGENTS.md that tests cannot: wording that must never
+# appear (in files, paths, commit messages, the pull request's title and
+# text) and files that must never be committed. Runs again when the pull
+# request's title or text is edited, which the CI workflow does not.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+# A newer run replaces an older one on a pull request. Pushes to main are all
+# checked: each run reads only the commit messages of its own push.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  wording:
+    name: Forbidden wording and files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history, so the commit messages of the change can be read.
+          fetch-depth: 0
+      - name: Check files, paths, commit messages and pull request text
+        # Values written by people reach the script through the environment,
+        # never through the command line.
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          args=(--files --env PR_TITLE --env PR_BODY)
+          # A first push of a branch has no earlier commit to compare with.
+          if [ -n "$BASE_SHA" ] && [ -z "${BASE_SHA//0/}" ]; then BASE_SHA=""; fi
+          if [ -n "$BASE_SHA" ]; then args+=(--commits "$BASE_SHA..$HEAD_SHA"); fi
+          python3 scripts/check_wording.py "${args[@]}"
