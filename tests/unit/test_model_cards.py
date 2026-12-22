@@ -205,6 +205,46 @@ def test_card_reads_tuned_settings_warnings_and_missing_metrics():
     assert "TSTS minus TSTR macro AUPRC: 0.350" in card
 
 
+def test_card_of_a_dp_model_says_which_rows_it_learned_from(mocker):
+    from synthdata.generation.dp_backend import LearnedPopulation
+
+    models = ["mst_eps1", "ctgan"]
+    dataset = SimpleNamespace(
+        name="toy", version="1", target_column="y", train_df=pd.DataFrame({"a": range(10)})
+    )
+
+    def trained_on(model, rows_used):
+        mocker.patch(
+            "synthdata.generation.dp_backend.learned_population",
+            return_value=LearnedPopulation(["mst_eps1"], 1, rows_used, 6000, None, 0.126),
+        )
+        card = build_model_card(model, Config(), dataset, _combined(models), {})
+        return next(line for line in card.splitlines() if line.startswith("- **Trained on**"))
+
+    assert "At most 1 row(s) per patient" in trained_on("mst_eps1", 4000)
+    assert "up to 12.6 percentage points" in trained_on("mst_eps1", 4000)
+    # Few rows left out: the change in shares would give their number away.
+    assert "per patient" in trained_on("mst_eps1", 5998)
+    assert "percentage points" not in trained_on("mst_eps1", 5998)
+    assert "per patient" not in trained_on("ctgan", 4000)
+
+
+def test_card_of_a_dp_model_says_when_its_rows_are_unknown(mocker):
+    mocker.patch(
+        "synthdata.generation.dp_backend.learned_population", side_effect=KeyError("patient 17")
+    )
+    models = ["mst_eps1", "ctgan"]
+    dataset = SimpleNamespace(
+        name="toy", version="1", target_column="y", train_df=pd.DataFrame({"a": range(10)})
+    )
+    card, other = (build_model_card(m, Config(), dataset, _combined(models), {}) for m in models)
+    assert "could not be worked out (KeyError; see the log)" in card
+    # The guarantee states the rows per patient itself, so this must not say they are unknown.
+    assert "changes the class shares could not" in card
+    assert "patient 17" not in card
+    assert "could not be worked out" not in other
+
+
 def test_card_says_when_the_search_found_no_passing_trial():
     models = ["ctgan_hpo__rep1", "baseline_marginals", "baseline_train_copy"]
     dataset = SimpleNamespace(name="toy", version=None, target_column="y", train_df=pd.DataFrame())

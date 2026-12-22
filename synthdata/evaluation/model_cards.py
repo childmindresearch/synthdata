@@ -205,11 +205,36 @@ def _details(
             "not checked.",
         ]
     else:
+        from synthdata.generation.dp_backend import is_dp_model, learned_population_or_failure
+
+        bound = ""
+        learned = failure = None
+        if is_dp_model(model):
+            learned, failure = learned_population_or_failure(cfg, dataset)
+        if failure is not None:
+            bound = (
+                " How the limit on rows per patient (`generation.dp.max_rows_per_patient`) "
+                "changes the class shares could not be worked out "
+                f"({failure}; see the log)."
+            )
+        if learned is not None and model in learned.models:
+            bound = (
+                f" At most {learned.max_rows_per_patient} row(s) per patient were used, so "
+                "patients with many rows count for less than in the train split"
+            )
+            if learned.class_share_gap is not None and not learned.few_left_out(
+                cfg.disclosure.min_cell_count
+            ):
+                bound += (
+                    ", which moves the share of a target class by up to "
+                    f"{100 * learned.class_share_gap:.1f} percentage points"
+                )
+            bound += "."
         lines = [
             f"- **Generator**: `{model.removesuffix('_hpo')}`; {how}.",
             f"- **Seed replicates**: {_fmt(replicates, 0)} (base seed `{cfg.seed}`); "
             f"**synthetic rows per replicate**: {rows}.",
-            f"- **Trained on**: {data}, target `{dataset.target_column}`.",
+            f"- **Trained on**: {data}, target `{dataset.target_column}`.{bound}",
         ]
     if experiment is not None:
         lines.append(f"- **Experiment**: `{experiment.id}`.")
@@ -552,7 +577,7 @@ def _privacy_caveats(
     return [
         f"{title}this model's released files have a formal guarantee, each with "
         f"{'; or '.join(dict.fromkeys(map(_budget, known)))} (`released/<name>_privacy.json`). It covers the "
-        f"files in `released/`, not the copy scored here{real_size}. The scores on this card are "
+        f"files in `released/`, not the copy scored here{real_size}. The figures on this card are "
         "computed from real rows without noise, so the guarantee does not cover them, nor a choice "
         "of model or replicate made from them.",
         "- Epsilons and deltas add up over every released file, of this model and of every other "

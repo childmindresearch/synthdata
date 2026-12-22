@@ -36,6 +36,7 @@ scored set is too, except for its row count, which is the real train row
 count; it is an evaluation input and is not released.
 """
 
+import dataclasses
 import hashlib
 import re
 from pathlib import Path
@@ -100,12 +101,116 @@ def bound_contributions(
     return frame.loc[rank <= max_rows]
 
 
+@dataclasses.dataclass
+class LearnedPopulation:
+    """The train rows the mechanisms learn from, when a patient's rows are bounded."""
+
+    #: Generated models this applies to (``generation.dp`` names, without replicate suffix).
+    models: list[str]
+    max_rows_per_patient: int
+    #: Rows used (the same number in every fit) and rows in the train split.
+    rows_used: int
+    rows_total: int
+    #: Expected share of each target class among the rows used; None for a numeric target.
+    class_shares: pd.Series | None
+    #: Largest difference between those shares and the train split's; None as above.
+    class_share_gap: float | None
+
+    def few_left_out(self, min_cell_count: int) -> bool:
+        """Whether fewer than ``min_cell_count`` rows were left out.
+
+        A shareable file then gives neither the rows used nor the class-share
+        gap: each, with the total, would give that number away.
+        """
+        return self.rows_total - self.rows_used < min_cell_count
+
+
+def _bound_in_use(cfg) -> tuple[list[str], str, int]:
+    """DP model names, privacy unit and rows per patient of the datasets being evaluated.
+
+    From the generation record of the latest run when there is one, because an
+    evaluation can be run again after ``generation.dp`` was edited. All DP
+    models of one run share these settings. Otherwise from the config.
+    """
+    from synthdata.generation.record import read_record
+
+    dp = cfg.generation.dp
+    record = read_record(cfg.generation.output_dir) if cfg.generation.output_dir else None
+    if not record or "latest" not in record:
+        return dp.model_names() if dp.enabled else [], dp.privacy_unit, int(dp.max_rows_per_patient)
+    units = record.get("units", {})
+    fitted = {name: units.get(name, {}).get("model", {}) for name in record["latest"]["units"]}
+    fitted = {name: model for name, model in fitted.items() if model.get("family") == "dp"}
+    if not fitted:
+        return [], dp.privacy_unit, int(dp.max_rows_per_patient)
+    model = next(iter(fitted.values()))
+    return list(fitted), model["privacy_unit"], int(model["max_rows_per_patient"])
+
+
+def learned_population(cfg, dataset: Dataset) -> LearnedPopulation | None:
+    """What :func:`bound_contributions` leaves the DP models of this run to learn from.
+
+    Keeping at most ``k`` rows per patient gives patients with many rows less
+    weight than they have in the train split, so the DP models learn, and
+    should reproduce, other class shares than every other model. Each of a
+    patient's ``m`` rows is kept with probability ``min(k, m) / m``, so the
+    expected shares are the train rows' shares under those weights: no draw
+    is involved, and they hold for every replicate. None when the DP models
+    use every train row (or do not run), so nothing differs.
+    """
+    models, privacy_unit, max_rows = _bound_in_use(cfg)
+    if not models or privacy_unit != "patient" or dataset.patient_ids is None:
+        return None
+    train = dataset.train_df
+    ids = dataset.patient_ids.loc[train.index]
+    per_patient = ids.groupby(ids.to_numpy()).transform("size").to_numpy()
+    kept = np.minimum(max_rows, per_patient)
+    if (kept == per_patient).all():
+        return None
+    shares = gap = None
+    if dataset.target_is_categorical:
+        target = train[dataset.target_column]
+        weights = pd.Series(kept / per_patient, index=train.index)[target.notna()]
+        shares = weights.groupby(target.dropna().to_numpy()).sum() / weights.sum()
+        gap = float((shares - target.value_counts(normalize=True)).abs().max())
+    return LearnedPopulation(
+        models=models,
+        max_rows_per_patient=max_rows,
+        rows_used=int(round(float((kept / per_patient).sum()))),
+        rows_total=len(train),
+        class_shares=shares,
+        class_share_gap=gap,
+    )
+
+
 def is_dp_model(name: str) -> bool:
     """Whether a model's name is one ``generation.dp`` gives (``config.model_names``).
 
     For when neither the generation record nor the config can be relied on.
     """
     return re.match(r"(mst|aim)_eps\d", name) is not None
+
+
+def learned_population_or_failure(
+    cfg, dataset: Dataset
+) -> tuple[LearnedPopulation | None, str | None]:
+    """:func:`learned_population`, or None and what went wrong; it never raises.
+
+    For the evaluation's checks, report and model cards, which must not stop
+    on it. A caller that gets a failure says so for the DP models
+    (:func:`is_dp_model`) instead of treating them like the others. The
+    failure is only the error's type: those files can be shared, and an
+    error's text can quote a patient identifier. The log has the text.
+    """
+    try:
+        return learned_population(cfg, dataset), None
+    except Exception as exc:  # noqa: BLE001 -- a check or a note must never stop the evaluation
+        logger.warning(
+            "[dp] could not work out which rows the differentially private models learn from: %s: %s",
+            type(exc).__name__,
+            exc,
+        )
+        return None, type(exc).__name__
 
 
 def domain_path(cfg) -> str | None:
