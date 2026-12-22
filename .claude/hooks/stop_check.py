@@ -3,10 +3,11 @@
 Claude Code runs this each time the agent is about to stop (see
 ``.claude/settings.json``). If files changed since the checks last passed, it
 runs ``scripts/check.sh --static`` (ruff, the wording and data-file checks, the
-type check) and, when a check fails, sends the agent back to fix it with the end
-of the output. The unit tests are not run here: the agent runs those that cover
-its change while it works, and the ``verify`` skill runs all of them once before
-a push. That list and the GPU checks are still needed before a push.
+type check) and, when a check fails, sends the agent back to fix it with the
+output of each check that failed; the log keeps the output of all of them. The
+unit tests are not run here: the agent runs those that cover its change while it
+works, and the ``verify`` skill runs all of them once before a push. That list
+and the GPU checks are still needed before a push.
 
 Rules that keep it from getting in the way:
 
@@ -31,7 +32,8 @@ Rules that keep it from getting in the way:
   environment (``CLAUDE_CODE_REMOTE``), and not when the person sets
   ``SYNTHDATA_SKIP_STOP_CHECK=1`` before starting Claude Code.
 
-Standard library only. ``tests/unit/test_agent_hooks.py`` checks the logic.
+Standard library only. ``tests/unit/test_agent_hooks.py`` checks the logic and
+``tests/unit/test_stop_check_output.py`` what a failure shows.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,11 +49,12 @@ import tempfile
 from pathlib import Path
 
 MAX_BLOCKS = 3
-TAIL_LINES = 60
+TAIL_LINES = 60  # of the log in a message, shared by the checks that failed
 STATE_FILE = "claude-stop-check.json"
 LOG_FILE = "claude-stop-check.log"
 LOCK_FILE = "claude-stop-check.lock"
 MAX_SESSIONS = 50  # session starts remembered per checkout
+TY_WARNING = re.compile(r"\S.*:\d+:\d+: warning\[")  # as `ty --output-format concise` prints it
 
 
 def _run_git(checkout: Path, *args: str, env: dict[str, str] | None = None) -> tuple[bool, str]:
@@ -171,8 +175,9 @@ def load_state(path: Path) -> dict:
 def run_checks(checkout: Path, log: Path) -> bool:
     """Run ``scripts/check.sh --static`` in ``checkout``; True when every check passes."""
     # The environment is used as it is: a hook must not reinstall packages in
-    # the middle of a session.
-    env = {**os.environ, "UV_NO_SYNC": "1"}
+    # the middle of a session. One line per type-check finding, so that
+    # `failure_output` can tell errors from warnings.
+    env = {**os.environ, "UV_NO_SYNC": "1", "TY_OUTPUT_FORMAT": "concise"}
     with log.open("w", encoding="utf-8") as handle:
         result = subprocess.run(
             ["bash", "scripts/check.sh", "--static"],
@@ -183,6 +188,44 @@ def run_checks(checkout: Path, log: Path) -> bool:
             check=False,
         )
     return result.returncode == 0
+
+
+def failure_output(log_text: str) -> str:
+    """The part of a ``scripts/check.sh`` log that says what to fix.
+
+    Each check that failed gets an equal share of ``TAIL_LINES``, from its first
+    line on. Type-check warnings are left out: they do not fail the check, and
+    there are hundreds. Every cut is stated. A log that does not name its failed
+    checks (the script broke off) is shown by its last lines.
+    """
+    lines = log_text.splitlines()
+    plain_tail = "\n".join(lines[-TAIL_LINES:])
+    summary = next((line for line in reversed(lines) if line.startswith("== FAILED: ")), "")
+    failed = summary.removeprefix("== FAILED: ").split(",") if summary else []
+    sections: dict[str, list[str]] = {}
+    current: list[str] = []
+    for line in lines:
+        name = line.removeprefix("== ")
+        if name != line and name in failed and name not in sections:
+            current = sections[name] = []
+        elif name != line and not line.endswith("="):  # the next check; "== ... ==" is pytest's
+            current = []
+        else:
+            current.append(line)
+    if not failed or set(sections) != set(failed):
+        return plain_tail
+    share = TAIL_LINES // len(failed)
+    parts = [summary]
+    for name, output in sections.items():
+        kept = [line for line in output if not TY_WARNING.match(line)]
+        parts += [f"== {name}", *kept[:share]]
+        if len(kept) > share:
+            parts.append(f"({len(kept) - share} more lines in the log)")
+        if len(kept) < len(output):
+            parts.append(
+                f"({len(output) - len(kept)} warnings left out, they do not fail the check)"
+            )
+    return "\n".join(parts)
 
 
 def review(checkout: Path, new_turn: bool, runner=run_checks, session: str = "") -> tuple[str, str]:
@@ -225,8 +268,7 @@ def _review_locked(
     if runner(checkout, log):
         _save_state(state_path, {"passed": tree, "starts": state.get("starts") or {}})
         return "ok", ""
-    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
-    tail = "\n".join(lines[-TAIL_LINES:])
+    output = failure_output(log.read_text(encoding="utf-8", errors="replace"))
     state["failed"] = tree
     if blocks >= MAX_BLOCKS:
         state["blocks"] = blocks
@@ -241,7 +283,7 @@ def _review_locked(
         f"scripts/check.sh --static fails in {checkout}. Fix the cause (do not skip, mark or loosen a "
         "test to get a pass; a test that is itself wrong may be corrected, with the reason "
         "stated), then finish. If the failure is not caused by your change, say so and stop.\n"
-        f"Last lines of the output (full log: {log}):\n{tail}"
+        f"What failed (full log: {log}):\n{output}"
     )
 
 
