@@ -4,6 +4,21 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.53.2 (2026-12-22)
+
+Real rows no longer reach the system temp folder, shared memory or the home folder. **If you ran an earlier version on sensitive data, look for the copies it left and delete them**: the user manual, section "Where temporary files go", has the commands. No config key, metric value or rank changes, and no new experiment id or golden re-record is needed.
+
+### Fixed
+
+- **TabularARGN left a copy of its training rows in the home folder after every fit.** Its library loads the rows with Hugging Face `datasets`, which copies them to `~/.cache/huggingface/datasets/parquet/` and never removes them, also after a run that finished. The columns had code names and the numbers were split into digits, but the values can be read back. The copy now goes to the data folder's `scratch/` and is removed with the fit.
+- **Temporary files with real rows went to `/tmp` and `/dev/shm`.** TabularARGN kept its working folder in `/tmp`, joblib put arrays over 1 MB in `/dev/shm`, and the pipeline's worker processes returned their results through `/tmp`. They were removed at the end, but a killed run left them. Every command now sends the temporary files of its whole process tree to `<data_dir>/data_v_<version>/scratch/`, readable by your user only, before it reads the first row. The next command on the same data removes what a killed run left there.
+- A leftover scratch folder is recognized also when its process number has been given to another process since, which is common in containers.
+- `synthdata-export` treated the settings files of the per-class SynthEval passes (`syntheval_ovr_<class>_preset.json`, `syntheval_binary_target_preset.json`) as real rows, because they had no sensitivity rule. They hold the same fixed metric settings as `syntheval_preset.json` and now have its tier, `aggregate`.
+
+### Changed
+
+- Commands override `TMPDIR` for themselves, and the data folder needs room for the temporary files. If it is not writable, a command stops instead of using the system temp folder. The table that shares out the GPUs stays in the system temp folder only when the data folder is on a network drive; it holds no data.
+
 ## 0.53.1 (2026-12-22)
 
 A finished run no longer leaves defunct ("zombie") processes behind in a container. Nothing else changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.

@@ -48,6 +48,34 @@ THREAD_LIMITS = {
 }
 
 
+#: The environment as it was before any test ran. Loading a dataset in this
+#: process points its temporary files at that dataset's folder
+#: (``synthdata.scratch``), which must not reach another run.
+BASE_ENV = dict(os.environ)
+WRITE_AUDIT = Path(__file__).parent / "write_audit"
+
+
+def stage_env(root: Path) -> dict[str, str]:
+    """The environment of a pipeline process of the run in ``root``.
+
+    ``<root>/system_temp`` stands in for the system temp folder, and every file
+    created outside ``root`` is logged (``write_audit/sitecustomize.py``) for
+    ``test_files_stay_inside.py``.
+    """
+    system_temp = root / "system_temp"
+    system_temp.mkdir(exist_ok=True)
+    python_path = [str(WRITE_AUDIT), *filter(None, [BASE_ENV.get("PYTHONPATH")])]
+    return {
+        **BASE_ENV,
+        **THREAD_LIMITS,
+        "MPLBACKEND": "Agg",
+        **dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(system_temp)),
+        "PYTHONPATH": os.pathsep.join(python_path),
+        "SYNTHDATA_WRITE_AUDIT": str(root / "write_audit.log"),
+        "SYNTHDATA_WRITE_AUDIT_ROOT": str(root),
+    }
+
+
 def _deep_merge(base: dict, overrides: dict) -> dict:
     merged = copy.deepcopy(base)
     for key, value in overrides.items():
@@ -93,7 +121,6 @@ class PipelineRun:
     def run_module(self, module: str, *args: str, name: str | None = None):
         """Run a command module with this run's config; its log is kept under ``name``."""
         stage = name or module
-        env = {**os.environ, **THREAD_LIMITS, "MPLBACKEND": "Agg"}
         result = subprocess.run(
             [
                 sys.executable,
@@ -104,7 +131,7 @@ class PipelineRun:
                 *args,
             ],
             cwd=self.cwd,
-            env=env,
+            env=stage_env(self.root),
             capture_output=True,
             text=True,
             timeout=STAGE_TIMEOUT_SECONDS,
@@ -376,7 +403,7 @@ def run_planted_case(run: PipelineRun, case: str):
             str(result_path),
         ],
         cwd=REPO_ROOT,
-        env={**os.environ, **THREAD_LIMITS, "MPLBACKEND": "Agg"},
+        env=stage_env(run.root),
         capture_output=True,
         text=True,
         timeout=STAGE_TIMEOUT_SECONDS,

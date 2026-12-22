@@ -26,6 +26,7 @@ import pandas as pd
 from sklearn.model_selection import StratifiedGroupKFold
 
 from synthdata.config import Config, split_fold_count
+from synthdata.scratch import confine_temp_files
 from synthdata.utils import ensure_dir, get_logger, git_commit, versioned_write
 
 logger = get_logger(__name__)
@@ -1221,6 +1222,8 @@ def load_dataset(cfg: Config) -> Dataset:
     data_dir_base = Path(cfg.data.data_dir)
     data_version_scope = f"data_v_{cfg.data.version}" if cfg.data.version else "data_v_unversioned"
     data_dir = ensure_dir(data_dir_base / data_version_scope)
+    # Before any row is read, so that no library can put rows outside the data folder.
+    confine_temp_files(data_dir)
 
     if cfg.data.source == "uci":
         df, variable_types = _load_uci(cfg, data_dir)
