@@ -688,3 +688,51 @@ def test_datasets_left_out_of_the_ranking_get_their_own_labelled_table():
     assert "### Scored but not ranked" in text and "not comparable" in text
     assert "| small | 2 | 60 to 70 | 100 | 0.600 |" in text
     assert _unranked_lines(None, table) == [] and _unranked_lines(unranked.head(0), table) == []
+
+
+def test_detail_is_folded_and_headings_stay_outside(make_config, make_dataset):
+    tstr = pd.DataFrame(
+        {
+            name: [0.5, 0.6]
+            for name in ("tstr_macro_auprc", "tstr_macro_f1", "f1_rare", "tsts_kappa")
+        },
+        index=pd.Index(["model_a", "model_b"], name="model"),
+    )
+    text = build_evaluation_report(
+        make_config(), make_dataset(), _combined_table(), {"tstr_table": tstr}
+    )
+    depth, visible = 0, []
+    for line in text.splitlines():
+        if line in ("<details>", "</details>"):
+            depth += 1 if line == "<details>" else -1
+            assert depth in (0, 1)  # balanced, never nested
+            continue
+        if depth:
+            assert not line.startswith("#")  # a folded heading would break anchors
+        else:
+            visible.append(line)
+    assert depth == 0
+    shown = "\n".join(visible)
+    # The main TSTR scores are in view; the other columns are folded, not dropped.
+    assert "tstr_macro_auprc" in shown and "tsts_kappa" not in shown
+    assert "tsts_kappa" in text
+    assert "Recommended model: `model_a`" in shown
+
+
+def test_check_warnings_are_grouped_and_their_values_kept(make_config, make_dataset):
+    checks = pd.DataFrame(
+        {
+            "check": ["columns_match", "columns_match"],
+            "model": ["model_a", "model_b"],
+            "status": ["warn", "warn"],
+            "value": [3.0, 4.0],
+            "limit": [0.0, 0.0],
+            "detail": ["", ""],
+        }
+    )
+    text = build_evaluation_report(
+        make_config(), make_dataset(), _combined_table(), {"checks": checks}
+    )
+    glance = _section(text, "1. At a glance")
+    assert "- Check `columns_match` warns on `model_a`, `model_b`." in glance
+    assert "`columns_match` on `model_b`: 4 (limit 0)." in glance

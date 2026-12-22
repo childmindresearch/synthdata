@@ -4,6 +4,21 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.55.0 (2026-12-22)
+
+`report.md` is easier to digest. No metric, score, rank, config key or output file changes, so no new experiment id or golden re-record is needed. Run `synthdata-plot` on a finished run to rewrite its report; the earlier one moves to `superseded/`.
+
+### Changed
+
+- **Each section of the report opens on its answer.** Explanations, secondary tables, most figures and the file index are in collapsed blocks. Nothing is removed from the file.
+- A table at the top says which question each section answers.
+- "At a glance" compares the recommended model, the models tied with it and the two baselines in one table, and groups the output-check warnings by check. Run details are collapsed.
+- The holdout TSTR table shows the main scores first; per-class scores, TSTS and the transfer gap are one click away.
+
+### Added
+
+- The privacy section explains what each Anonymeter attack assumes, does and counts as success.
+
 ## 0.54.0 (2026-12-22)
 
 The plots are easier to read, and a new figure shows which features predictive models rely on. No metric value changes. No score or rank changes either, unless `evaluation.primary_metrics` lists one of the `priv_loss_*` metrics, which no shipped config does (see Fixed). A new experiment id or golden re-record is not needed. To redraw the plots of a finished run, run `synthdata-plot` on it; the earlier figures move to `superseded/`. Run `uv sync` first: there is one new dependency, `adjustText`, which keeps the model names on a plot from covering each other.
