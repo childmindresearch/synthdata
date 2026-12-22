@@ -1,5 +1,6 @@
 """Evaluation figures: interactive rank trade-offs and log-disparity reports."""
 
+from itertools import combinations
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -7,7 +8,12 @@ import pandas as pd
 
 from synthdata.config import Config
 from synthdata.evaluation.catalog import METRIC_TYPES
-from synthdata.plotting import save_matplotlib_figure, save_plotly_figure
+from synthdata.plotting import (
+    save_matplotlib_figure,
+    save_plotly_figure,
+    shorten_label,
+    wrapped_title,
+)
 from synthdata.utils import get_logger, model_sort_key, split_replicate_name
 
 logger = get_logger(__name__)
@@ -23,6 +29,132 @@ def _base_model(name: str) -> str:
     return name[: -len("_hpo")] if name.endswith("_hpo") else name
 
 
+#: Score columns of the ranked table: ``("__all__", <dimension>, "rank")``.
+def _score_key(dim: str) -> tuple:
+    return ("__all__", dim, "rank")
+
+
+#: Marker of each kind of dataset, the same in the 2D and 3D trade-offs and
+#: the metric overviews: (matplotlib marker, plotly symbol, legend text).
+_KINDS = {
+    "untuned": ("o", "circle", "Model, library defaults"),
+    "tuned": ("D", "diamond", "Model tuned by HPO"),
+    "baseline": ("s", "square", "Baseline (reference)"),
+}
+_BASELINE_COLOR = "#8a8a8a"
+#: Light to dark blue for the overall score. The lightest steps of the
+#: matplotlib ramp are cut off: they vanish on a white page.
+_SCORE_COLORS = ("#9dc8f7", "#519ced", "#2370cd", "#0e3d7e")
+
+
+def _kind(model: str) -> str:
+    from synthdata.evaluation.baselines import is_baseline
+
+    return "baseline" if is_baseline(model) else "tuned" if _is_hpo(model) else "untuned"
+
+
+def _score_colormap():
+    from matplotlib.colors import LinearSegmentedColormap
+
+    return LinearSegmentedColormap.from_list("overall_score", _SCORE_COLORS)
+
+
+def score_summary(combined: pd.DataFrame, front_keys: list | None = None) -> pd.DataFrame:
+    """One row per model (seed replicates folded) with what the trade-off
+    plots draw: for every score of the ranked table the mean over seeds and
+    its 95% interval (``<dim>``, ``<dim>_low``, ``<dim>_high``), ``kind``
+    (a key of :data:`_KINDS`), ``base`` (the generator, without ``_hpo``) and
+    ``on_front``: whether no other candidate beats it on all ``front_keys``
+    (synthdata.evaluation.primary.pareto_front; baselines are not candidates).
+    """
+    from synthdata.evaluation.combine import mean_and_interval
+    from synthdata.evaluation.primary import pareto_front
+
+    dims = [d for d in ("overall", *METRIC_TYPES) if _score_key(d) in combined.columns]
+    groups = pd.Series(
+        [split_replicate_name(name)[0] for name in combined.index], index=combined.index
+    )
+    rows = {}
+    by_model = groups.groupby(groups, sort=False).groups
+    for model in sorted(by_model, key=lambda m: model_sort_key(str(m))):
+        row: dict = {"kind": _kind(str(model)), "base": _base_model(str(model))}
+        for dim in dims:
+            values = pd.to_numeric(combined.loc[by_model[model], _score_key(dim)], errors="coerce")
+            row[dim], row[f"{dim}_low"], row[f"{dim}_high"] = mean_and_interval(values, 0.95)
+        rows[str(model)] = row
+    table = pd.DataFrame.from_dict(rows, orient="index")
+    table["on_front"] = False
+    front_dims = [key[1] for key in front_keys or []]
+    candidates = table[table["kind"] != "baseline"]
+    if front_dims and len(candidates):
+        front = pareto_front(candidates[front_dims].astype(float))
+        table.loc[front.index, "on_front"] = front.astype(bool)
+    return table
+
+
+def zoom_box(x: pd.Series, y: pd.Series) -> tuple | None:
+    """``(x_low, x_high, y_low, y_high)`` of the crowded part of a scatter
+    plot, or None when a second, enlarged panel would show little more.
+
+    The crowded part holds the points inside Tukey's fences (quartiles plus
+    or minus 1.5 interquartile ranges) on both axes. It is worth a panel when
+    some point lies outside it and it covers less than half of the area that
+    all points span. Every point is drawn in the full panel either way.
+    """
+    points = pd.DataFrame({"x": x, "y": y}).dropna()
+    if len(points) < 6:
+        return None
+    low, high = points.quantile(0.25), points.quantile(0.75)
+    fence = 1.5 * (high - low)
+    inside = points[((points >= low - fence) & (points <= high + fence)).all(axis=1)]
+    span, crowded = points.max() - points.min(), inside.max() - inside.min()
+    if len(inside) == len(points) or (span <= 0).any():
+        return None
+    if (crowded / span).prod() >= 0.5:
+        return None
+    pad = (crowded * 0.12).clip(lower=0.01)
+    return (
+        inside["x"].min() - pad["x"],
+        inside["x"].max() + pad["x"],
+        inside["y"].min() - pad["y"],
+        inside["y"].max() + pad["y"],
+    )
+
+
+def _place_labels(ax, table: pd.DataFrame, x: str, y: str) -> None:
+    """Name every row of ``table`` at its point, moved apart where names would overlap."""
+    from adjustText import adjust_text
+    from matplotlib.patheffects import withStroke
+
+    texts = [
+        ax.text(
+            row[x],
+            row[y],
+            str(model),
+            fontsize=8.5,
+            fontweight="bold" if row["on_front"] else "normal",
+            color="#555555" if row["kind"] == "baseline" else "#191919",
+            zorder=6,
+            path_effects=[withStroke(linewidth=2.5, foreground="white")],
+        )
+        for model, row in table.iterrows()
+    ]
+    if texts:
+        # A fixed number of steps, not the default time limit: with that
+        # the same scores would give another picture on a busy machine.
+        adjust_text(
+            texts,
+            x=table[x].to_numpy(dtype=float),
+            y=table[y].to_numpy(dtype=float),
+            ax=ax,
+            iter_lim=400,
+            expand=(1.1, 1.6),
+            force_text=(0.3, 0.5),
+            force_static=(0.3, 0.6),
+            arrowprops={"arrowstyle": "-", "color": "#999999", "lw": 0.6},
+        )
+
+
 def plot_rank_tradeoff(
     combined: pd.DataFrame,
     x_key: tuple,
@@ -30,391 +162,434 @@ def plot_rank_tradeoff(
     x_label: str,
     y_label: str,
     title: str,
-    pareto: bool = False,
     front_keys: list | None = None,
 ):
-    """Build a two-dimensional rank trade-off scatter plot.
+    """Build a two-dimensional score trade-off scatter plot.
 
-    ``pareto`` draws the front of the non-baseline models: those no other
-    model beats on both axes (synthdata.evaluation.primary.pareto_front).
-    ``front_keys`` (score columns, the two axes among them) marks the front
-    over those dimensions instead: a model on it gets a black ring, since a
-    front over three scores is not a line in two of them.
+    One named point per model at its mean over seed replicates, with 95%
+    interval bars when it has two or more. The shape says whether the model
+    was tuned (diamond) or not (circle), a line joins a tuned model to its
+    untuned version, and the shade is the overall score. Baselines are grey
+    squares. Names in bold are on the Pareto front over ``front_keys`` (the
+    candidates no other candidate beats on all those scores). Both scores are
+    higher-is-better, so the top-right corner is best.
 
-    One labelled point per model: the mean over its seed replicates, with
-    95% interval bars on both axes when it has two or more. Single seeds are
-    small faint dots behind it, unlabelled. HPO-tuned variants are diamonds,
-    regular ones circles; variants of one base model share a color. Both
-    ranks are higher-is-better, so the top-right corner is best.
+    When most models crowd one part of the plot, a second panel enlarges it
+    (:func:`zoom_box`) and each model is named in one panel only.
     """
     from matplotlib.lines import Line2D
+    from matplotlib.patches import Rectangle
 
-    from synthdata.evaluation.combine import mean_and_interval
+    x, y = x_key[1], y_key[1]
+    table = score_summary(combined, front_keys)
+    unscored = [str(m) for m in table.index[table[[x, y]].isna().any(axis=1)]]
+    table = table.drop(index=unscored)
+    box = zoom_box(table[x], table[y])
 
-    groups = pd.Series(
-        [split_replicate_name(name)[0] for name in combined.index], index=combined.index
+    fig, axes = plt.subplots(
+        1, 2 if box else 1, figsize=(15 if box else 11, 7), squeeze=False, layout="constrained"
     )
-    base_models = sorted({_base_model(model) for model in groups.unique()})
-    # tab20 has 20 colors; reuse them rather than fail when a run has more generators.
-    colors = plt.get_cmap("tab20").colors  # ty: ignore[missing-attribute]
-    palette = {base: colors[i % len(colors)] for i, base in enumerate(base_models)}
+    panels = list(axes.flat)
+    # The scale covers the models' own overall scores, so its ends are in use.
+    has_overall = "overall" in table and table["overall"].notna().any()
+    candidates = table[table["kind"] != "baseline"]
+    shades = None
+    if has_overall and len(candidates):
+        low, high = candidates["overall"].min(), candidates["overall"].max()
+        shades = plt.Normalize(low, high if high > low else low + 1e-9)
+    cmap = _score_colormap()
 
-    fig, ax = plt.subplots(figsize=(11, 7))
-    any_interval = False
-    means: dict = {}
-    front_means: dict = {}
-    by_model = groups.groupby(groups, sort=False).groups
-    for model in sorted(by_model, key=lambda m: model_sort_key(str(m))):
-        names = by_model[model]
-        is_hpo = _is_hpo(str(model))
-        color = palette[_base_model(str(model))]
-        xs = pd.to_numeric(combined.loc[names, x_key], errors="coerce")
-        ys = pd.to_numeric(combined.loc[names, y_key], errors="coerce")
-        x_mean, x_low, x_high = mean_and_interval(xs, 0.95)
-        y_mean, y_low, y_high = mean_and_interval(ys, 0.95)
-        if len(names) > 1:
-            ax.scatter(xs, ys, s=18, color=color, alpha=0.35, linewidths=0, zorder=2)
-        if pd.notna(x_low):
-            any_interval = True
-            ax.errorbar(
-                x_mean,
-                y_mean,
-                xerr=[[x_mean - x_low], [x_high - x_mean]],
-                yerr=[[y_mean - y_low], [y_high - y_mean]],
-                fmt="none",
-                ecolor=color,
-                elinewidth=1.2,
-                alpha=0.8,
-                zorder=3,
-            )
-        means[str(model)] = (x_mean, y_mean)
-        if front_keys:
-            front_means[str(model)] = [
-                pd.to_numeric(combined.loc[names, key], errors="coerce").mean()
-                for key in front_keys
-            ]
-        ax.scatter(
-            x_mean,
-            y_mean,
-            s=130,
-            marker="D" if is_hpo else "o",
-            color=color,
-            alpha=0.9,
-            edgecolors="black" if is_hpo else "white",
-            linewidths=1.2 if is_hpo else 0.8,
-            zorder=4,
-        )
-        ax.annotate(
-            str(model),
-            (x_mean, y_mean),
-            xytext=(7, 6),
-            textcoords="offset points",
-            fontsize=8,
-            zorder=5,
-        )
+    def color(row):
+        if row["kind"] == "baseline":
+            return _BASELINE_COLOR
+        return cmap(shades(row["overall"])) if shades is not None else _SCORE_COLORS[2]
 
-    # Anchored scores can leave [0, 1] (worse than a baseline, or better than
-    # the train copy), so the axes widen to show every point.
-    xs_all = [x for x, _ in means.values() if pd.notna(x)]
-    ys_all = [y for _, y in means.values() if pd.notna(y)]
-    ax.set_xlim(min([-0.03, *(x - 0.05 for x in xs_all)]), max([1.05, *(x + 0.05 for x in xs_all)]))
-    ax.set_ylim(min([-0.03, *(y - 0.05 for y in ys_all)]), max([1.05, *(y + 0.05 for y in ys_all)]))
-    front_handle = None
-    if front_keys:
-        from synthdata.evaluation.baselines import is_baseline
-        from synthdata.evaluation.primary import pareto_front
-
-        candidates = {m: v for m, v in front_means.items() if not is_baseline(m)}
-        if candidates:
-            table = pd.DataFrame.from_dict(candidates, orient="index")
-            on_front = [m for m, keep in pareto_front(table).items() if keep]
+    any_interval = any_pair = False
+    for ax in panels:
+        for model, row in table.iterrows():
+            shade = color(row)
+            if pd.notna(row[f"{x}_low"]) and pd.notna(row[f"{y}_low"]):
+                any_interval = True
+                ax.errorbar(
+                    row[x],
+                    row[y],
+                    xerr=[[row[x] - row[f"{x}_low"]], [row[f"{x}_high"] - row[x]]],
+                    yerr=[[row[y] - row[f"{y}_low"]], [row[f"{y}_high"] - row[y]]],
+                    fmt="none",
+                    ecolor=shade,
+                    elinewidth=0.9,
+                    alpha=0.35,
+                    zorder=2,
+                )
+            untuned = row["base"]
+            if row["kind"] == "tuned" and untuned in table.index:
+                any_pair = True
+                ax.plot(
+                    [table.loc[untuned, x], row[x]],
+                    [table.loc[untuned, y], row[y]],
+                    color="#666666",
+                    lw=1.0,
+                    ls=":",
+                    zorder=3,
+                )
             ax.scatter(
-                [means[m][0] for m in on_front],
-                [means[m][1] for m in on_front],
-                s=330,
-                facecolors="none",
-                edgecolors="black",
-                linewidths=1.4,
-                zorder=3.5,
+                row[x],
+                row[y],
+                s=95 if row["kind"] == "untuned" else 80,
+                marker=_KINDS[row["kind"]][0],
+                color=[shade],
+                edgecolors="white",
+                linewidths=1.0,
+                zorder=4,
+                label=str(model),
             )
-            names = ", ".join(str(key[1]) for key in front_keys)
-            front_handle = Line2D(
-                [0],
-                [0],
-                linestyle="None",
-                marker="o",
-                markersize=13,
-                markerfacecolor="none",
-                markeredgecolor="black",
-                label=f"On the Pareto front ({names}; candidates)",
-            )
-    elif pareto:
-        from synthdata.evaluation.baselines import is_baseline
-        from synthdata.evaluation.primary import pareto_front
+        ax.set_xlabel(f"{x_label} (higher is better →)", fontsize=11)
+        ax.set_ylabel(f"{y_label} (higher is better →)", fontsize=11)
+        ax.grid(True, color="#e6e6e6", lw=0.8)
+        ax.set_axisbelow(True)
+        ax.spines[["top", "right"]].set_visible(False)
 
-        candidates = {m: v for m, v in means.items() if not is_baseline(m)}
-        if candidates:
-            table = pd.DataFrame(candidates, index=["x", "y"]).T
-            on_front = table[pareto_front(table[["x", "y"]])].sort_values("x")
-            ax.plot(
-                on_front["x"],
-                on_front["y"],
-                linestyle="--",
-                color="black",
-                lw=1.2,
-                drawstyle="steps-post" if len(on_front) > 1 else "default",
-                zorder=1,
+    # The full panel covers every point and its whole interval, so no bar is
+    # cut off without a sign.
+    full = panels[0]
+    for dim, limit in ((x, full.set_xlim), (y, full.set_ylim)):
+        ends = table[[dim, f"{dim}_low", f"{dim}_high"]].to_numpy(dtype=float)
+        ends = ends[~pd.isna(ends)]
+        if len(ends):
+            low, high = min(0.0, ends.min()), max(1.0, ends.max())
+            limit(low - 0.05 * (high - low), high + 0.05 * (high - low))
+    # Anchored scores: 0 is the marginals baseline, 1 the reference level.
+    for value in (0.0, 1.0):
+        full.axvline(value, color="#bdbdbd", lw=0.9, zorder=1)
+        full.axhline(value, color="#bdbdbd", lw=0.9, zorder=1)
+    if box is not None:
+        x_low, x_high, y_low, y_high = box
+        # Room for the whole outline of the box.
+        full.set_xlim(min(full.get_xlim()[0], x_low - 0.02), max(full.get_xlim()[1], x_high + 0.02))
+        full.set_ylim(min(full.get_ylim()[0], y_low - 0.02), max(full.get_ylim()[1], y_high + 0.02))
+        zoomed = panels[1]
+        zoomed.set_xlim(x_low, x_high)
+        zoomed.set_ylim(y_low, y_high)
+        inside = table[x].between(x_low, x_high) & table[y].between(y_low, y_high)
+        full.add_patch(
+            Rectangle(
+                (x_low, y_low),
+                x_high - x_low,
+                y_high - y_low,
+                facecolor="none",
+                edgecolor="#191919",
+                lw=1.0,
+                zorder=5,
             )
-            front_handle = Line2D(
-                [0], [0], color="black", lw=1.2, linestyle="--", label="Pareto front (candidates)"
-            )
-    ax.annotate(
-        "better",
-        xy=(0.97, 0.97),
-        xytext=(0.88, 0.88),
-        xycoords="axes fraction",
-        textcoords="axes fraction",
-        fontsize=9,
-        color="#2e8b57",
-        ha="center",
-        arrowprops={"arrowstyle": "->", "color": "#2e8b57"},
-    )
-    ax.set_xlabel(f"{x_label} (higher is better)", fontsize=12)
-    ax.set_ylabel(f"{y_label} (higher is better)", fontsize=12)
-    ax.set_title(title, fontsize=14, fontweight="bold")
-    ax.grid(True, alpha=0.3)
+        )
+        full.set_title("All models (the box is enlarged on the right)", fontsize=11)
+        zoomed.set_title("Enlarged: bars may run past the panel", fontsize=11)
+    fig.suptitle(title, fontsize=14, fontweight="bold")
+
+    grey = {"linestyle": "none", "color": "#666666", "markersize": 8, "markeredgecolor": "white"}
     handles = [
-        Line2D(
-            [0],
-            [0],
-            marker="o",
-            linestyle="none",
-            color="grey",
-            markersize=9,
-            markeredgecolor="white",
-            label="Model (mean over seeds)",
-        ),
+        Line2D([0], [0], marker=marker, label=text, **grey)
+        for kind, (marker, _, text) in _KINDS.items()
+        if (table["kind"] == kind).any()
     ]
-    if any(_is_hpo(str(m)) for m in groups.unique()):
+    if any_pair:
         handles.append(
-            Line2D(
-                [0],
-                [0],
-                marker="D",
-                linestyle="none",
-                color="grey",
-                markersize=9,
-                markeredgecolor="black",
-                label="HPO-tuned model",
-            )
+            Line2D([0], [0], color="#666666", lw=1.0, ls=":", label="Same model, untuned to tuned")
         )
     if any_interval:
-        handles += [
-            Line2D(
-                [0],
-                [0],
-                marker="o",
-                linestyle="none",
-                color="grey",
-                alpha=0.35,
-                markersize=5,
-                label="One seed",
-            ),
-            Line2D([0], [0], color="grey", lw=1.2, label="95% interval over seeds"),
-        ]
-    if front_handle is not None:
-        handles.append(front_handle)
-    ax.legend(handles=handles, loc="lower left", fontsize=8)
-    fig.tight_layout()
+        handles.append(
+            Line2D([0], [0], color="#666666", lw=0.9, alpha=0.5, label="95% interval over seeds")
+        )
+    if table["on_front"].any():
+        names = ", ".join(str(key[1]) for key in front_keys or [])
+        handles.append(
+            Line2D([], [], linestyle="none", label=f"Bold name: on the Pareto front ({names})")
+        )
+    # Below the axes, where it cannot cover a point.
+    fig.legend(handles=handles, loc="outside lower center", ncols=3, fontsize=9, frameon=False)
+    if shades is not None:
+        bar = fig.colorbar(
+            plt.cm.ScalarMappable(norm=shades, cmap=cmap), ax=panels, fraction=0.03, pad=0.01
+        )
+        bar.set_label("Overall score")
+        bar.ax.spines[:].set_visible(False)
+    if unscored:
+        full.annotate(
+            f"Not shown, a score is missing: {', '.join(unscored)}",
+            (0, 1.005),
+            xycoords="axes fraction",
+            fontsize=8,
+            va="bottom",
+        )
+    # Names last: they are placed by the final size of the axes.
+    fig.canvas.draw()
+    fig.set_layout_engine("none")
+    if box is not None:
+        _place_labels(full, table[~inside], x, y)
+        _place_labels(panels[1], table[inside], x, y)
+    else:
+        _place_labels(full, table, x, y)
     return fig
 
 
-#: Axes of the interactive 3D plot: the Pareto front's dimensions, or the
-#: three scores a table without a fidelity score has.
-_TRADEOFF_3D_DIMS = (("fidelity", "utility", "privacy"), ("utility", "privacy", "fairness"))
-
-
-def tradeoff_3d_dims(combined: pd.DataFrame) -> tuple:
-    """The first of :data:`_TRADEOFF_3D_DIMS` ``combined`` has every score of
-    (the first one when it has neither, so the caller can name what is missing)."""
-    for dims in _TRADEOFF_3D_DIMS:
-        if all(("__all__", d, "rank") in combined.columns for d in dims):
-            return dims
-    return _TRADEOFF_3D_DIMS[0]
+def tradeoff_triples(combined: pd.DataFrame) -> list[tuple]:
+    """Every combination of three dimensions ``combined`` has scores of, in
+    the order of ``METRIC_TYPES``: four for a run with all four dimensions."""
+    present = [
+        d
+        for d in METRIC_TYPES
+        if _score_key(d) in combined.columns
+        and pd.to_numeric(combined[_score_key(d)], errors="coerce").notna().any()
+    ]
+    return list(combinations(present, 3))
 
 
 def plot_rank_tradeoff_3d(combined: pd.DataFrame):
-    """Build an interactive scatter plot of three scores: fidelity, utility
-    and privacy (the Pareto front's dimensions), or utility, privacy and
-    fairness for a table without a fidelity score.
+    """Build one interactive 3D scatter plot with a button per combination of
+    three dimensions (:func:`tradeoff_triples`).
 
-    HPO-tuned variants are diamonds; regular variants are circles. All
-    variants use the same marker size, and each base model's variants share a
-    color.
+    Points, shapes and shades mean the same as in :func:`plot_rank_tradeoff`:
+    one point per model at its mean over seeds, shade by overall score, grey
+    baselines, a line from a tuned model to its untuned version. Single seeds
+    are small dots. Hover shows every score of a point, including the
+    dimension that is not on an axis; a click on a legend entry hides that
+    kind of point, and a second row of buttons picks which models are named.
+    A model without one of the three scores is left out of that view and
+    named under the title.
     """
     import plotly.graph_objects as go
 
-    rank_keys = {d.title(): ("__all__", d, "rank") for d in tradeoff_3d_dims(combined)}
-    x_name, y_name, z_name = rank_keys
-    missing_keys = [key for key in rank_keys.values() if key not in combined.columns]
-    if missing_keys:
-        raise ValueError(f"Cannot plot 3D rank trade-off; missing rank columns: {missing_keys}")
+    from synthdata.evaluation.primary import pareto_dims
 
-    models = list(combined.index)
-    base_models = sorted({_base_model(model) for model in models})
-    palette = {
-        base: f"hsl({index * 360 / max(len(base_models), 1):.0f}, 58%, 48%)"
-        for index, base in enumerate(base_models)
-    }
-    fig = go.Figure()
-    for model in models:
-        ranks = [combined.loc[model, key] for key in rank_keys.values()]
-        if pd.isna(ranks).any():
-            raise ValueError(f"Cannot plot 3D rank trade-off; {model} has missing ranks: {ranks}")
-    # One labelled point per model at its mean over seeds; single seeds are
-    # small unlabelled points (hover shows their name).
-    groups = pd.Series([split_replicate_name(m)[0] for m in models], index=models)
-    replicated = groups.duplicated(keep=False)
-    for model in [m for m in models if replicated[m]]:
-        ranks = [combined.loc[model, key] for key in rank_keys.values()]
-        fig.add_trace(
-            go.Scatter3d(
-                x=[ranks[0]],
-                y=[ranks[1]],
-                z=[ranks[2]],
-                mode="markers",
-                showlegend=False,
-                marker={"size": 3, "color": palette[_base_model(model)], "opacity": 0.4},
-                hovertemplate=(
-                    f"{model}<br>{x_name} score: %{{x:.3f}}<br>"
-                    f"{y_name} score: %{{y:.3f}}<br>{z_name} score: %{{z:.3f}}<extra></extra>"
-                ),
-            )
-        )
-    by_model = groups.groupby(groups, sort=False).groups
-    for model in sorted(by_model, key=lambda m: model_sort_key(str(m))):
-        names = by_model[model]
-        is_hpo = _is_hpo(str(model))
-        ranks = [float(combined.loc[names, key].astype(float).mean()) for key in rank_keys.values()]
-        base = _base_model(str(model))
-        fig.add_trace(
-            go.Scatter3d(
-                x=[ranks[0]],
-                y=[ranks[1]],
-                z=[ranks[2]],
-                mode="markers+text",
-                name=str(model),
-                showlegend=False,
-                text=[str(model)],
-                textposition="top center",
-                marker={
-                    "size": 8,
-                    "symbol": "diamond" if is_hpo else "circle",
-                    "color": palette[base],
-                    "line": {"color": "black" if is_hpo else palette[base], "width": 1},
+    triples = tradeoff_triples(combined)
+    if not triples:
+        raise ValueError("Cannot plot 3D score trade-off; fewer than three dimensions have scores")
+    dims = [d for d in METRIC_TYPES if any(d in triple for triple in triples)]
+    front = pareto_dims(dims)
+    table = score_summary(combined, [_score_key(d) for d in front])
+    has_overall = "overall" in table and table["overall"].notna().any()
+    shown = [*(["overall"] if has_overall else []), *dims]
+    candidates = table[table["kind"] != "baseline"]
+
+    def hover(name, row, intervals: bool) -> str:
+        lines = [f"<b>{name}</b>"]
+        for dim in shown:
+            text = "n/a" if pd.isna(row[dim]) else f"{row[dim]:.3f}"
+            if intervals and pd.notna(row[f"{dim}_low"]):
+                text += f" [{row[f'{dim}_low']:.2f}, {row[f'{dim}_high']:.2f}]"
+            lines.append(f"{dim.title()}: {text}")
+        if intervals and row["on_front"]:
+            lines.append(f"On the Pareto front ({', '.join(front)})")
+        return "<br>".join(lines)
+
+    # Each layer is one trace: (trace without coordinates, its scores).
+    layers: list[tuple] = []
+    seeds = pd.DataFrame(
+        {d: pd.to_numeric(combined[_score_key(d)], errors="coerce") for d in shown}
+    )
+    replicated = pd.Series(
+        [split_replicate_name(str(name))[0] for name in seeds.index], index=seeds.index
+    ).duplicated(keep=False)
+    if replicated.any():
+        seeds = seeds[replicated]
+        layers.append(
+            (
+                {
+                    "mode": "markers",
+                    "name": "Single seed",
+                    "marker": {"size": 2.5, "color": "#666666", "opacity": 0.45},
+                    "hovertext": [hover(name, row, False) for name, row in seeds.iterrows()],
+                    "hoverinfo": "text",
                 },
-                hovertemplate=(
-                    f"<b>{model}</b><br>{x_name} score: %{{x:.3f}}<br>"
-                    f"{y_name} score: %{{y:.3f}}<br>{z_name} score: %{{z:.3f}}<extra></extra>"
-                ),
+                seeds,
+            )
+        )
+    pairs = [
+        (row["base"], model)
+        for model, row in table.iterrows()
+        if row["kind"] == "tuned" and row["base"] in table.index
+    ]
+    if pairs:
+        # A blank row after each pair breaks the line.
+        names = [name for pair in pairs for name in (*pair, None)]
+        ends = table[dims].astype(float).reindex(names)
+        layers.append(
+            (
+                {
+                    "mode": "lines",
+                    "name": "Untuned to tuned",
+                    "line": {"color": "#8a8a8a", "width": 3},
+                    "hoverinfo": "skip",
+                },
+                ends,
+            )
+        )
+    for kind, (_, symbol, text) in _KINDS.items():
+        part = table[table["kind"] == kind]
+        if part.empty:
+            continue
+        marker: dict = {
+            "size": 5 if kind == "tuned" else 7,
+            "symbol": symbol,
+            "line": {"color": "white", "width": 1},
+        }
+        if kind == "baseline" or not has_overall:
+            marker["color"] = _BASELINE_COLOR if kind == "baseline" else _SCORE_COLORS[2]
+        else:
+            marker |= {"color": part["overall"].tolist(), "coloraxis": "coloraxis"}
+        layers.append(
+            (
+                {
+                    "mode": "markers",
+                    "name": text,
+                    "marker": marker,
+                    "hovertext": [hover(name, row, True) for name, row in part.iterrows()],
+                    "hoverinfo": "text",
+                },
+                part,
             )
         )
 
-    for base in base_models:
-        fig.add_trace(
-            go.Scatter3d(
-                x=[None],
-                y=[None],
-                z=[None],
-                mode="markers",
-                name=base,
-                marker={"size": 8, "color": palette[base]},
-                hoverinfo="skip",
+    # Which models are named: a layer of text per choice, one shown at a time.
+    # (Changing the text of a layer that is already drawn leaves the new names
+    # at another size.) The first choice is the one shown on opening: names of
+    # every model on a crowded plot cover each other, and hover names any point.
+    baseline = table["kind"] == "baseline"
+    choices: list[tuple] = []
+    if has_overall and len(candidates):
+        top = candidates["overall"].astype(float).nlargest(5).index
+        choices.append(("Name top 5 overall", baseline | table.index.isin(top)))
+    if table["on_front"].any():
+        choices.append(("Name Pareto front", baseline | table["on_front"].astype(bool)))
+    choices.append(("Name all", pd.Series(True, index=table.index)))
+    first_name_layer = len(layers)
+    for number, (_, named) in enumerate(choices):
+        part = table[named]
+        layers.append(
+            (
+                {
+                    "mode": "text",
+                    "text": [str(m) for m in part.index],
+                    "textposition": "top center",
+                    "textfont": {"size": 10, "color": "#191919"},
+                    "hoverinfo": "skip",
+                    "showlegend": False,
+                    "visible": number == 0,
+                },
+                part,
             )
         )
-    fig.add_trace(
-        go.Scatter3d(
-            x=[None],
-            y=[None],
-            z=[None],
-            mode="markers",
-            name="Regular model",
-            marker={"size": 8, "color": "grey", "symbol": "circle"},
-            hoverinfo="skip",
-        )
+    name_layers = list(range(first_name_layer, len(layers)))
+
+    def coordinates(triple: tuple) -> dict:
+        return {
+            axis: [[None if pd.isna(v) else float(v) for v in scores[dim]] for _, scores in layers]
+            for axis, dim in zip("xyz", triple, strict=True)
+        }
+
+    def title(triple: tuple) -> str:
+        text = f"{', '.join(d.title() for d in triple[:-1])} and {triple[-1].title()} trade-off"
+        left_out = table.index[table[list(triple)].isna().any(axis=1)]
+        if len(left_out):
+            text += f"<br><sup>Not shown, a score is missing: {', '.join(map(str, left_out))}</sup>"
+        return text
+
+    def axis_titles(triple: tuple) -> dict:
+        return {
+            f"scene.{axis}axis.title.text": f"{dim.title()} (higher is better)"
+            for axis, dim in zip("xyz", triple, strict=True)
+        }
+
+    first = coordinates(triples[0])
+    fig = go.Figure(
+        [
+            go.Scatter3d(x=first["x"][i], y=first["y"][i], z=first["z"][i], **trace)
+            for i, (trace, _) in enumerate(layers)
+        ]
     )
-    fig.add_trace(
-        go.Scatter3d(
-            x=[None],
-            y=[None],
-            z=[None],
-            mode="markers",
-            name="HPO-tuned model",
-            marker={"size": 8, "color": "grey", "symbol": "diamond"},
-            hoverinfo="skip",
-        )
-    )
+    views = [
+        {
+            "label": " · ".join(d.title() for d in triple),
+            "method": "update",
+            "args": [coordinates(triple), {"title.text": title(triple), **axis_titles(triple)}],
+        }
+        for triple in triples
+    ]
+    wall = {"backgroundcolor": "white", "gridcolor": "#d9d9d9", "zerolinecolor": "#8a8a8a"}
+    buttons = {
+        "type": "buttons",
+        "direction": "right",
+        "xanchor": "left",
+        "x": 0,
+        "showactive": True,
+    }
     fig.update_layout(
-        title=f"{x_name}, {y_name}, and {z_name} Score Trade-off",
+        title={"text": title(triples[0]), "x": 0.01, "y": 0.98, "yanchor": "top"},
         scene={
-            "xaxis_title": f"{x_name} score",
-            "yaxis_title": f"{y_name} score",
-            "zaxis_title": f"{z_name} score",
+            **{
+                f"{axis}axis": {"title": {"text": text}, **wall}
+                for axis, text in zip("xyz", axis_titles(triples[0]).values(), strict=True)
+            },
+            "camera": {"eye": {"x": 1.5, "y": 1.5, "z": 0.8}},
+            "aspectmode": "cube",
         },
-        legend_title_text="Base model / variant",
-        margin={"l": 0, "r": 0, "b": 0, "t": 50},
+        updatemenus=[
+            {**buttons, "y": 1.1, "yanchor": "top", "buttons": views},
+            {
+                **buttons,
+                "y": 1.03,
+                "yanchor": "top",
+                "buttons": [
+                    {
+                        "label": label,
+                        "method": "restyle",
+                        "args": [{"visible": [i == shown_layer for i in name_layers]}, name_layers],
+                    }
+                    for label, shown_layer in [
+                        *zip([label for label, _ in choices], name_layers, strict=True),
+                        ("No names", None),
+                    ]
+                ],
+            },
+        ],
+        legend={"x": 0.01, "y": 0.01, "yanchor": "bottom", "bgcolor": "rgba(255,255,255,0.8)"},
+        coloraxis={
+            "colorscale": list(_SCORE_COLORS),
+            "colorbar": {"title": {"text": "Overall score"}, "thickness": 14, "len": 0.6},
+        },
+        margin={"l": 0, "r": 0, "b": 0, "t": 130},
     )
     return fig
 
 
 def save_rank_tradeoff_plots(cfg: Config, combined: pd.DataFrame, output_dir: str | Path) -> None:
-    """Save interactive 3D and static pairwise rank trade-off plots."""
+    """Save the interactive 3D and the static pairwise score trade-off plots."""
+    from synthdata.evaluation.primary import pareto_dims
+
     root = Path(output_dir)
     output_dir = root / "evaluation"
-    dims = [("__all__", d, "rank") for d in tradeoff_3d_dims(combined)]
-    if all(key in combined.columns for key in dims):
+    if tradeoff_triples(combined):
         fig = plot_rank_tradeoff_3d(combined)
         save_plotly_figure(fig, output_dir / "rank_tradeoff_3d", ("html",), root=root)
     else:
-        logger.warning(
-            "Skipping rank_tradeoff_3d; missing score columns: %s",
-            [key for key in dims if key not in combined.columns],
-        )
+        logger.warning("Skipping rank_tradeoff_3d; fewer than three dimensions have scores")
 
-    from itertools import combinations
-
-    from synthdata.evaluation.primary import pareto_dims
-
-    present = [d for d in METRIC_TYPES if ("__all__", d, "rank") in combined.columns]
-    front = [("__all__", d, "rank") for d in pareto_dims(present)]
-    pairs = [
-        (
-            ("__all__", x, "rank"),
-            ("__all__", y, "rank"),
-            f"{x.title()} score",
-            f"{y.title()} score",
-            f"{x.title()} vs {y.title()} Trade-off",
-            f"{x}_vs_{y}",
-        )
-        for x, y in combinations(METRIC_TYPES, 2)
-    ]
-    for x_key, y_key, x_label, y_label, title, filename in pairs:
-        missing_keys = [key for key in (x_key, y_key) if key not in combined.columns]
-        if missing_keys:
-            logger.warning("Skipping %s; missing rank columns: %s", filename, missing_keys)
+    present = [d for d in METRIC_TYPES if _score_key(d) in combined.columns]
+    front = pareto_dims(present)
+    for x, y in combinations(METRIC_TYPES, 2):
+        filename = f"{x}_vs_{y}"
+        missing = [d for d in (x, y) if d not in present]
+        if missing:
+            logger.warning("Skipping %s; missing score columns: %s", filename, missing)
             continue
-        # The front is marked on the plots of two of its dimensions: as a
-        # line when those two are all of it, else as rings.
-        on_front_plot = x_key in front and y_key in front
         figure = plot_rank_tradeoff(
             combined,
-            x_key,
-            y_key,
-            x_label,
-            y_label,
-            title,
-            pareto=on_front_plot and len(front) == 2,
-            front_keys=front if on_front_plot and len(front) > 2 else None,
+            _score_key(x),
+            _score_key(y),
+            f"{x.title()} score",
+            f"{y.title()} score",
+            f"{x.title()} vs {y.title()}",
+            front_keys=[_score_key(d) for d in front],
         )
         try:
             save_matplotlib_figure(
@@ -586,17 +761,31 @@ def metric_overview_table(combined: pd.DataFrame, metric: tuple) -> pd.DataFrame
     return pd.DataFrame.from_dict(rows, orient="index")
 
 
+def _is_unranked(directions: pd.DataFrame | None, key: tuple) -> bool:
+    return directions is not None and directions["direction"].get(key) == "unranked"
+
+
 def plot_metric_overview(
-    combined: pd.DataFrame, directions: pd.DataFrame, metric_type: str, n_cols: int = 4
+    combined: pd.DataFrame,
+    directions: pd.DataFrame | None,
+    metric_type: str,
+    n_cols: int = 3,
+    ranked: bool | None = None,
 ):
-    """One small panel per raw metric of ``metric_type``: each model's mean over
-    seeds with its 95% interval, the better direction in the title, the ideal
-    value as a green line where one exists, and baselines in grey.
-    Returns None when the type has no metrics.
+    """One small panel per raw metric of ``metric_type``: every seed replicate
+    as a faint dot, each model's mean over them as a larger mark (circle:
+    untuned, diamond: tuned, grey square: baseline), the better direction in
+    the title and the ideal value as a green line where one exists.
+    ``ranked`` keeps only the metrics that are ranked (True) or only those
+    reported without a rank (False). Returns None when no metric is left.
+
+    The seeds themselves are drawn, not a 95% interval of their mean: from
+    three seeds a Student-t interval is about 4.3 standard errors to each
+    side, which runs past what a share or an AUC can be and flattens the
+    differences between models. The scores' intervals are in
+    ``ranking_summary.csv``.
     """
     import math
-
-    from synthdata.evaluation.baselines import is_baseline
 
     metrics = [
         key
@@ -605,43 +794,61 @@ def plot_metric_overview(
         and key[1] == metric_type
         and key[2] != "rank"
         and pd.to_numeric(combined[key], errors="coerce").notna().any()
+        and (ranked is None or _is_unranked(directions, key) != ranked)
     ]
     if not metrics:
         return None
     metrics = sorted(metrics, key=lambda key: metric_priority(metric_type, key[2]))
-    first = metric_overview_table(combined, metrics[0])
-    models = sorted(first.index, key=model_sort_key)
-    n_rows = math.ceil(len(metrics) / n_cols)
-    height = max(1.6, 0.22 * len(models) + 0.9)
-    fig, axes = plt.subplots(
-        n_rows, n_cols, figsize=(4.2 * n_cols, height * n_rows + 0.4), squeeze=False, sharey=True
+    replicate_of = pd.Series(
+        [split_replicate_name(name)[0] for name in combined.index], index=combined.index
     )
-    y = range(len(models))
+    models = sorted(replicate_of.unique(), key=model_sort_key)
+    n_cols = min(n_cols, len(metrics))
+    n_rows = math.ceil(len(metrics) / n_cols)
+    height = max(1.8, 0.2 * len(models) + 0.9)
+    fig, axes = plt.subplots(
+        n_rows,
+        n_cols,
+        figsize=(1.8 + 3.6 * n_cols, height * n_rows + 0.4),
+        squeeze=False,
+        sharey=True,
+    )
+    position = {model: i for i, model in enumerate(models)}
     for ax, key in zip(axes.flat, metrics, strict=False):
-        table = metric_overview_table(combined, key).reindex(models)
+        values = pd.to_numeric(combined[key], errors="coerce")
         direction = (
             directions["direction"].get(key, "unknown") if directions is not None else "unknown"
         )
         ideal = (
             directions["ideal"].get(key, float("nan")) if directions is not None else float("nan")
         )
-        for i, model in enumerate(models):
-            row = table.loc[model]
-            color = "#8a8a8a" if is_baseline(model) else "#2a6fb0"
-            if pd.notna(row["ci_low"]):
-                ax.plot([row["ci_low"], row["ci_high"]], [i, i], color=color, lw=1.6)
-            ax.plot(row["mean"], i, "o", color=color, ms=4.5)
+        for model, i in position.items():
+            seeds = values[replicate_of == model].dropna()
+            if seeds.empty:
+                continue
+            kind = _kind(str(model))
+            color = _BASELINE_COLOR if kind == "baseline" else _SCORE_COLORS[2]
+            if len(seeds) > 1:
+                ax.plot(seeds, [i] * len(seeds), "o", color=color, ms=3, alpha=0.4, mew=0)
+            ax.plot(seeds.mean(), i, _KINDS[kind][0], color=color, ms=5.5, mec="white", mew=0.6)
         if pd.notna(ideal):
-            ax.axvline(ideal, color="#2e8b57", lw=1.2, ls="--")
+            ax.axvline(ideal, color="#2e8b57", lw=1.2, ls="--", zorder=1)
         arrow = {"higher": " →", "lower": " ←"}.get(direction, "")
-        ax.set_title(f"{key[2]}\n({_DIRECTION_NOTE.get(direction, direction)}{arrow})", fontsize=8)
-        ax.tick_params(labelsize=7)
-        ax.grid(axis="x", alpha=0.3)
+        note = _DIRECTION_NOTE.get(direction, direction)
+        ax.set_title(f"{wrapped_title(key[2], 40)}\n{note}{arrow}", fontsize=9)
+        ax.tick_params(labelsize=8.5)
+        ax.locator_params(axis="x", nbins=5)
+        ax.set_axisbelow(True)
+        ax.grid(axis="x", color="#e0e0e0", lw=0.8)
+        # A faint line per model leads the eye from the name to its marks.
+        ax.grid(axis="y", color="#f0f0f0", lw=0.8)
+        ax.spines[["top", "right"]].set_visible(False)
     for ax in list(axes.flat)[len(metrics) :]:
         ax.set_visible(False)
-    for ax in axes[:, 0]:
-        ax.set_yticks(list(y), models)
-        ax.invert_yaxis()
+    axes[0, 0].set_yticks(list(position.values()), models)
+    # Once for the whole figure: the panels share the axis, so a call per row
+    # turned it back over in a figure with an even number of rows.
+    axes[0, 0].set_ylim(len(models) - 0.5, -0.5)
     # No figure title: report.md explains the panels, and a title overlapped
     # the first row of panel titles.
     fig.tight_layout()
@@ -651,20 +858,156 @@ def plot_metric_overview(
 def save_metric_overview_plots(
     cfg: Config, combined: pd.DataFrame, directions: pd.DataFrame | None, output_dir: str | Path
 ) -> None:
-    """Save ``metrics_<type>.png`` (one per metric type) under ``<output_dir>/evaluation``."""
+    """Save ``metrics_<type>`` (the ranked metrics of the type) and
+    ``metrics_<type>_unranked`` (those reported without a rank) under
+    ``<output_dir>/evaluation``. Apart, so that the figure the report embeds
+    holds what the ranking reads, not dozens of per-group gaps."""
     root = Path(output_dir)
     output_dir = root / "evaluation"
     for metric_type in METRIC_TYPES:
-        fig = plot_metric_overview(combined, directions, metric_type)
-        if fig is None:
-            continue
-        try:
-            save_matplotlib_figure(
-                fig,
-                output_dir / f"metrics_{metric_type}",
-                cfg.plots.dpi,
-                cfg.plots.formats,
-                root=root,
-            )
-        finally:
-            plt.close(fig)
+        for ranked, suffix in ((True, ""), (False, "_unranked")):
+            fig = plot_metric_overview(combined, directions, metric_type, ranked=ranked)
+            if fig is None:
+                continue
+            try:
+                save_matplotlib_figure(
+                    fig,
+                    output_dir / f"metrics_{metric_type}{suffix}",
+                    cfg.plots.dpi,
+                    cfg.plots.formats,
+                    root=root,
+                )
+            finally:
+                plt.close(fig)
+
+
+#: Features of the real data's list in the top-features figure.
+TOP_FEATURES = 15
+#: A feature outside that list gets a row when a model has it this high.
+_MODEL_TOP = 5
+#: Most rows of the figure; it says how many features it leaves out.
+_MAX_FEATURE_ROWS = 30
+#: Column that stands for the real data in the top-features figure.
+REAL_LABEL = "real data"
+
+
+def top_feature_table(importance: pd.DataFrame) -> pd.DataFrame:
+    """Features x models: each model's consensus importance, the mean over its
+    seed replicates, with the mean over the halves of the real rows as the
+    first column (:data:`REAL_LABEL`).
+
+    ``importance`` is ``feature_importance.csv``. Consensus values are shares:
+    each panel model's importances are scaled to sum to 1 and averaged.
+    Models come in the order of every other figure, features by their
+    importance on the real data.
+    """
+    from synthdata.evaluation.feature_importance import CONSENSUS, HALF_PREFIX
+
+    rows = importance[importance["model"] == CONSENSUS]
+    names = rows["dataset"].astype(str)
+    group = names.map(
+        lambda n: REAL_LABEL if n.startswith(HALF_PREFIX) else split_replicate_name(n)[0]
+    )
+    table = rows.assign(group=group).pivot_table(
+        index="feature", columns="group", values="importance", aggfunc="mean"
+    )
+    if REAL_LABEL not in table:
+        return pd.DataFrame()
+    models = sorted((c for c in table.columns if c != REAL_LABEL), key=model_sort_key)
+    table.index = table.index.astype(str)
+    return table[[REAL_LABEL, *models]].sort_values(REAL_LABEL, ascending=False, kind="stable")
+
+
+def plot_top_features(importance: pd.DataFrame):
+    """Heatmap of the features predictive models rely on, real data against
+    each synthetic dataset. Returns None when there is nothing to compare.
+
+    A row per feature: the real data's :data:`TOP_FEATURES` most important
+    ones, then those some generator's dataset puts in its first five although
+    the real data does not. The shade is the feature's share of the
+    importance, the number its place in that dataset's list (1 to 10).
+    """
+    from synthdata.evaluation.baselines import is_baseline
+
+    table = top_feature_table(importance)
+    if table.shape[1] < 2:
+        return None
+    places = table.rank(ascending=False, method="first")
+    main = list(table.index[:TOP_FEATURES])
+    # Baselines do not add rows: what a dataset without any relation to the
+    # target relies on is noise.
+    generators = [c for c in table.columns[1:] if not is_baseline(c)]
+    lifted = places.loc[table.index[TOP_FEATURES:], generators].min(axis=1)
+    extra = table.loc[lifted.index[lifted <= _MODEL_TOP], generators].max(axis=1)
+    extra = extra.sort_values(ascending=False, kind="stable")
+    shown = list(extra.index[: _MAX_FEATURE_ROWS - len(main)])
+    features = main + shown
+    data = table.loc[features]
+
+    fig, ax = plt.subplots(
+        figsize=(3.2 + 0.42 * data.shape[1], 2.2 + 0.3 * len(features)), layout="constrained"
+    )
+    from matplotlib.colors import LinearSegmentedColormap
+
+    cmap = LinearSegmentedColormap.from_list("importance", ("#ffffff", *_SCORE_COLORS))
+    top = max(float(data.max().max()), 1e-9)
+    image = ax.imshow(data, cmap=cmap, vmin=0, vmax=top, aspect="auto")
+    for i, feature in enumerate(features):
+        for j, column in enumerate(data.columns):
+            place = places.loc[feature, column]
+            if place <= 10 and pd.notna(data.iloc[i, j]):
+                ax.text(
+                    j,
+                    i,
+                    f"{place:.0f}",
+                    ha="center",
+                    va="center",
+                    fontsize=8,
+                    color="white" if data.iloc[i, j] > 0.45 * top else "#191919",
+                )
+    ax.set_xticks(range(data.shape[1]), list(data.columns), rotation=90, fontsize=8.5)
+    ax.set_yticks(range(len(features)), [shorten_label(f, 40) for f in features], fontsize=8.5)
+    ax.get_xticklabels()[0].set_fontweight("bold")
+    # Lines set the real data, the generators and the baselines apart, and
+    # the real data's own features from those only generators rank high.
+    ax.axvline(0.5, color="#191919", lw=1.2)
+    if generators and len(generators) < data.shape[1] - 1:
+        ax.axvline(len(generators) + 0.5, color="#191919", lw=1.2)
+    if shown:
+        ax.axhline(len(main) - 0.5, color="#191919", lw=1.2)
+    ax.tick_params(length=0)
+    ax.spines[:].set_visible(False)
+    note = f"Above the line: the real data's top {len(main)}." if shown else ""
+    if shown:
+        note += f" Below: others in the top {_MODEL_TOP} of some generator"
+        note += f" ({len(extra) - len(shown)} more not shown)." if len(extra) > len(shown) else "."
+    ax.set_title(
+        f"Which features predictive models rely on\nNumber: place in that dataset's list. {note}",
+        fontsize=10,
+        loc="left",
+    )
+    bar = fig.colorbar(image, ax=ax, fraction=0.025, pad=0.01)
+    bar.set_label("Share of the importance (mean over the panel)")
+    bar.ax.spines[:].set_visible(False)
+    return fig
+
+
+def save_top_features_plot(cfg: Config, evaluation_dir: str | Path, output_dir: str | Path) -> None:
+    """Save ``top_features`` under ``<output_dir>/evaluation`` when the run
+    measured feature importance (``feature_importance.csv``). The figure
+    names columns, so its sensitivity tier is ``real-detail``."""
+    from synthdata.evaluation.feature_importance import IMPORTANCE_FILENAME
+
+    path = Path(evaluation_dir) / IMPORTANCE_FILENAME
+    if not path.exists():
+        return
+    fig = plot_top_features(pd.read_csv(path))
+    if fig is None:
+        return
+    root = Path(output_dir)
+    try:
+        save_matplotlib_figure(
+            fig, root / "evaluation" / "top_features", cfg.plots.dpi, cfg.plots.formats, root=root
+        )
+    finally:
+        plt.close(fig)

@@ -501,3 +501,33 @@ def test_metric_directions_follow_the_ranking_orientation():
     ideals = table["ideal"].droplevel([0, 1])
     assert ideals["distance_mia_auc"] == 0.5 and ideals["sp_gap"] == 0
     assert np.isnan(ideals["tstr_macro_f1"])
+
+
+def test_metric_directions_of_signed_gaps_and_constant_metrics():
+    models = ["a", "b", "c", "d"]
+    eps, nndr = ("syntheval", "privacy", "priv_loss_eps"), ("custom", "privacy", "signed")
+    mismatch = ("synthcity", "fidelity", "sanity.data_mismatch.score")
+    zero = ("synthcity", "utility", "other_all_zero")
+    raw = pd.DataFrame(
+        {
+            # Every value negative: rising raw values also raise 1 - |value|.
+            eps: [-0.4, -0.3, -0.2, -0.1],
+            nndr: [-0.2, 0.1, 0.0, 0.3],
+            mismatch: [0.0] * 4,
+            zero: [0.0] * 4,
+        },
+        index=models,
+    )
+    oriented = pd.DataFrame(
+        {
+            eps: 1 - raw[eps].abs(),
+            nndr: 5 - 3 * raw[nndr].abs(),  # rescaled after the orientation
+            mismatch: -raw[mismatch],
+            zero: raw[zero],
+        }
+    )
+    table = metric_directions(raw, oriented)
+    assert table.loc[[eps, nndr], "direction"].tolist() == ["closer to 0"] * 2
+    assert table.loc[[eps, nndr], "ideal"].tolist() == [0.0, 0.0]
+    assert table.loc[mismatch, "direction"] == "lower"
+    assert table.loc[zero, "direction"] == "unknown"

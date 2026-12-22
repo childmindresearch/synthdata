@@ -11,6 +11,7 @@ from synthdata.log_disparity.metric_log_disparity import (
     SENTINEL_INSUFFICIENT,
     SENTINEL_NO_BASE,
     SENTINEL_NO_INFO,
+    _format_equity_value,
     _is_integer_like_edges,
     _max_decimal_places,
     assign_equity_color,
@@ -326,3 +327,17 @@ class TestSummaryCountsAbsentSubgroups:
         # One female row (the target-0 leaf) and none in the target-1 leaf:
         # both female leaves are misrepresented, not "insufficient".
         assert summary["share_significant_bh"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    ("value", "shown"),
+    [
+        (SENTINEL_NO_INFO, "No info"),
+        (SENTINEL_NO_BASE, "No base data"),
+        (SENTINEL_INSUFFICIENT, "Too few rows"),
+        (float("-inf"), "-Inf"),
+        (-0.1234, "-0.123"),
+    ],
+)
+def test_pages_say_in_words_what_the_sentinel_codes_mean(value, shown):
+    assert _format_equity_value(value) == shown

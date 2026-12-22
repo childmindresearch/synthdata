@@ -1049,7 +1049,7 @@ def _build_legend_table() -> pd.DataFrame:
         [
             {
                 "Description": "Missing / Absent",
-                "Metric Value Rule": "-Inf",
+                "Metric Value Rule": "-Inf (no synthetic rows)",
                 "Color": "#ab2328",
             },
             {
@@ -1064,7 +1064,7 @@ def _build_legend_table() -> pd.DataFrame:
             },
             {
                 "Description": "Adequately represented",
-                "Metric Value Rule": "Between log(0.9) and -log(0.9) or BH p > 0.05",
+                "Metric Value Rule": "Between log(0.9) and -log(0.9), or * (BH p > 0.05)",
                 "Color": "#d4e6e8",
             },
             {
@@ -1079,12 +1079,12 @@ def _build_legend_table() -> pd.DataFrame:
             },
             {
                 "Description": "No Base Data",
-                "Metric Value Rule": "-8888888",
+                "Metric Value Rule": "Group absent from the real data",
                 "Color": "#54585a",
             },
             {
                 "Description": "No Info / Insufficient Data",
-                "Metric Value Rule": "-9999999 or -7777777",
+                "Metric Value Rule": "In neither dataset, or too few real rows to test",
                 "Color": "#000000",
             },
         ]
@@ -1104,8 +1104,14 @@ def _format_equity_value(value: float) -> str:
         return "-Inf"
     if np.isposinf(value):
         return "+Inf"
-    if value in (SENTINEL_NO_INFO, SENTINEL_NO_BASE, SENTINEL_INSUFFICIENT):
-        return str(int(value))
+    # Words, not the codes the values are stored as: a reader takes -8888888
+    # for a very low disparity.
+    if value == SENTINEL_NO_INFO:
+        return "No info"
+    if value == SENTINEL_NO_BASE:
+        return "No base data"
+    if value == SENTINEL_INSUFFICIENT:
+        return "Too few rows"
     return f"{float(value):.3f}"
 
 
@@ -1333,8 +1339,8 @@ def _build_model_report_figure(
         subplot_titles=(
             "Sunburst",
             "Protected Subgroup Equity",
-            "Leaf Subgroup Equity",
-            "Color Legend",
+            "Leaf Subgroup Equity (scrolls)",
+            "Color legend (* = difference not significant)",
         ),
     )
 
@@ -1359,7 +1365,7 @@ def _build_model_report_figure(
                 values=[
                     "Characteristic",
                     "Protected Subgroup",
-                    "Equity Value",
+                    "Log disparity",
                     "BH-adjusted p-value",
                 ],
                 fill_color="#f2f5f9",
@@ -1394,7 +1400,7 @@ def _build_model_report_figure(
             header=dict(
                 values=[
                     "Subgroup",
-                    "Equity Value",
+                    "Log disparity",
                     "BH-adjusted p-value",
                 ],
                 fill_color="#f2f5f9",

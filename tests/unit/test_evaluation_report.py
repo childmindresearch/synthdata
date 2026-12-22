@@ -293,7 +293,10 @@ class TestBuildEvaluationReport:
             "![model_a: columns that differ most](../plots/generation/model_a_top_columns.png)"
             in utility
         )
-        assert "Every column: [model_a.png](../plots/generation/model_a.png)" in utility
+        # Changed in 0.54.0: the links are one list entry per seed replicate.
+        assert (
+            "- `model_a`: every column: [model_a.png](../plots/generation/model_a.png)" in utility
+        )
         assert "![model a](" not in utility
 
         dataset_plots = Path(cfg.plots.output_dir).parent / "dataset" / "data"
@@ -301,6 +304,25 @@ class TestBuildEvaluationReport:
         dataset_plots.mkdir(parents=True)
         (dataset_plots / "column_distributions.png").write_bytes(tall_png)
         assert "large figure" in links.plots(dataset_plots)[0]
+
+    def test_only_the_first_seed_of_a_model_is_embedded(self, make_config, make_dataset):
+        cfg = make_config()
+        generation = Path(cfg.plots.output_dir) / "generation"
+        generation.mkdir(parents=True)
+        models = ["model_a", "model_a__rep2", "model_a__rep10"]
+        # The later seeds are closer to the real data, so they come first in the table.
+        pd.DataFrame(
+            {name: [0.3 - 0.1 * i] for i, name in enumerate(models)},
+            index=pd.Index(["age"], name="column"),
+        ).to_csv(generation / "column_differences.csv")
+        for model in models:
+            (generation / f"{model}_top_columns.png").write_bytes(b"png")
+        combined = pd.concat([_combined_table().iloc[[0]]] * 3).set_axis(models)
+        text = _section(build_evaluation_report(cfg, make_dataset(), combined, {}), "3. Fidelity")
+        assert text.count("columns that differ most](") == 1
+        assert "![model_a: columns that differ most]" in text
+        for model in models[1:]:
+            assert f"- `{model}`: columns that differ most: [{model}_top_columns.png]" in text
 
 
 class TestSaveEvaluationReport:

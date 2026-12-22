@@ -8,7 +8,12 @@ import pytest
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from synthdata.plotting import wrapped_title
+from synthdata.plotting import (
+    draw_numbers,
+    ordered_categories,
+    set_category_ticks,
+    wrapped_title,
+)
 from synthdata.plotting.generation_plots import column_differences, plot_real_vs_synthetic
 
 pytestmark = pytest.mark.unit
@@ -39,7 +44,7 @@ def test_wrapped_title_keeps_short_names_and_caps_long_ones():
     assert len(lines) == 3 and lines[-1].endswith("...")
 
 
-def test_long_category_labels_are_rotated_and_many_are_thinned():
+def test_long_category_labels_are_rotated_and_many_get_a_wide_panel():
     rng = np.random.default_rng(0)
     answers = [f"Very long free text answer number {i} about something" for i in range(5)]
     real = pd.DataFrame(
@@ -56,8 +61,67 @@ def test_long_category_labels_are_rotated_and_many_are_thinned():
         assert ax.get_position().width > 0.6 / 4
     answer_ax, site_ax = fig.axes[2], fig.axes[3]
     assert all(label.get_rotation() == 45 for label in answer_ax.get_xticklabels())
-    assert len(site_ax.get_xticks()) <= 20
+    # Changed in 0.54.0: a column with many levels was thinned to 20 labels,
+    # and a bar without a name was read as its neighbor. It has a panel as
+    # wide as the figure now, with every level named.
+    assert len(site_ax.get_xticks()) == real["site"].nunique()
+    assert site_ax.get_position().width > 2 * answer_ax.get_position().width
     plt.close(fig)
+
+
+def test_more_levels_than_a_wide_panel_holds_are_thinned_with_a_note():
+    figure, ax = plt.subplots()
+    set_category_ticks(ax, range(300), range(300), max_labels=110)
+    assert len(ax.get_xticks()) == 100
+    assert "300 levels, every 3." in ax.get_xlabel()
+    plt.close(figure)
+
+
+def test_numbers_in_level_names_sort_by_value():
+    assert ordered_categories({"code_11", "code_2", "code_1"}) == ["code_1", "code_2", "code_11"]
+
+
+def test_whole_numbers_get_one_bar_per_value_and_others_share_their_bins():
+    figure, (counts, measures) = plt.subplots(1, 2)
+    draw_numbers(counts, {"real": pd.Series([1, 1, 2, 4]), "synthetic": pd.Series([2, 2, 2, 3])})
+    real_bars, synthetic_bars = counts.containers
+    assert [bar.get_height() for bar in real_bars] == [0.5, 0.25, 0.25]
+    assert [bar.get_height() for bar in synthetic_bars] == [0.75, 0.25]
+    assert not counts.lines  # no smooth curve between values that cannot occur
+
+    rng = np.random.default_rng(0)
+    real = pd.Series(rng.normal(size=300))
+    synthetic = pd.concat([pd.Series(rng.normal(size=299)), pd.Series([40.0])])
+    draw_numbers(measures, {"real": real, "synthetic": synthetic})
+    edges = [[bar.get_x() for bar in bars] for bars in measures.containers]
+    assert len(edges) == 2 and edges[0] == pytest.approx(edges[1])
+    plt.close(figure)
+
+
+def test_hpo_pages_name_their_objective_and_survive_failed_importances(make_config, tmp_path):
+    import optuna
+
+    from synthdata.generation.hpo import STUDY_OBJECTIVE_ATTR
+    from synthdata.plotting.generation_plots import save_hpo_plots
+
+    cfg = make_config()
+    cfg.generation.hpo.enabled = True
+    cfg.generation.hpo.storage = f"sqlite:///{tmp_path / 'hpo.db'}"
+    cfg.generation.synthcity.enabled = True
+    cfg.generation.synthcity.names = ["flat"]
+    study = optuna.create_study(
+        study_name="hpo_flat", storage=cfg.generation.hpo.storage, direction="maximize"
+    )
+    study.set_user_attr(STUDY_OBJECTIVE_ATTR, "my_objective")
+    # Every trial scores the same, for which importances cannot be computed.
+    study.optimize(lambda t: 0.5 + 0 * sum(t.suggest_float(f"p{i}", 0, 1) for i in range(6)), 5)
+
+    save_hpo_plots(cfg, tmp_path / "plots")
+
+    pages = {p.stem: p.read_text() for p in (tmp_path / "plots" / "hpo").glob("*.html")}
+    assert {"hpo_flat_history", "hpo_flat_slice"} <= set(pages)
+    assert "my_objective (higher is better)" in pages["hpo_flat_history"]
+    assert "my_objective" in pages["hpo_flat_slice"]
 
 
 def test_column_bar_charts_have_no_empty_band_with_many_columns():

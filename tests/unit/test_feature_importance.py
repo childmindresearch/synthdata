@@ -589,7 +589,11 @@ class TestReport:
         }
         table, ceiling = fi.agreement_tables(runs, 1, ["m1", "m2"], 0, {"small": False})
         (tmp_path / fi.AGREEMENT_FILENAME).write_text("x")
-        paths = types.SimpleNamespace(evaluation=tmp_path)
+        # evaluation_plots: the section embeds a figure from there since 0.54.0.
+        plots = tmp_path / "plots"
+        plots.mkdir()
+        (plots / "top_features.png").write_bytes(b"png")
+        paths = types.SimpleNamespace(evaluation=tmp_path, evaluation_plots=plots)
         text = "\n".join(
             report._feature_importance_lines(
                 {"feature_importance_agreement": table, "feature_importance_ceiling": ceiling},
@@ -605,6 +609,7 @@ class TestReport:
         assert f"[{fi.AGREEMENT_FILENAME}]" in text
         assert f"`{fi.IMPORTANCE_FILENAME}` (not produced this run)" in text
         assert "secret_column" not in text
+        assert "](plots/top_features.png)" in text
         value = table.set_index(["dataset", "scope"]).loc[("gen", fi.CONSENSUS)]
         assert f"{value['rank_biased_overlap']:.2f}" in text
 
@@ -629,7 +634,7 @@ class TestReport:
         text = "\n".join(
             report._feature_importance_lines(
                 {"feature_importance_agreement": table, "feature_importance_ceiling": ceiling},
-                types.SimpleNamespace(evaluation=tmp_path),
+                types.SimpleNamespace(evaluation=tmp_path, evaluation_plots=tmp_path),
                 report._Links(tmp_path),
             )
         )

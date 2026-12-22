@@ -48,7 +48,13 @@ from synthdata.evaluation.privacy_attacks import (
     SUBGROUP_PRIVACY_METRICS,
 )
 from synthdata.sensitivity import band_count, drop_small_groups
-from synthdata.utils import SUPERSEDED_DIRNAME, get_logger, split_replicate_name, versioned_write
+from synthdata.utils import (
+    SUPERSEDED_DIRNAME,
+    get_logger,
+    model_sort_key,
+    split_replicate_name,
+    versioned_write,
+)
 
 logger = get_logger(__name__)
 
@@ -348,12 +354,37 @@ def _metric_plots(paths: "_Paths", links: "_Links", metric_type: str) -> list[st
     plots = links.plots(paths.evaluation_plots, f"metrics_{metric_type}.*", embed_large=True)
     if not plots:
         return ["_Metric overview plot not rendered yet: run `synthdata-plot`._"]
+    # Linked, not embedded: reported values that no score reads.
+    unranked = [
+        f"Metrics reported without a rank: {links.file(path)}."
+        for path in sorted(paths.evaluation_plots.glob(f"metrics_{metric_type}_unranked.*"))
+    ]
     return [
-        f"Every {metric_type} metric, one panel each, most important first: the dot is the mean "
-        "over seeds, the bar its 95% interval, the title says which direction is better, a "
-        "green dashed line marks the ideal value where one exists, and grey rows are the "
-        "baselines (train copy = real data, marginals = no relationships between columns). "
-        "Models are in the same order in every figure.",
+        f"Every ranked {metric_type} metric, one panel each, most important first: the large mark "
+        "is the mean over seeds (diamond: tuned model), the small dots are the single seeds, the "
+        "title says which direction is better, a green dashed line marks the ideal value where "
+        "one exists, and grey squares are the baselines (train copy = real data, marginals = no "
+        "relationships between columns). Models are in the same order in every figure.",
+        "",
+        *plots,
+        *unranked,
+    ]
+
+
+def _tradeoff_plots(paths: "_Paths", links: "_Links") -> list[str]:
+    """The score trade-off figures (plotting.save_rank_tradeoff_plots) and how to read them."""
+    plots = links.plots(paths.evaluation_plots, "*_vs_*") + links.plots(
+        paths.evaluation_plots, "rank_tradeoff*"
+    )
+    if not plots:
+        return ["_Trade-off plots not rendered yet: run `synthdata-plot`._"]
+    return [
+        "**Trade-off plots.** One point per model at its mean over seeds; darker means a higher "
+        "overall score, a dotted line joins a tuned model to its untuned version, and a name in "
+        "bold is on the Pareto front. Bars are 95% intervals over seeds: where the bars of two "
+        "models overlap widely, these seeds do not settle which one is better. A crowded part "
+        "of a plot is enlarged in a second panel. The interactive 3D page has a button for "
+        "every combination of three dimensions.",
         "",
         *plots,
     ]
@@ -945,10 +976,7 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
     weights = ", ".join(f"{k} {v:g}" for k, v in cfg.evaluation.rank_weights.items())
     if _anchored(combined):
         lines += ["", *_primary_lines(combined, ranking_summary, weights, paths, links)]
-        plots = links.plots(paths.evaluation_plots, "*_vs_*") + links.plots(
-            paths.evaluation_plots, "rank_tradeoff*"
-        )
-        lines += ["", *(plots or ["_Trade-off plots not rendered yet: run `synthdata-plot`._"])]
+        lines += ["", *_tradeoff_plots(paths, links)]
         return "\n".join(lines).rstrip()
     lines += [
         "",
@@ -965,10 +993,7 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
         "per-group scores).",
         "",
     ]
-    plots = links.plots(paths.evaluation_plots, "*_vs_*") + links.plots(
-        paths.evaluation_plots, "rank_tradeoff*"
-    )
-    lines += plots or ["_Trade-off plots not rendered yet: run `synthdata-plot`._"]
+    lines += _tradeoff_plots(paths, links)
     return "\n".join(lines).rstrip()
 
 
@@ -1005,7 +1030,8 @@ def _distribution_summary(
         "continuous ones (0 identical, 1 disjoint). Both sides leave out blank cells: real "
         "values that were missing and synthetic values blanked by their missing indicator "
         "(as in `released/`), so imputed values are not compared. Each model's figure "
-        "shows its columns that differ most; the full figure has every column, and "
+        "shows the columns that differ most for its first seed; the full figure has every "
+        "column, and "
         "`<model>_filled` compares the filled data the metrics score. Every column and "
         f"model: {links.file(table_path)}.",
         "",
@@ -1023,20 +1049,34 @@ def _distribution_summary(
         }
     ).sort_values("mean", kind="stable")
     lines += [_dataframe_to_markdown(summary), ""]
-    for model in summary["model"]:
-        top = next(iter(sorted(directory.glob(f"{model}_top_columns.*"))), None)
-        full = next(iter(sorted(directory.glob(f"{model}.*"))), None)
+    # One figure per model: with several seeds the others are linked, since
+    # they show the same model's habits and would fill most of the page.
+    seeds: dict[str, list] = {}
+    for name in summary["model"]:
+        seeds.setdefault(split_replicate_name(str(name))[0], []).append(str(name))
+    for model, names in seeds.items():
         lines += [f"**{model}**", ""]
-        if top is not None:
-            lines += [f"![{model}: columns that differ most]({links.rel(top)})", ""]
-        if full is not None:
-            lines += [f"Every column: {links.file(full)}", ""]
+        names = sorted(names, key=model_sort_key)
+        for i, name in enumerate(names):
+            top = next(iter(sorted(directory.glob(f"{name}_top_columns.*"))), None)
+            full = next(iter(sorted(directory.glob(f"{name}.*"))), None)
+            if top is not None and i == 0:
+                lines += [f"![{name}: columns that differ most]({links.rel(top)})", ""]
+            parts = []
+            if top is not None and i > 0:
+                parts.append(f"columns that differ most: {links.file(top)}")
+            if full is not None:
+                parts.append(f"every column: {links.file(full)}")
+            if parts:
+                lines += [f"- `{name}`: {', '.join(parts)}"]
+        lines += [""]
     return lines
 
 
 def _feature_importance_lines(extras, paths: _Paths, links: _Links) -> list:
     """Whether the panel's models rely on the same features on each dataset as
-    on real data. Agreement values only: the page names no feature."""
+    on real data. The text gives agreement values only and names no feature;
+    the embedded figure does (tier ``real-detail``)."""
     lines = ["", "#### Do the same features matter?", ""]
     table = extras.get("feature_importance_agreement")
     if table is None or table.empty:
@@ -1149,6 +1189,19 @@ def _feature_importance_lines(extras, paths: _Paths, links: _Links) -> list:
                 ).rename(columns={"scope": "readout", "n_splits": "splits"})
             ),
             "",
+        ]
+    # The figure names features, the text of this page does not: the figure
+    # has its own sensitivity tier and synthdata-export leaves it out.
+    figure = links.plots(paths.evaluation_plots, "top_features.*", embed_large=True)
+    if figure:
+        lines += [
+            "**Which features?** The features the panel relies on most when it is fitted on real "
+            "rows (first column) and on each dataset, by the consensus list. The number is the "
+            "feature's place in that dataset's list, the shade its share of the importance. A "
+            "sound dataset repeats the first column's leading places. Importance says what the "
+            "models use to predict, not what causes the outcome.",
+            "",
+            *figure,
         ]
     lines += [
         f"Tables: {links.file(paths.evaluation / fi.AGREEMENT_FILENAME)}, "

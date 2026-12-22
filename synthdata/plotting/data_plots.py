@@ -2,16 +2,16 @@
 
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from synthdata.data import Dataset
 from synthdata.plotting import (
-    add_histogram_with_kde,
+    MAX_PANEL_CATEGORIES,
     column_bar_chart,
-    ordered_categories,
+    draw_categories,
+    draw_numbers,
+    panel_grid,
     save_matplotlib_figure,
-    set_category_ticks,
     wrapped_title,
 )
 
@@ -24,33 +24,20 @@ def plot_column_distributions(
     category_orders: dict | None = None,
 ):
     """Grid of categorical bars and continuous density histograms with KDEs."""
-    import matplotlib.pyplot as plt
+    wide = [c in categorical_columns and df[c].nunique() > MAX_PANEL_CATEGORIES for c in columns]
+    fig, axes = panel_grid(wide, ncols, (3.2, 3))
 
-    n = len(columns)
-    ncols = min(ncols, n) or 1
-    nrows = int(np.ceil(n / ncols))
-    fig, axes = plt.subplots(nrows, ncols, figsize=(3.2 * ncols, 3 * nrows))
-    axes_flat = np.atleast_1d(axes).flatten()
-
-    for ax, col in zip(axes_flat, columns, strict=False):
+    for ax, col in zip(axes, columns, strict=True):
         series = df[col].dropna()
         if col in categorical_columns:
-            counts = series.value_counts()
-            categories = ordered_categories(
-                set(counts.index), category_orders.get(col) if category_orders else None
-            )
-            counts = counts.reindex(categories, fill_value=0)
-            positions = np.arange(len(categories))
-            ax.bar(positions, counts.values, zorder=3)
-            set_category_ticks(ax, positions, categories)
+            order = category_orders.get(col) if category_orders else None
+            draw_categories(ax, {"data": series.value_counts()}, order)
+            ax.set_ylabel("rows")
         else:
-            add_histogram_with_kde(ax, series, bins=20, label="data")
-            ax.set_ylabel("density")
+            draw_numbers(ax, {"data": series})
         ax.set_title(wrapped_title(col), fontsize=9)
-        ax.grid(True, linestyle="--", alpha=0.4, zorder=0)
-
-    for ax in axes_flat[len(columns) :]:
-        ax.axis("off")
+        ax.set_axisbelow(True)
+        ax.grid(True, axis="y", color="#e6e6e6", lw=0.8)
 
     fig.tight_layout()
     return fig
@@ -84,8 +71,8 @@ def save_data_plots(
     full_df = dataset.decode_ordinal_frame(dataset.full_df)
     fig1 = plot_column_distributions(
         full_df,
-        dataset.feature_columns,
-        dataset.categorical_columns,
+        [*dataset.feature_columns, dataset.target_column],
+        dataset.all_categorical_columns,
         category_orders=dataset.ordinal_category_orders,
     )
     save_matplotlib_figure(
