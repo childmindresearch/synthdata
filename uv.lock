@@ -4705,7 +4705,7 @@ provides-extras = ["testing", "goggle", "all"]
 
 [[package]]
 name = "synthdata"
-version = "0.52.4"
+version = "0.52.5"
 source = { editable = "." }
 dependencies = [
     { name = "altair" },

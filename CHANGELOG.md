@@ -4,6 +4,14 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.52.5 (2026-12-22)
+
+For people working on the code with Claude Code. Nothing in the pipeline changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.
+
+### Fixed
+
+- **The Stop hook shows the agent what failed.** When a check failed, the message held the last 60 lines of the whole log, which were type-check warnings even when the lint check had failed. It now holds the output of each check that failed, without the type-check warnings (they do not fail the check), and says how much was left out. The full log still holds the output of every check, with one line for each type-check finding (`uv run ty check` shows the code around it).
+
 ## 0.52.4 (2026-12-21)
 
 Rules for people and coding agents change, so that the same checks do not run several times over. Nothing in the pipeline or the tests changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.
