@@ -24,7 +24,7 @@ from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.fairness_gaps import MIN_GROUP_ROWS
 from synthdata.evaluation.privacy_attacks import SUBGROUP_MIN_PATIENTS
 from synthdata.evaluation.sizes import unranked_models
-from synthdata.utils import get_logger, shareable_error, split_replicate_name
+from synthdata.utils import SEE_THE_LOG, get_logger, shareable_error, split_replicate_name
 
 logger = get_logger(__name__)
 
@@ -47,6 +47,20 @@ def _row(check, model, ok, value, limit, detail) -> dict:
         "limit": limit,
         "detail": detail,
     }
+
+
+def without_error_text(checks: pd.DataFrame | None) -> pd.DataFrame | None:
+    """A stored ``checks.csv`` as the report and the model cards may quote it.
+
+    Before 0.55.2 a check that raised stored the error's message, which can
+    quote a real value; ``synthdata-plot`` still reads those files.
+    """
+    if checks is None or not {"check", "detail"} <= set(checks.columns):
+        return checks
+    raised = checks["check"].isin(["screens_ran", "data_checks_ran"])
+    old = raised & ~checks["detail"].astype(str).str.endswith(SEE_THE_LOG)
+    note = "the error's message is left out because it can quote a real value"
+    return checks.assign(detail=checks["detail"].mask(old, note))
 
 
 def _row_hashes(frame: pd.DataFrame, columns: list) -> pd.Series:

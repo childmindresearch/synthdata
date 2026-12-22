@@ -1,5 +1,6 @@
 """Model cards: layout in step with the docs template, filled from the run's tables."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,6 +61,7 @@ def test_card_of_a_dp_model_states_the_guarantee_of_its_privacy_records():
     assert "at most 1 row(s) of each patient" in caveats
     # It covers the released file, not the scored copy.
     assert "not the copy scored here, whose row count is the real one" in caveats
+    assert "so the guarantee does not cover them" in caveats  # the card's scores
     # Two replicates at epsilon 1 spend 2 together.
     assert "releasing all 2 spends epsilon 2, delta 2e-09" in caveats
     assert "not part of the guarantee" in caveats
@@ -81,6 +83,7 @@ def test_card_of_a_dp_model_says_when_the_guarantee_is_broken():
     ):
         caveats = _caveats("aim_eps10", records)
         assert "does **not** hold" in caveats
+        assert "ran at epsilon 1, delta 1e-09, per patient" in caveats
         assert caveats.count(reason) == 1
         assert "have a formal guarantee" not in caveats
         assert NO_GUARANTEE not in caveats
@@ -135,6 +138,34 @@ def test_privacy_records_are_read_next_to_the_released_sets(tmp_path):
         "aim_eps1": None,
         "aim_eps10": None,
     }
+
+
+def test_written_cards_read_the_records_and_leave_out_old_error_text(tmp_path):
+    """From the files of a run, including a checks.csv written before 0.55.2."""
+    from synthdata.evaluation.model_cards import write_model_cards
+
+    released = tmp_path / "gen" / "released"
+    released.mkdir(parents=True)
+    (released / "mst_eps1__rep1_privacy.json").write_text(json.dumps(_privacy_record()))
+    pd.DataFrame(
+        {
+            "check": ["data_checks_ran", "columns_match"],
+            "model": "mst_eps1__rep1",
+            "status": "warn",
+            "value": [float("nan"), 1],
+            "limit": [float("nan"), 0],
+            "detail": ["could not convert 'patient 17'", "missing ['a']"],
+        }
+    ).to_csv(tmp_path / "checks.csv", index=False)
+    dataset = SimpleNamespace(
+        name="toy", version="1", target_column="y", train_df=pd.DataFrame({"a": range(10)})
+    )
+    combined = _combined(["mst_eps1__rep1", "baseline_marginals", "baseline_train_copy"])
+    (path,) = write_model_cards(Config(), dataset, combined, tmp_path, tmp_path / "gen")
+    card = path.read_text()
+    assert "have a formal guarantee, each with epsilon 1" in card
+    assert "patient 17" not in card
+    assert "Check `data_checks_ran`" in card and "missing ['a']" in card
 
 
 def test_card_reads_tuned_settings_warnings_and_missing_metrics():

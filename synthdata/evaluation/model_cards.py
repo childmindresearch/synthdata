@@ -22,6 +22,7 @@ from synthdata import layout
 from synthdata.evaluation import sizes
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC, METRIC_TYPES
+from synthdata.evaluation.checks import without_error_text
 from synthdata.evaluation.primary import BEST_ANCHOR, COPY, MARGINALS, pareto_dims
 from synthdata.utils import (
     archive_superseded,
@@ -488,6 +489,14 @@ def _stated_guarantee(record) -> dict | None:
     return stated if valid else None
 
 
+def _budget(record: dict) -> str:
+    """The guarantee's terms: epsilon, delta, what one unit is, and how many rows it may hold."""
+    unit = f"per patient, from at most {record['max_rows']} row(s) of each patient"
+    if record["unit"] == "row":
+        unit = "per row, not per patient: a patient with several rows is protected less"
+    return f"epsilon {record['epsilon']:g}, delta {record['delta']:g}, {unit}"
+
+
 def _privacy_caveats(
     model: str, names: list, records: dict, source: str, scored_size_is_real: bool
 ) -> list:
@@ -526,31 +535,26 @@ def _privacy_caveats(
         reasons = list(dict.fromkeys(c for record in broken for c in record["caveats"]))
         lines.append(
             f"{title}the end-to-end guarantee does **not** hold for this model's released files, "
-            "although the mechanism ran with a privacy budget. "
+            f"although the mechanism ran at {'; or '.join(dict.fromkeys(map(_budget, broken)))}. "
             + " ".join(reasons or ["The privacy record gives no reason."])
         )
     if lines or not known:
         return [*lines, attacks]
 
-    terms = []
-    for record in known:
-        rows = f"from at most {record['max_rows']} row(s) of each patient"
-        if record["unit"] == "row":
-            rows = "per row, not per patient: a patient with several rows is protected less"
-        else:
-            rows = f"per patient, {rows}"
-        terms.append(f"epsilon {record['epsilon']:g}, delta {record['delta']:g}, {rows}")
     epsilon, delta = (sum(record[key] for record in known) for key in ("epsilon", "delta"))
     spent = (
-        f" This model has {len(known)}: releasing all {len(known)} spends epsilon {epsilon:g}, delta {delta:g}."
+        f" This model has {len(known)}: releasing all {len(known)} spends "
+        f"epsilon {epsilon:g}, delta {delta:g}."
         if len(known) > 1
         else ""
     )
     real_size = ", whose row count is the real one" if scored_size_is_real else ""
     return [
         f"{title}this model's released files have a formal guarantee, each with "
-        f"{'; or '.join(dict.fromkeys(terms))} (`released/<name>_privacy.json`). It covers the "
-        f"files in `released/`, not the copy scored here{real_size}.",
+        f"{'; or '.join(dict.fromkeys(map(_budget, known)))} (`released/<name>_privacy.json`). It covers the "
+        f"files in `released/`, not the copy scored here{real_size}. The scores on this card are "
+        "computed from real rows without noise, so the guarantee does not cover them, nor a choice "
+        "of model or replicate made from them.",
         "- Epsilons and deltas add up over every released file, of this model and of every other "
         f"differentially private model fitted on the same patients.{spent}",
         f"{attacks} They are not part of the guarantee.",
@@ -656,7 +660,7 @@ def write_model_cards(
         "tstr": _read(evaluation_dir / "tstr_holdout.csv"),
         "attacks": _read(evaluation_dir / "privacy_attacks.csv"),
         "fairness_gaps": _read(evaluation_dir / "fairness_gaps.csv"),
-        "checks": _read(evaluation_dir / "checks.csv"),
+        "checks": without_error_text(_read(evaluation_dir / "checks.csv")),
         "dataset_sizes": _read(evaluation_dir / sizes.SIZES_FILENAME),
         "best_params": load_json(Path(best_path), default={}),
         "provenance": _generation_provenance(manifest_path),

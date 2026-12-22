@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from synthdata.evaluation.checks import run_output_checks
+from synthdata.evaluation.checks import run_output_checks, without_error_text
 
 
 @pytest.fixture
@@ -234,6 +234,10 @@ def test_an_errors_text_goes_to_the_log_not_to_the_shareable_table(dataset, mock
     assert table["detail"].str.contains("log").all()
     assert "patient 17" not in table.to_csv()
     assert caplog.text.count("patient 17") >= 2
+    # A table written before 0.55.2 is not quoted; a new one is, unchanged.
+    assert without_error_text(table).equals(table)
+    old = without_error_text(table.assign(detail=secret))
+    assert not old["detail"].str.contains("patient 17").any()
 
 
 def test_a_protected_column_no_metric_covers_is_a_named_warning(dataset):

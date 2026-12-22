@@ -75,6 +75,6 @@ Scores are relative to this run; the privacy evidence is not a formal guarantee;
 the intervals' sources of noise; inherited bias. Fixed text, except for the
 differentially private models (AIM and MST), whose card states the guarantee instead:
 epsilon, delta, the privacy unit and rows per patient; that it covers the released file
-and not the scored copy; that epsilons add up over released files; and why, when the
+and neither the scored copy nor the card's scores; that epsilons add up over released files; and why, when the
 guarantee does not hold or cannot be confirmed [released/<name>_privacy.json]
 ```

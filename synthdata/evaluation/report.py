@@ -23,6 +23,7 @@ from synthdata.data import Dataset
 from synthdata.evaluation import feature_importance, ranking_agreement, sizes
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC, METRIC_TYPES
+from synthdata.evaluation.checks import without_error_text
 from synthdata.evaluation.combine import (
     UNRANKED_FILENAME,
     mean_and_interval,
@@ -49,6 +50,7 @@ from synthdata.evaluation.privacy_attacks import (
 )
 from synthdata.sensitivity import band_count, drop_small_groups
 from synthdata.utils import (
+    SEE_THE_LOG,
     SUPERSEDED_DIRNAME,
     get_logger,
     model_sort_key,
@@ -272,6 +274,7 @@ def _load_extras(evaluation_dir: Path, combined: pd.DataFrame, extras: dict) -> 
                 extras[key] = pd.read_csv(path, **kwargs)  # ty: ignore[no-matching-overload]
             except (ValueError, pd.errors.ParserError) as exc:
                 logger.warning("[report] could not read %s: %s", path, exc)
+    extras["checks"] = without_error_text(extras.get("checks"))
     for key, result_key in (("privacy_attacks", "attacks"), ("privacy_subgroups", "subgroups")):
         if extras.get(key) is None:
             table = (extras.get("privacy_result") or {}).get(result_key)
@@ -1749,7 +1752,7 @@ def _fairness_section(combined, extras, paths: _Paths, links: _Links, min_cell: 
             if "error" in report:
                 # The type only: the report can be shared, and the text can quote a value.
                 kind = report.get("error_type") or "failed"
-                rows.append({"model": model, "error": f"{kind}; see the log for its message"})
+                rows.append({"model": model, "error": f"{kind}; {SEE_THE_LOG}"})
                 continue
             stats = report["summary_stats"]
             page = paths.evaluation_plots / "log_disparity" / f"{model}.html"

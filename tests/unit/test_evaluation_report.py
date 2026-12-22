@@ -157,7 +157,11 @@ class TestBuildEvaluationReport:
                 "model_b": {"error": "patient 17", "error_type": "KeyError"},
             },
         }
+        row = ["data_checks_ran", "model_a", "warn", np.nan, np.nan, "bad value 'patient 17'"]
+        names = ["check", "model", "status", "value", "limit", "detail"]
+        extras["checks"] = pd.DataFrame([row], columns=names)  # as stored before 0.55.2
         text = build_evaluation_report(cfg, dataset, combined, extras)
+        assert "data_checks_ran" in text
         # The report can be shared; an error's text can quote a patient.
         assert "patient 17" not in text
         assert "KeyError" in _section(text, "6. Fairness")

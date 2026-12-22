@@ -6,11 +6,11 @@ Each entry says what a user sees change, which config keys or output files are n
 
 ## 0.55.2 (2026-12-22)
 
-Two corrections to files meant for sharing. No metric, score, rank, synthetic dataset or config key changes, so no new experiment id or golden re-record is needed. Run `synthdata-plot` on a finished run to rewrite its report and model cards; evaluate it again if its `checks.csv` has a `screens_ran` or `data_checks_ran` row, because the text in it stays until then.
+Two corrections to files meant for sharing. No metric, score, rank, synthetic dataset or config key changes, so no new experiment id or golden re-record is needed. Run `synthdata-plot` on a finished run to rewrite its report and model cards; they leave out error text that an earlier version stored. Evaluate it again if its `checks.csv` has a `screens_ran` or `data_checks_ran` row, because that file keeps the text until then.
 
 ### Fixed
 
-- **The model cards of AIM and MST said "no differential privacy".** They now state the guarantee from `released/<name>_privacy.json`: epsilon, delta, the privacy unit and the rows per patient, that it covers the released file and not the scored copy, and that epsilons add up over every released file. A card says so when the guarantee does not hold, with the reasons, and claims none when the record is missing or unreadable. The cards of all other models are unchanged.
+- **The model cards of AIM and MST said "no differential privacy".** They now state the guarantee from `released/<name>_privacy.json`: epsilon, delta, the privacy unit and the rows per patient, that it covers the released file and neither the scored copy nor the card's scores, and that epsilons add up over every released file. A card says so when the guarantee does not hold, with the reasons, and claims none when the record is missing or unreadable. The cards of all other models are unchanged.
 - **Error text could reach shareable files.** An error's message can quote a real value. `checks.csv` (`screens_ran`, `data_checks_ran`), the log-disparity table of `report.md`, the experiment's `manifest.json` (`generation_plot_failed`) and SynthEval's checkpoint files now give the error's type only. The message is in the run log. Files written by earlier versions keep what they hold: look for these entries before you share them.
 
 ## 0.54.0 (2026-12-22)
