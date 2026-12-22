@@ -4,7 +4,7 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
-## 0.54.1 (2026-12-22)
+## 0.55.1 (2026-12-22)
 
 The class-share check no longer warns about differentially private models for learning what they were given. Only `checks.csv` and the report change, and only for runs with `generation.dp` on data with several rows per patient: no metric value, score, rank or synthetic dataset moves, no config key changes, and no new experiment id or golden re-record is needed. Evaluate an experiment again to get the corrected warnings.
 
@@ -15,6 +15,21 @@ The class-share check no longer warns about differentially private models for le
 ### Added
 
 - **The report says when these models learned from a different population.** Section 3 (Fidelity) names the models, how many of the training rows they used and how far that alone moves the class shares. Every score still compares them with the same real rows as the other models; what that costs was measured on a public table (docs/verification.md, row "mst, aim").
+
+## 0.55.0 (2026-12-22)
+
+`report.md` is easier to digest. No metric, score, rank, config key or output file changes, so no new experiment id or golden re-record is needed. Run `synthdata-plot` on a finished run to rewrite its report; the earlier one moves to `superseded/`.
+
+### Changed
+
+- **Each section of the report opens on its answer.** Explanations, secondary tables, most figures and the file index are in collapsed blocks. Nothing is removed from the file.
+- A table at the top says which question each section answers.
+- "At a glance" compares the recommended model, the models tied with it and the two baselines in one table, and groups the output-check warnings by check. Run details are collapsed.
+- The holdout TSTR table shows the main scores first; per-class scores, TSTS and the transfer gap are one click away.
+
+### Added
+
+- The privacy section explains what each Anonymeter attack assumes, does and counts as success.
 
 ## 0.54.0 (2026-12-22)
 
