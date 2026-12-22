@@ -12,7 +12,7 @@ Real rows no longer reach the system temp folder, shared memory or the home fold
 
 - **TabularARGN left a copy of its training rows in the home folder after every fit.** Its library loads the rows with Hugging Face `datasets`, which copies them to `~/.cache/huggingface/datasets/parquet/` and never removes them, also after a run that finished. The columns had code names and the numbers were split into digits, but the values can be read back. The copy now goes to the data folder's `scratch/` and is removed with the fit.
 - **Temporary files with real rows went to `/tmp` and `/dev/shm`.** TabularARGN kept its working folder in `/tmp`, joblib put arrays over 1 MB in `/dev/shm`, and the pipeline's worker processes returned their results through `/tmp`. They were removed at the end, but a killed run left them. Every command now sends the temporary files of its whole process tree to `<data_dir>/data_v_<version>/scratch/`, readable by your user only, before it reads the first row. The next command on the same data removes what a killed run left there.
-- A leftover scratch folder is recognized also when its process number has been given to another process since, which is common in containers.
+- A leftover scratch folder is recognized also when its process number has been given to another process since, or when the killed process is still listed as defunct. Both are common in containers.
 - `synthdata-export` treated the settings files of the per-class SynthEval passes (`syntheval_ovr_<class>_preset.json`, `syntheval_binary_target_preset.json`) as real rows, because they had no sensitivity rule. They hold the same fixed metric settings as `syntheval_preset.json` and now have its tier, `aggregate`.
 
 ### Changed

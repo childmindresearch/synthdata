@@ -984,7 +984,8 @@ What is still written elsewhere holds no data: compiled code and font lists in `
 
 ```bash
 ls -d ~/.cache/huggingface/datasets/parquet/default-*          # TabularARGN: a copy of the train rows per fit, kept after every run
-ls -d /tmp/mostlyai_* /tmp/synthdata-* /dev/shm/joblib_memmapping_folder_*   # only after a killed run
+# Only after a killed run:
+ls -d /tmp/mostlyai_* /tmp/synthdata-* /tmp/synthdata_* /tmp/joblib_memmapping_folder_* /dev/shm/joblib_memmapping_folder_*
 ```
 
 The first folder can also hold tables that you loaded with Hugging Face `datasets` for other work. If `HF_HOME`, `HF_DATASETS_CACHE` or `TMPDIR` was set, look there instead. On a cluster, `/tmp` and `/dev/shm` are on the node that ran the job.

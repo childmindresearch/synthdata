@@ -20,6 +20,7 @@ import argparse
 import multiprocessing as mp
 import os
 import time
+from pathlib import Path
 
 
 def _fit(csv, model, epochs, device, barrier, out, role="main"):
@@ -48,6 +49,10 @@ def main():
     parser.add_argument("--background", help="model for the other k - 1 fits")
     parser.add_argument("--background-epochs", type=int, default=40)
     args = parser.parse_args()
+    # The fits read real rows; their libraries' temporary files stay next to the CSV.
+    from synthdata.scratch import confine_temp_files
+
+    confine_temp_files(Path(args.csv).resolve().parent)
     ctx = mp.get_context("spawn")
     print(f"model={args.model} epochs={args.epochs} device={args.device}")
     if args.background:

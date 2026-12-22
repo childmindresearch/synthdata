@@ -21,6 +21,7 @@ Two things stay outside, and neither holds data: named semaphores
 data folder is on a network drive, the GPU slot table (:mod:`synthdata.gpu_slots`).
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -41,8 +42,6 @@ SCRATCH_PREFIX = "synthdata_"
 OWNER_FILENAME = "owner.json"
 #: A scratch folder this young with no owner record is just being made, not a leftover.
 _OWNER_GRACE_SECONDS = 60
-#: Two readings of one process's start time differ by rounding only.
-_START_TOLERANCE_SECONDS = 2.0
 
 #: What Python (and most C and C++ libraries) and joblib read to place temporary
 #: files. joblib's own variable is needed: without it, it prefers ``/dev/shm``.
@@ -114,30 +113,69 @@ def folder_for_locks() -> str:
     return system if system and not on_local_disk(current) else current
 
 
+def _process_start(pid: int) -> str | None:
+    """What tells process ``pid`` from another one given the same number; None if unknown.
+
+    The kernel's own start count and boot id (Linux). A start time in seconds
+    would shift whenever the system clock is corrected, and a running process
+    would then look like another one.
+    """
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        # The second field, the command in parentheses, may itself hold spaces and ")".
+        fields = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+        return f"{boot}:{fields[19]}"
+    except (OSError, IndexError):
+        return None
+
+
 def write_owner(folder: Path) -> None:
     """Record which process made ``folder``, for :func:`remove_stale_scratch`."""
     owner = {
         "host": socket.gethostname(),
         "pid": os.getpid(),
-        "started": psutil.Process().create_time(),
+        "started": _process_start(os.getpid()),
     }
     (folder / OWNER_FILENAME).write_text(json.dumps(owner), encoding="utf-8")
 
 
-def _owner_is_alive(pid: int, started: float | None) -> bool:
+def _owner_is_alive(pid: int, started: str | None) -> bool:
     """Whether the process that made a folder still runs.
 
-    The start time tells it from a later process that was given the same
-    number, which is common in a container. Records written before 0.53.2 have none.
+    Process numbers are reused, often within hours in a container, so the
+    recorded start must match too, where both are known (records written
+    before 0.53.2 have none). A defunct process has ended.
     """
     # psutil rather than os.kill(pid, 0), which sends a real signal on Windows.
     try:
-        now = psutil.Process(pid).create_time()
+        if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+            return False
     except psutil.NoSuchProcess:
         return False
     except psutil.Error:
-        return True  # it exists, but may not be inspected
-    return started is None or abs(now - started) < _START_TOLERANCE_SECONDS
+        pass  # it exists, but may not be inspected
+    now = _process_start(pid)
+    return started is None or now is None or now == started
+
+
+def _remove_folder(folder: Path) -> bool:
+    """Remove ``folder``, its owner record last; whether it is gone.
+
+    What cannot be removed yet (a file still open on a network drive) keeps
+    its record, so that a later run tries again.
+    """
+    with contextlib.suppress(OSError):
+        for entry in folder.iterdir():
+            if entry.name == OWNER_FILENAME:
+                continue
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                with contextlib.suppress(OSError):
+                    entry.unlink()
+        if [entry.name for entry in folder.iterdir()] in ([], [OWNER_FILENAME]):
+            shutil.rmtree(folder, ignore_errors=True)
+    return not folder.exists()
 
 
 def _age_seconds(folder: Path) -> float:
@@ -169,8 +207,8 @@ def remove_stale_scratch(scratch_dir: str | Path) -> list[Path]:
         try:
             owner = json.loads((folder / OWNER_FILENAME).read_text(encoding="utf-8"))
             host, pid = owner["host"], int(owner["pid"])
-            started = float(owner["started"]) if "started" in owner else None
-        except (OSError, ValueError, KeyError, TypeError):
+            started = owner.get("started")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             if _age_seconds(folder) < _OWNER_GRACE_SECONDS:
                 continue  # another process has just made it and is about to write its record
             logger.warning(
@@ -189,7 +227,13 @@ def remove_stale_scratch(scratch_dir: str | Path) -> list[Path]:
             continue
         if _owner_is_alive(pid, started):
             continue
-        shutil.rmtree(folder, ignore_errors=True)
+        if not _remove_folder(folder):
+            logger.warning(
+                "Scratch folder %s may hold train rows of a run that was killed and could not be "
+                "removed; the next run tries again",
+                folder,
+            )
+            continue
         removed.append(folder)
         logger.warning(
             "Removed %s: temporary files (possibly train rows) left behind by a run that was "
@@ -243,4 +287,4 @@ def remove_own_scratch() -> None:
     while _own:
         folder, pid = _own.pop()
         if pid == os.getpid():
-            shutil.rmtree(folder, ignore_errors=True)
+            _remove_folder(folder)

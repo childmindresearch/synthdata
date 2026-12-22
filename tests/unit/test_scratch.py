@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -133,8 +132,41 @@ def test_the_next_run_removes_what_a_killed_run_left(tmp_path, system_temp):
 def test_a_reused_process_number_does_not_keep_a_leftover(tmp_path):
     folder = tmp_path / "synthdata_tmp_x"
     folder.mkdir()
-    owner = {"host": socket.gethostname(), "pid": os.getpid(), "started": time.time() - 1e6}
+    owner = {"host": socket.gethostname(), "pid": os.getpid(), "started": "an earlier boot:1"}
     (folder / scratch.OWNER_FILENAME).write_text(json.dumps(owner))
+    assert scratch.remove_stale_scratch(tmp_path) == [folder]
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads /proc")
+def test_a_corrected_clock_does_not_make_a_running_process_look_dead(tmp_path, monkeypatch):
+    folder = tmp_path / "synthdata_tmp_x"
+    folder.mkdir()
+    scratch.write_owner(folder)
+    monkeypatch.setattr(scratch.psutil.Process, "create_time", lambda self: 0.0)
+    assert scratch.remove_stale_scratch(tmp_path) == [] and folder.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no defunct processes")
+def test_a_defunct_owner_counts_as_ended(tmp_path):
+    process = subprocess.Popen([sys.executable, "-c", "pass"])
+    os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)  # ended, not collected
+    folder = tmp_path / "synthdata_tmp_x"
+    folder.mkdir()
+    owner = {"host": socket.gethostname(), "pid": process.pid}
+    (folder / scratch.OWNER_FILENAME).write_text(json.dumps(owner))
+    assert scratch.remove_stale_scratch(tmp_path) == [folder]
+    process.wait()
+
+
+def test_what_cannot_be_removed_yet_is_tried_again(tmp_path, monkeypatch, caplog):
+    folder = tmp_path / "synthdata_tmp_x"
+    (folder / "busy").mkdir(parents=True)
+    owner = {"host": socket.gethostname(), "pid": os.getpid(), "started": "an earlier boot:1"}
+    (folder / scratch.OWNER_FILENAME).write_text(json.dumps(owner))
+    with monkeypatch.context() as patch:
+        patch.setattr(scratch.shutil, "rmtree", lambda *args, **kwargs: None)
+        assert scratch.remove_stale_scratch(tmp_path) == []
+    assert "could not be removed" in caplog.text
     assert scratch.remove_stale_scratch(tmp_path) == [folder]
 
 
