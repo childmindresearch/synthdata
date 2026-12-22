@@ -57,6 +57,34 @@ class TestBuildEvaluationReport:
             assert header in text
         assert "privacy gate" not in text.lower()
 
+    def test_fidelity_says_when_dp_models_learn_from_fewer_rows_per_patient(
+        self, make_config, make_dataset, mocker
+    ):
+        from synthdata.generation.dp_backend import LearnedPopulation
+
+        cfg, dataset = make_config(), make_dataset()
+        # No DP models: nothing to say.
+        plain = build_evaluation_report(cfg, dataset, _combined_table(), {})
+        assert "learn from a different population" not in plain
+
+        mocker.patch(
+            "synthdata.generation.dp_backend.learned_population",
+            return_value=LearnedPopulation(
+                models=["mst_eps1", "aim_eps1"],
+                max_rows_per_patient=1,
+                rows_used=4000,
+                rows_total=6000,
+                class_shares=pd.Series({0: 0.7, 1: 0.3}),
+                class_share_gap=0.126,
+            ),
+        )
+        text = build_evaluation_report(cfg, dataset, _combined_table(), {})
+        section = _section(text, "3. Fidelity")
+        assert "learn from a different population" in section
+        assert "`mst_eps1`, `aim_eps1` use at most 1 row(s) per patient" in section
+        assert "4,000 of the 6,000 training rows" in section
+        assert "up to 12.6 percentage points" in section
+
     def test_fairness_section_shows_holdout_gaps_and_the_no_signal_gate(
         self, make_config, make_dataset
     ):

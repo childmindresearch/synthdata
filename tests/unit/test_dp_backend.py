@@ -8,6 +8,7 @@ what goes in, what comes out and what the pipeline does with it.
 """
 
 import json
+import types
 from pathlib import Path
 
 import numpy as np
@@ -327,3 +328,61 @@ def test_unknown_mechanism_arguments_are_refused(clinic):
     cfg.generation.dp.aim_params = {"max_model_size": 1}
     with pytest.raises(ValueError, match="aim_params"):
         cfg.generation.dp.validate()
+
+
+def _several_rows_per_patient(rng, n_patients=400):
+    """Patients with 1 to 4 rows whose class depends on how many rows they have."""
+    counts = rng.integers(1, 5, n_patients)
+    ids = pd.Series(np.repeat(np.arange(n_patients), counts))
+    target = (rng.random(len(ids)) < np.repeat(counts, counts) / 5).astype(int)
+    frame = pd.DataFrame({"x": rng.normal(size=len(ids)), "target": target})
+    # Row labels that are not 0..n-1 and rows not grouped by patient, as after a split.
+    order = rng.permutation(len(frame))
+    frame, ids = frame.iloc[order], ids.iloc[order]
+    return frame.set_axis(frame.index + 1000), ids.set_axis(ids.index + 1000)
+
+
+@pytest.mark.parametrize("max_rows", [1, 2])
+def test_learned_class_shares_are_the_average_of_the_rows_actually_kept(clinic, max_rows):
+    cfg, _ = clinic
+    cfg.generation.dp.max_rows_per_patient = max_rows
+    frame, ids = _several_rows_per_patient(np.random.default_rng(0))
+    dataset = types.SimpleNamespace(
+        train_df=frame, patient_ids=ids, target_column="target", target_is_categorical=True
+    )
+
+    learned = dp_backend.learned_population(cfg, dataset)
+
+    kept = [dp_backend.bound_contributions(frame, ids, max_rows, seed) for seed in range(200)]
+    assert {len(k) for k in kept} == {learned.rows_used}
+    simulated = np.mean([k["target"].mean() for k in kept])
+    assert learned.class_shares[1] == pytest.approx(simulated, abs=0.003)
+    assert learned.class_shares.sum() == pytest.approx(1)
+    # The case is a real one: the train split's own share is well away from it.
+    assert learned.class_share_gap == pytest.approx(
+        abs(learned.class_shares[1] - frame["target"].mean())
+    )
+    assert learned.class_share_gap > 0.02
+    assert learned.rows_total == len(frame)
+
+
+def test_no_learned_population_when_the_dp_models_use_every_row(clinic):
+    cfg, _ = clinic
+    frame, ids = _several_rows_per_patient(np.random.default_rng(0))
+    dataset = types.SimpleNamespace(
+        train_df=frame, patient_ids=ids, target_column="target", target_is_categorical=True
+    )
+    dp = cfg.generation.dp
+
+    dp.max_rows_per_patient = 4  # no patient has more
+    assert dp_backend.learned_population(cfg, dataset) is None
+    dp.max_rows_per_patient = 1
+    assert dp_backend.learned_population(cfg, dataset) is not None
+    dp.privacy_unit = "row"
+    assert dp_backend.learned_population(cfg, dataset) is None
+    dp.privacy_unit = "patient"
+    dp.enabled = False
+    assert dp_backend.learned_population(cfg, dataset) is None
+    dp.enabled = True
+    dataset.patient_ids = None
+    assert dp_backend.learned_population(cfg, dataset) is None

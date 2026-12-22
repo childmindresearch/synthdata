@@ -36,6 +36,7 @@ scored set is too, except for its row count, which is the real train row
 count; it is an evaluation input and is not released.
 """
 
+import dataclasses
 import hashlib
 from pathlib import Path
 
@@ -97,6 +98,58 @@ def bound_contributions(
     )
     rank = draws.groupby(ids.to_numpy()).rank(method="first")
     return frame.loc[rank <= max_rows]
+
+
+@dataclasses.dataclass
+class LearnedPopulation:
+    """The train rows the mechanisms learn from, when a patient's rows are bounded."""
+
+    #: Generated models this applies to (``generation.dp`` names, without replicate suffix).
+    models: list[str]
+    max_rows_per_patient: int
+    #: Rows used (the same number in every fit) and rows in the train split.
+    rows_used: int
+    rows_total: int
+    #: Expected share of each target class among the rows used; None for a numeric target.
+    class_shares: pd.Series | None
+    #: Largest difference between those shares and the train split's; None as above.
+    class_share_gap: float | None
+
+
+def learned_population(cfg, dataset: Dataset) -> LearnedPopulation | None:
+    """What :func:`bound_contributions` leaves the DP models of this run to learn from.
+
+    Keeping at most ``k`` rows per patient gives patients with many rows less
+    weight than they have in the train split, so the DP models learn, and
+    should reproduce, other class shares than every other model. Each of a
+    patient's ``m`` rows is kept with probability ``min(k, m) / m``, so the
+    expected shares are the train rows' shares under those weights: no draw
+    is involved, and they hold for every replicate. None when the DP models
+    use every train row (or do not run), so nothing differs.
+    """
+    dp = cfg.generation.dp
+    if not dp.enabled or dp.privacy_unit != "patient" or dataset.patient_ids is None:
+        return None
+    train = dataset.train_df
+    ids = dataset.patient_ids.loc[train.index]
+    per_patient = ids.groupby(ids.to_numpy()).transform("size").to_numpy()
+    kept = np.minimum(int(dp.max_rows_per_patient), per_patient)
+    if (kept == per_patient).all():
+        return None
+    shares = gap = None
+    if dataset.target_is_categorical:
+        target = train[dataset.target_column]
+        weights = pd.Series(kept / per_patient, index=train.index)[target.notna()]
+        shares = weights.groupby(target.dropna().to_numpy()).sum() / weights.sum()
+        gap = float((shares - target.value_counts(normalize=True)).abs().max())
+    return LearnedPopulation(
+        models=dp.model_names(),
+        max_rows_per_patient=int(dp.max_rows_per_patient),
+        rows_used=int(round(float((kept / per_patient).sum()))),
+        rows_total=len(train),
+        class_shares=shares,
+        class_share_gap=gap,
+    )
 
 
 def domain_path(cfg) -> str | None:

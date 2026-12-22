@@ -565,6 +565,8 @@ def run_evaluation(
 
     checks_table = None
     if eval_cfg.run_checks:
+        from synthdata.generation.dp_backend import learned_population
+
         checks_table = checks.run_output_checks(
             dataset,
             selected_datasets,
@@ -577,6 +579,7 @@ def run_evaluation(
             uncovered_protected=custom_eval.find_uncovered_protected_columns(
                 dataset, eval_cfg.custom, eval_cfg.privacy_attacks
             ),
+            learned_population=learned_population(cfg, dataset),
         )
         if eval_cfg.dependency_rules:
             from synthdata.dependencies import evaluate_rules

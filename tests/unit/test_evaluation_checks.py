@@ -230,3 +230,40 @@ def test_a_protected_column_no_metric_covers_is_a_named_warning(dataset):
         assert _status(table, check, "every dataset") == "warn"
     assert table["detail"].str.contains("bracket").all()
     assert run_output_checks(dataset, {}, pd.DataFrame(), True, uncovered_protected={}).empty
+
+
+def test_dp_models_are_held_to_the_class_shares_they_learn_from(dataset):
+    from synthdata.generation.dp_backend import LearnedPopulation
+
+    learned = LearnedPopulation(
+        models=["mst_eps1"],
+        max_rows_per_patient=1,
+        rows_used=150,
+        rows_total=200,
+        class_shares=pd.Series({0: 0.7, 1: 0.3}),
+        class_share_gap=0.2,
+    )
+    as_learned = dataset.test_imputed_df.copy()
+    as_learned["target"] = np.repeat([0, 1], [140, 60])
+    as_train = dataset.test_imputed_df.copy()  # 50/50, the train split's shares
+    datasets = {
+        "mst_eps1": as_learned,
+        "mst_eps1__rep2": as_train,
+        "ctgan": as_train,
+        "ctgan__rep2": as_learned,
+    }
+
+    table = run_output_checks(
+        dataset, datasets, pd.DataFrame(), True, learned_population=learned
+    ).set_index(["check", "model"])
+
+    rows = table.loc["class_shares_match_train"]
+    assert rows["status"].to_dict() == {
+        "mst_eps1": "pass",
+        "mst_eps1__rep2": "warn",  # wrong for this model, although it matches train
+        "ctgan": "pass",
+        "ctgan__rep2": "warn",
+    }
+    assert "at most 1 per patient" in rows.loc["mst_eps1", "detail"]
+    assert "up to 0.200" in rows.loc["mst_eps1", "detail"]
+    assert rows.loc["ctgan", "detail"] == "largest gap between a class's train and synthetic share"

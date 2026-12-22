@@ -53,7 +53,9 @@ def _row_hashes(frame: pd.DataFrame, columns: list) -> pd.Series:
     return pd.util.hash_pandas_object(frame[columns].reset_index(drop=True), index=False)
 
 
-def _dataset_checks(name, synthetic, train, holdout, dataset, match_class_prior) -> list:
+def _dataset_checks(
+    name, synthetic, train, holdout, dataset, match_class_prior, learned=None
+) -> list:
     rows = []
     columns = list(train.columns)
     missing = [c for c in columns if c not in synthetic.columns]
@@ -132,9 +134,25 @@ def _dataset_checks(name, synthetic, train, holdout, dataset, match_class_prior)
 
     if match_class_prior and dataset.target_is_categorical:
         target = dataset.target_column
+        expected = train[target].value_counts(normalize=True)
+        detail = "largest gap between a class's train and synthetic share"
+        if (
+            learned is not None
+            and learned.class_shares is not None
+            and split_replicate_name(name)[0] in learned.models
+        ):
+            # A DP model learns from at most k rows per patient, so its classes
+            # should come out in those rows' shares, not in the train split's.
+            expected = learned.class_shares
+            detail = (
+                "largest gap between a class's synthetic share and its expected share among the "
+                f"train rows the model learns from (at most {learned.max_rows_per_patient} per "
+                "patient, generation.dp); those shares differ from the train split's by up to "
+                f"{learned.class_share_gap:.3f}"
+            )
         shares = pd.concat(
             [
-                train[target].value_counts(normalize=True),
+                expected,
                 synthetic[target].value_counts(normalize=True),
             ],
             axis=1,
@@ -147,7 +165,7 @@ def _dataset_checks(name, synthetic, train, holdout, dataset, match_class_prior)
                 gap <= MAX_CLASS_SHARE_GAP,
                 gap,
                 MAX_CLASS_SHARE_GAP,
-                "largest gap between a class's train and synthetic share",
+                detail,
             )
         )
     return rows
@@ -477,6 +495,7 @@ def run_output_checks(
     baselines: list | None = None,
     sizes: pd.DataFrame | None = None,
     uncovered_protected: dict | None = None,
+    learned_population=None,
 ) -> pd.DataFrame:
     """Run every check; return one row per (check, model).
 
@@ -486,6 +505,9 @@ def run_output_checks(
     cannot run be reported instead of skipped (:func:`_baseline_checks`).
     ``uncovered_protected`` (``custom_eval.find_uncovered_protected_columns``)
     adds the :func:`_protected_column_checks` rows.
+    ``learned_population`` (``dp_backend.learned_population``) gives the class
+    shares the DP models are compared with when they learn from a bounded
+    number of rows per patient; every other model is compared with train.
     """
     train, holdout = dataset.train_imputed_df, dataset.test_imputed_df
     rows = []
@@ -513,7 +535,9 @@ def run_output_checks(
         if is_baseline(name):
             continue
         try:
-            rows += _dataset_checks(name, synthetic, train, holdout, dataset, match_class_prior)
+            rows += _dataset_checks(
+                name, synthetic, train, holdout, dataset, match_class_prior, learned_population
+            )
             if screen_fn is not None:
                 rows += _screen_rows(name, synthetic, screen_fn)
         except Exception as exc:  # noqa: BLE001 -- a check must never stop the evaluation

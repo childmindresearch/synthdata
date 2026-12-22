@@ -4,6 +4,18 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.53.3 (2026-12-22)
+
+The class-share check no longer warns about differentially private models for learning what they were given. Only `checks.csv` and the report change, and only for runs with `generation.dp` on data with several rows per patient (one sentence that explains the output checks is reworded in every report): no metric value, score, rank or synthetic dataset moves, no config key changes, and no new experiment id or golden re-record is needed. Evaluate an experiment again to get the corrected warnings.
+
+### Fixed
+
+- **`class_shares_match_train` compared MST and AIM with the wrong class shares.** They learn from at most `generation.dp.max_rows_per_patient` rows of each patient, so patients with many rows count for less and the class shares differ from the train split's. The check compared them with the train split all the same and warned about nearly every one of these datasets. It now compares them with the expected class shares of the rows they learn from; the `detail` column says so. A model that misses those shares by more than 2 points still warns. All other models are compared with the train split as before.
+
+### Added
+
+- **The report says when these models learned from a different population.** Section 3 (Fidelity) names the models, how many of the training rows they used and how far that alone moves the class shares. Every score still compares them with the same real rows as the other models; what that costs was measured on a public table (docs/verification.md, row "mst, aim").
+
 ## 0.53.1 (2026-12-22)
 
 A finished run no longer leaves defunct ("zombie") processes behind in a container. Nothing else changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.

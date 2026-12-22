@@ -1324,7 +1324,8 @@ def _validity_lines(checks, paths: _Paths, links: _Links) -> list:
     warned = sorted(rows.loc[rows["status"] == "warn", "model"].astype(str).unique())
     lines = [
         "Whether each dataset has the training columns, only categories and numeric ranges the "
-        "training rows have, and the training class shares. Pass or warn, not scored.",
+        "training rows have, and the class shares of the rows its model learns from. Pass or "
+        "warn, not scored.",
         "",
         _dataframe_to_markdown(counts),
     ]
@@ -1334,7 +1335,37 @@ def _validity_lines(checks, paths: _Paths, links: _Links) -> list:
     return lines
 
 
-def _fidelity_section(combined, extras, paths: _Paths, links: _Links, models=None) -> str:
+def _learned_population_lines(learned) -> list:
+    """What to know when the DP models learned from fewer rows per patient than the others.
+
+    ``learned`` is ``dp_backend.learned_population``'s result.
+    """
+    if learned is None:
+        return []
+    text = (
+        "**The differentially private models learn from a different population.** "
+        f"{', '.join(f'`{m}`' for m in learned.models)} use at most "
+        f"{learned.max_rows_per_patient} row(s) per patient (`generation.dp.max_rows_per_patient`), "
+        f"{learned.rows_used:,} of the {learned.rows_total:,} training rows, so patients with many "
+        "rows count for less than they do in the training split."
+    )
+    if learned.class_share_gap is not None:
+        text += (
+            " This alone moves the share of a target class by up to "
+            f"{100 * learned.class_share_gap:.1f} percentage points."
+        )
+    text += (
+        " Every score still compares these models with the whole training split or holdout, as it "
+        "does the other models, so part of their distance from the real data can be this "
+        "difference rather than noise or a poor fit. Only the output check on class shares "
+        "(`class_shares_match_train`) uses the shares these models learn from."
+    )
+    return [text, ""]
+
+
+def _fidelity_section(
+    combined, extras, paths: _Paths, links: _Links, models=None, learned=None
+) -> str:
     lines = [
         "## 3. Fidelity",
         "",
@@ -1343,6 +1374,7 @@ def _fidelity_section(combined, extras, paths: _Paths, links: _Links, models=Non
         "fidelity metric. Metrics that compare with the train split score a copy of train as "
         "perfect; read them next to the privacy evidence.",
         "",
+        *_learned_population_lines(learned),
         "### Real vs synthetic distributions",
         "",
     ]
@@ -2080,6 +2112,8 @@ def build_evaluation_report(
     puts the report of that evaluation (the experiment folder, or the
     evaluation folder itself for a bare folder).
     """
+    from synthdata.generation.dp_backend import learned_population
+
     evaluation_dir = Path(evaluation_dir or cfg.evaluation.output_dir)
     report_dir = Path(report_dir) if report_dir else layout.report_path(evaluation_dir).parent
     extras = _without_unranked(_load_extras(evaluation_dir, combined, extras))
@@ -2101,7 +2135,9 @@ def build_evaluation_report(
         "",
         _ranking_section(cfg, combined, extras, paths, links),
         "",
-        _fidelity_section(combined, extras, paths, links, model_names),
+        _fidelity_section(
+            combined, extras, paths, links, model_names, learned_population(cfg, dataset)
+        ),
         "",
         _utility_section(cfg, extras, paths, links),
         "",
