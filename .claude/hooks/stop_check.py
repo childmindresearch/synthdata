@@ -1,11 +1,12 @@
-"""Stop hook: run the fast checks before an agent's turn ends.
+"""Stop hook: run the static checks before an agent's turn ends.
 
 Claude Code runs this each time the agent is about to stop (see
 ``.claude/settings.json``). If files changed since the checks last passed, it
-runs ``scripts/check.sh`` (ruff, the wording check, the type check and the unit
-tests) and, when a check fails, sends the agent back to fix it with the end of
-the output. The full list CI runs (``verify`` skill) and the GPU checks are
-unchanged and still needed before a push.
+runs ``scripts/check.sh --static`` (ruff, the wording and data-file checks, the
+type check) and, when a check fails, sends the agent back to fix it with the end
+of the output. The unit tests are not run here: the agent runs those that cover
+its change while it works, and the ``verify`` skill runs all of them once before
+a push. That list and the GPU checks are still needed before a push.
 
 Rules that keep it from getting in the way:
 
@@ -168,13 +169,13 @@ def load_state(path: Path) -> dict:
 
 
 def run_checks(checkout: Path, log: Path) -> bool:
-    """Run ``scripts/check.sh`` in ``checkout``; True when every check passes."""
+    """Run ``scripts/check.sh --static`` in ``checkout``; True when every check passes."""
     # The environment is used as it is: a hook must not reinstall packages in
     # the middle of a session.
     env = {**os.environ, "UV_NO_SYNC": "1"}
     with log.open("w", encoding="utf-8") as handle:
         result = subprocess.run(
-            ["bash", "scripts/check.sh"],
+            ["bash", "scripts/check.sh", "--static"],
             cwd=checkout,
             stdout=handle,
             stderr=subprocess.STDOUT,
@@ -237,7 +238,7 @@ def _review_locked(
     state["blocks"] = blocks + 1
     _save_state(state_path, state)
     return "block", (
-        f"scripts/check.sh fails in {checkout}. Fix the cause (do not skip, mark or loosen a "
+        f"scripts/check.sh --static fails in {checkout}. Fix the cause (do not skip, mark or loosen a "
         "test to get a pass; a test that is itself wrong may be corrected, with the reason "
         "stated), then finish. If the failure is not caused by your change, say so and stop.\n"
         f"Last lines of the output (full log: {log}):\n{tail}"

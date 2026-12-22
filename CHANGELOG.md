@@ -4,6 +4,24 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.52.4 (2026-12-21)
+
+Rules for people and coding agents change, so that the same checks do not run several times over. Nothing in the pipeline or the tests changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.
+
+### Changed
+
+- **The Stop hook of Claude Code no longer runs the unit tests.** After a turn that changed files it runs `scripts/check.sh --static` (new option: lint, format, the wording and data-file rules, the type check). Before, it ran every unit test after each such turn, also right after they had passed on the same files. The unit tests that cover a change are run while working, and all of them once before a push. `scripts/check.sh` without the option is unchanged.
+- **The `verify` skill runs once before a push**, and a check that passed is not repeated until a file it covers changes.
+- **A push that changes only Markdown files and the version number may leave the integration tests to CI**, which still runs them. `scripts/check.sh` is still run before such a push.
+
+### Added
+
+- **`AGENTS.md` has a "Working style" section**: how much to test (with no limit for hard bugs and for changes to metrics, data splits, imputation, leakage protection or privacy), staying in scope, checking the claims of other agents, and reporting what is still weak.
+
+### Fixed
+
+- `AGENTS.md` and the `verify` skill no longer tell agents to edit files that are closed to them; they say to propose the change.
+
 ## 0.52.3 (2026-12-21)
 
 Corrects the times stated for 0.52.2. Nothing in the pipeline or the tests changes.
