@@ -115,6 +115,14 @@ class LearnedPopulation:
     #: Largest difference between those shares and the train split's; None as above.
     class_share_gap: float | None
 
+    def few_left_out(self, min_cell_count: int) -> bool:
+        """Whether fewer than ``min_cell_count`` rows were left out.
+
+        A shareable file then gives neither the rows used nor the class-share
+        gap: each, with the total, would give that number away.
+        """
+        return self.rows_total - self.rows_used < min_cell_count
+
 
 def _bound_in_use(cfg) -> tuple[list[str], str, int]:
     """DP model names, privacy unit and rows per patient of the datasets being evaluated.

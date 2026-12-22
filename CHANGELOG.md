@@ -6,7 +6,7 @@ Each entry says what a user sees change, which config keys or output files are n
 
 ## 0.55.1 (2026-12-22)
 
-The class-share check no longer warns about differentially private models for learning what they were given. Only `checks.csv` and the report change, and only for runs with `generation.dp` on data with several rows per patient: no metric value, score, rank or synthetic dataset moves, no config key changes, and no new experiment id or golden re-record is needed. Evaluate an experiment again to get the corrected warnings.
+The class-share check no longer warns about differentially private models for learning what they were given. Only `checks.csv`, the report and the model cards change, and only for runs with `generation.dp` on data with several rows per patient: no metric value, score, rank or synthetic dataset moves, no config key changes, and no new experiment id or golden re-record is needed. Evaluate an experiment again to get the corrected warnings.
 
 ### Fixed
 
@@ -14,7 +14,7 @@ The class-share check no longer warns about differentially private models for le
 
 ### Added
 
-- **The report says when these models learned from a different population.** Section 3 (Fidelity) names the models, how many of the training rows they used and how far that alone moves the class shares. Every score still compares them with the same real rows as the other models; what that costs was measured on a public table (docs/verification.md, row "mst, aim").
+- **The report says when these models learned from a different population.** Section 3 (Fidelity) names the models, how many of the training rows they used and how far that alone moves the class shares; each of these models' cards says the same under "Trained on". Every score still compares them with the same real rows as the other models; what that costs was measured on a public table (docs/verification.md, row "mst, aim").
 
 ## 0.55.0 (2026-12-22)
 

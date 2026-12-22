@@ -198,11 +198,28 @@ def _details(
             "not checked.",
         ]
     else:
+        from synthdata.generation.dp_backend import learned_population
+
+        bound = ""
+        learned = learned_population(cfg, dataset)
+        if learned is not None and model in learned.models:
+            bound = (
+                f" At most {learned.max_rows_per_patient} row(s) per patient were used, so "
+                "patients with many rows count for less than in the train split"
+            )
+            if learned.class_share_gap is not None and not learned.few_left_out(
+                cfg.disclosure.min_cell_count
+            ):
+                bound += (
+                    ", which moves the share of a target class by up to "
+                    f"{100 * learned.class_share_gap:.1f} percentage points"
+                )
+            bound += "."
         lines = [
             f"- **Generator**: `{model.removesuffix('_hpo')}`; {how}.",
             f"- **Seed replicates**: {_fmt(replicates, 0)} (base seed `{cfg.seed}`); "
             f"**synthetic rows per replicate**: {rows}.",
-            f"- **Trained on**: {data}, target `{dataset.target_column}`.",
+            f"- **Trained on**: {data}, target `{dataset.target_column}`.{bound}",
         ]
     if experiment is not None:
         lines.append(f"- **Experiment**: `{experiment.id}`.")

@@ -1505,7 +1505,7 @@ def _learned_population_lines(learned, evaluated, min_cell_count: int, checks=No
     if not models:
         return []
     used = f"{learned.rows_used:,} of the {learned.rows_total:,}"
-    few_left_out = learned.rows_total - learned.rows_used < min_cell_count
+    few_left_out = learned.few_left_out(min_cell_count)
     if few_left_out:
         used = f"all but fewer than {min_cell_count} of the {learned.rows_total:,}"
     text = (

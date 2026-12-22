@@ -201,3 +201,8 @@ def test_class_shares_are_checked_against_the_rows_the_dp_models_learn_from(dp_r
     report = layout.report_path(dp_run.evaluation_dir).read_text(encoding="utf-8")
     assert "`mst_eps1`, `aim_eps1` use at most 1 row(s) per patient" in report
     assert "uses the shares these models learn from" in report
+    cards = dp_run.evaluation_dir / "model_cards"
+    assert "At most 1 row(s) per patient" in (cards / "mst_eps1.md").read_text(encoding="utf-8")
+    assert "per patient were used" not in (cards / "bayesian_network.md").read_text(
+        encoding="utf-8"
+    )
