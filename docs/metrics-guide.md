@@ -98,11 +98,11 @@ Privacy numbers are evidence from specific attacks, not guarantees. Compare ever
 
 | Metric | What it measures | Better |
 | --- | --- | --- |
-| `avg_nndr`, `priv_loss_nndr` | Ratio of the distances to the closest and second-closest real row. Near 1 = no single real row stands out as the source. The privacy loss compares it on training vs holdout rows. | Higher; privacy loss lower |
-| `nnaa`, `priv_loss_nnaa` | Nearest-neighbour adversarial accuracy: can nearest neighbours tell real from synthetic? Privacy loss compares it on training vs holdout rows. | NNAA near 0.5 (a fidelity metric); privacy loss lower |
+| `avg_nndr`, `priv_loss_nndr` | Ratio of the distances to the closest and second-closest real row. Near 1 = no single real row stands out as the source. The privacy loss compares it on training vs holdout rows. | Higher; privacy loss closer to 0 |
+| `nnaa`, `priv_loss_nnaa` | Nearest-neighbour adversarial accuracy: can nearest neighbours tell real from synthetic? Privacy loss compares it on training vs holdout rows. | NNAA near 0.5 (a fidelity metric); privacy loss closer to 0 |
 | `median_DCR` | Distance to closest record (median, normalised). 0 = copies. | Higher |
 | `hit_rate` | Share of synthetic rows that match a real row within a small tolerance. | Lower |
-| `eps_identif_risk`, `priv_loss_eps` | Epsilon-identifiability: share of real rows whose closest synthetic row is closer than their closest real row; the privacy loss compares training with holdout rows. | Lower |
+| `eps_identif_risk`, `priv_loss_eps` | Epsilon-identifiability: share of real rows whose closest synthetic row is closer than their closest real row; the privacy loss compares training with holdout rows. | Lower; privacy loss closer to 0 |
 | `mia_recall`, `mia_precision` | A membership-inference classifier (LightGBM) trying to tell training rows from holdout rows using the synthetic data. Only precision is ranked: recall alone is best for an attacker that flags no one. | Precision at or below 0.5 (no skill) is best |
 | `att_discl_risk` | Attribute disclosure: can an attacker infer a sensitive column of a training row by matching on the others? | Lower |
 

@@ -5,18 +5,19 @@ importances, slice plots).
 
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from synthdata.config import Config
 from synthdata.data import Dataset, remask_synthetic
-from synthdata.generation.hpo import default_storage_url
+from synthdata.generation.hpo import STUDY_OBJECTIVE_ATTR, default_storage_url
 from synthdata.plotting import (
-    add_histogram_with_kde,
-    ordered_categories,
+    MAX_PANEL_CATEGORIES,
+    draw_categories,
+    draw_numbers,
+    figure_legend,
+    panel_grid,
     save_matplotlib_figure,
     save_plotly_figure,
-    set_category_ticks,
     wrapped_title,
 )
 from synthdata.utils import get_logger, versioned_write
@@ -41,6 +42,11 @@ def _category_value_counts(series: pd.Series) -> pd.Series:
     return values.value_counts(normalize=True)
 
 
+def _percent(share: float) -> str:
+    """A share in whole percent; a small share that is not 0 says so."""
+    return "<1%" if 0 < share < 0.005 else f"{share:.0%}"
+
+
 def plot_real_vs_synthetic(
     real_df: pd.DataFrame,
     synth_df: pd.DataFrame,
@@ -49,65 +55,53 @@ def plot_real_vs_synthetic(
     ncols: int = 4,
     category_orders: dict | None = None,
     missing_shares: dict | None = None,
+    differences: pd.Series | None = None,
 ):
     """Per-column comparison with categorical bars and continuous KDEs.
 
     Blank cells are left out of both sides. ``missing_shares`` maps a column
     to its (real, synthetic) share of blank cells, shown in the title when
-    either is above 0.
+    either is above 0. ``differences`` (:func:`column_differences`) adds each
+    column's distance to its title.
     """
-    import matplotlib.pyplot as plt
+    shares: dict = {}
+    for col in feature_columns:
+        if col in categorical_columns and col in real_df.columns and col in synth_df.columns:
+            shares[col] = {
+                "real": _category_value_counts(real_df[col]),
+                "synthetic": _category_value_counts(synth_df[col]),
+            }
+    wide = [
+        col in shares
+        and len(shares[col]["real"].index.union(shares[col]["synthetic"].index, sort=False))
+        > MAX_PANEL_CATEGORIES
+        for col in feature_columns
+    ]
+    fig, axes = panel_grid(wide, ncols, (4, 3.5))
 
-    n = len(feature_columns)
-    ncols = min(ncols, n) or 1
-    nrows = int(np.ceil(n / ncols))
-    fig, axes = plt.subplots(nrows, ncols, figsize=(4 * ncols, 3.5 * nrows))
-    axes_flat = np.atleast_1d(axes).flatten()
-
-    for ax, col in zip(axes_flat, feature_columns, strict=False):
+    for ax, col in zip(axes, feature_columns, strict=True):
         if col not in real_df.columns or col not in synth_df.columns:
             ax.axis("off")
             continue
-        if col in categorical_columns:
-            real_freq = _category_value_counts(real_df[col])
-            synth_freq = _category_value_counts(synth_df[col])
-            all_categories = set(real_freq.index) | set(synth_freq.index)
-            categories = ordered_categories(
-                all_categories, category_orders.get(col) if category_orders else None
-            )
-            positions = np.arange(len(categories))
-            width = 0.4
-            ax.bar(
-                positions - width / 2,
-                [real_freq.get(c, 0) for c in categories],
-                width,
-                label="real",
-            )
-            ax.bar(
-                positions + width / 2,
-                [synth_freq.get(c, 0) for c in categories],
-                width,
-                label="synthetic",
-            )
-            set_category_ticks(ax, positions, categories)
-            ax.set_ylabel("frequency")
+        if col in shares:
+            draw_categories(ax, shares[col], category_orders.get(col) if category_orders else None)
+            ax.set_ylabel("share of rows")
         else:
-            add_histogram_with_kde(ax, real_df[col], bins=20, label="real", alpha=0.4, color="C0")
-            add_histogram_with_kde(
-                ax, synth_df[col], bins=20, label="synthetic", alpha=0.4, color="C1"
-            )
-            ax.set_ylabel("density")
+            draw_numbers(ax, {"real": real_df[col], "synthetic": synth_df[col]})
         title = wrapped_title(col)
+        if differences is not None and col in differences.index:
+            title += f"\ndifference {differences[col]:.2f}"
         real_missing, synth_missing = (missing_shares or {}).get(col, (0.0, 0.0))
         if real_missing or synth_missing:
-            title += f"\nmissing: real {real_missing:.0%}, synthetic {synth_missing:.0%}"
+            title += (
+                f"\nmissing: real {_percent(real_missing)}, synthetic {_percent(synth_missing)}"
+            )
         ax.set_title(title, fontsize=9)
-        ax.legend(fontsize=7)
-
-    for ax in axes_flat[len(feature_columns) :]:
-        ax.axis("off")
+        ax.set_axisbelow(True)
+        ax.grid(True, axis="y", color="#e6e6e6", lw=0.8)
 
     fig.tight_layout()
+    figure_legend(fig, ("real", "synthetic"))
     return fig
 
 
@@ -227,6 +221,7 @@ def save_model_comparison(
             categorical,
             category_orders=dataset.ordinal_category_orders,
             missing_shares=shares,
+            differences=None if suffix == "_filled" else differences,
         )
         try:
             save_matplotlib_figure(
@@ -295,6 +290,33 @@ def _load_study(study_name: str, storage: str):
         return None
 
 
+def _wrap_slices(fig, per_row: int = 4):
+    """Lay Optuna's slice plot out in rows of ``per_row`` panels.
+
+    Optuna puts every hyperparameter side by side, which for a model with a
+    dozen of them is a page four screens wide. Only the axes' places change.
+    """
+    x_axes = sorted((a for a in fig.layout if a.startswith("xaxis")), key=lambda a: int(a[5:] or 1))
+    if len(x_axes) <= per_row:
+        return fig
+    n_rows = -(-len(x_axes) // per_row)
+    cell_width, cell_height = 1 / per_row, 1 / n_rows
+    for i, name in enumerate(x_axes):
+        row, col = divmod(i, per_row)
+        top = 1 - row * cell_height
+        number = name[5:]
+        left = col * cell_width
+        fig.layout[name].domain = [left + 0.035, left + cell_width - 0.015]
+        y_axis = fig.layout[f"yaxis{number}"]
+        y_axis.domain = [top - cell_height * 0.72, top]
+        # Each row starts with labelled ticks; Optuna labels the first panel only.
+        y_axis.showticklabels = col == 0
+        if col == 0:
+            y_axis.title.text = fig.layout.yaxis.title.text
+    fig.update_layout(width=1250, height=280 * n_rows + 120)
+    return fig
+
+
 def save_hpo_plots(cfg: Config, output_dir: str | Path) -> None:
     """Save Optuna optimization-history/param-importance/slice plots per HPO'd model."""
     from optuna.importance import FanovaImportanceEvaluator
@@ -326,23 +348,45 @@ def save_hpo_plots(cfg: Config, output_dir: str | Path) -> None:
         study = _load_study(study_name, storage)
         if study is None or not study.trials:
             continue
-        try:
-            save_plotly_figure(
-                plot_optimization_history(study),
-                output_dir / f"{study_name}_history",
-                ("html",),
-                root=root,
-            )
-            save_plotly_figure(
-                # Seeded: the default evaluator's random forest is not, so the
-                # same study would give another figure on every redraw.
-                plot_param_importances(study, evaluator=FanovaImportanceEvaluator(seed=cfg.seed)),
-                output_dir / f"{study_name}_param_importances",
-                ("html",),
-                root=root,
-            )
-            save_plotly_figure(
-                plot_slice(study), output_dir / f"{study_name}_slice", ("html",), root=root
-            )
-        except (ValueError, RuntimeError, OSError) as exc:
-            logger.warning("HPO plots failed for %s: %s", study_name, exc)
+        objective = study.user_attrs.get(STUDY_OBJECTIVE_ATTR) or gen_cfg.hpo.objective
+        better = "lower" if study.direction.name == "MINIMIZE" else "higher"
+        axis = f"{objective} ({better} is better)"
+        model = study_name.removeprefix("hpo_")
+        n_trials = len([t for t in study.trials if t.state.name == "COMPLETE"])
+        draws = {
+            "history": lambda study=study, axis=axis: plot_optimization_history(
+                study, target_name=axis
+            ),
+            # Seeded: the default evaluator's random forest is not, so the
+            # same study would give another figure on every redraw.
+            "param_importances": lambda study=study, objective=objective: plot_param_importances(
+                study,
+                evaluator=FanovaImportanceEvaluator(seed=cfg.seed),
+                target_name=objective,
+            ),
+            "slice": lambda study=study, axis=axis: _wrap_slices(
+                plot_slice(study, target_name=axis)
+            ),
+        }
+        titles = {
+            "history": "search history",
+            "param_importances": "which hyperparameters moved the objective",
+            "slice": "objective by hyperparameter value",
+        }
+        # The objective is chosen per model, so scores of two models' pages
+        # are on different scales; each page names its own.
+        for kind, draw in draws.items():
+            # One at a time: a search whose trials all scored the same has no
+            # parameter importances, but still a history and slices.
+            try:
+                figure = draw()
+                figure.update_layout(
+                    title=f"{model}: {titles[kind]}<br><sup>Objective: {objective}, "
+                    f"{n_trials} completed trials</sup>",
+                    margin={"t": 90},
+                )
+                save_plotly_figure(
+                    figure, output_dir / f"{study_name}_{kind}", ("html",), root=root
+                )
+            except (ValueError, RuntimeError, OSError) as exc:
+                logger.warning("HPO %s plot failed for %s: %s", kind, study_name, exc)
