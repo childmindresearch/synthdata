@@ -4,6 +4,16 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.54.1 (2026-12-22)
+
+Follow-up to the plots of 0.54.0: what a redraw of a full run showed. Only figures and their labels change, no metric value, score or rank. `synthdata-plot` on a finished run redraws them.
+
+### Fixed
+
+- **Slice plots left out trials for categorical hyperparameters.** Trials that failed a sanity screen are drawn in grey, but Optuna's own plot skips them in the panels of categorical settings, so such a panel looked as if fewer trials had run. They are back, and a legend says what the grey trials are (they cannot be chosen).
+- **The `performance.*.gt` panels said "higher is better"** although these scores come from models trained on real data. They say "reference: trained on real data" now.
+- Long metric names break between their parts, not inside a word, and `top_features` says that it numbers the first 10 places only.
+
 ## 0.54.0 (2026-12-22)
 
 The plots are easier to read, and a new figure shows which features predictive models rely on. No metric value changes. No score or rank changes either, unless `evaluation.primary_metrics` lists one of the `priv_loss_*` metrics, which no shipped config does (see Fixed). A new experiment id or golden re-record is not needed. To redraw the plots of a finished run, run `synthdata-plot` on it; the earlier figures move to `superseded/`. Run `uv sync` first: there is one new dependency, `adjustText`, which keeps the model names on a plot from covering each other.

@@ -53,9 +53,21 @@ def wrapped_title(text: str, width: int = 32, max_lines: int = 3) -> str:
 
     ``tight_layout`` keeps every title inside its grid cell, so a single-line
     title wider than the axes squeezes the axes to a sliver. Wrapping (and
-    shortening past ``max_lines``) keeps the plot area at full width.
+    shortening past ``max_lines``) keeps the plot area at full width. Names
+    break after ``_``, ``.``, ``-`` or a space, inside a word only when the
+    word alone is wider than a line.
     """
-    return "\n".join(textwrap.wrap(str(text), width, max_lines=max_lines, placeholder="..."))
+    lines = [""]
+    for part in re.findall(r"[^_.\s-]*[_.\s-]+|[^_.\s-]+$", str(text)):
+        for piece in textwrap.wrap(part, width, drop_whitespace=False):
+            if len((lines[-1] + piece).rstrip()) <= width:
+                lines[-1] += piece
+            else:
+                lines.append(piece)
+    lines = [line.strip() for line in lines]
+    if len(lines) > max_lines:
+        lines = [*lines[: max_lines - 1], lines[max_lines - 1][: width - 3] + "..."]
+    return "\n".join(lines)
 
 
 #: Most categories a panel of normal width labels one by one. A column with
