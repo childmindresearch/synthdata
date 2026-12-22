@@ -18,6 +18,7 @@ import pytest
 from synthdata import helper_processes
 
 REPO = Path(__file__).resolve().parents[2]
+TABULARARGN_RUNNER = REPO / "envs" / "tabularargn" / "run_tabularargn.py"
 
 #: Runs the command in argv, then waits for and prints the orphans it left.
 COUNT_ORPHANS = """
@@ -112,9 +113,8 @@ def test_per_model_workers_leave_no_helper_behind(tmp_path):
     assert "Traceback" not in stderr and "leaked" not in stderr
 
 
-@linux_only
-def test_the_tabularargn_runner_leaves_no_helper_behind(tmp_path):
-    """The real runner script, with a stand-in for the library it runs."""
+def _run_tabularargn(tmp_path: Path, runner: Path) -> tuple[int, int, str]:
+    """Run the real runner script, with a stand-in for the library it runs."""
     package = tmp_path / "mostlyai"
     package.mkdir()
     (package / "__init__.py").touch()
@@ -142,14 +142,30 @@ def test_the_tabularargn_runner_leaves_no_helper_behind(tmp_path):
     (tmp_path / "spec.json").write_text(json.dumps({**spec, "n_samples": 3}), encoding="utf-8")
     command = [
         sys.executable,
-        str(REPO / "envs" / "tabularargn" / "run_tabularargn.py"),
+        str(runner),
         *("--train", str(tmp_path / "train.parquet")),
         *("--spec", str(tmp_path / "spec.json")),
         *("--out", str(tmp_path / "out.parquet")),
     ]
     code, orphans, stderr = _exit_code_and_orphans(command, PYTHONPATH=str(tmp_path))
-    assert (code, orphans) == (0, 0), stderr
+    assert code == 0, stderr
     assert len(pd.read_parquet(tmp_path / "out.parquet")) == 3
+    return code, orphans, stderr
+
+
+@linux_only
+def test_the_tabularargn_runner_leaves_no_helper_behind(tmp_path):
+    _, orphans, stderr = _run_tabularargn(tmp_path, TABULARARGN_RUNNER)
+    assert orphans == 0, stderr
+
+
+@linux_only
+def test_the_tabularargn_runner_still_fits_outside_the_repository(tmp_path):
+    """``env_dir`` may point elsewhere, where the runner cannot find the cleanup."""
+    runner = tmp_path / "envs" / "tabularargn" / "run_tabularargn.py"
+    runner.parent.mkdir(parents=True)
+    runner.write_text(TABULARARGN_RUNNER.read_text(encoding="utf-8"), encoding="utf-8")
+    _run_tabularargn(tmp_path, runner)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process handling")

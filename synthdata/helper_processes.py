@@ -13,6 +13,9 @@ holds a process number, and a container's number of processes is limited.
 Python 3.11 has no public call to stop a tracker, so this reads two private
 attributes that both trackers share. An unexpected layout is left alone: the
 helper then ends by itself, as before.
+
+Keep this file to the standard library: ``envs/tabularargn/run_tabularargn.py``
+loads it by its path in an environment without this package's dependencies.
 """
 
 import atexit

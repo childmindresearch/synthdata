@@ -2,7 +2,9 @@
 
 Some generators pin library versions that clash with this repo's (torch,
 psutil, Python itself), so each gets its own uv project under ``envs/`` with a
-runner script that imports nothing from synthdata. :func:`run_in_env` writes
+runner script that imports nothing from the synthdata package (TabularARGN's
+loads one standard-library-only file of it, ``helper_processes.py``, by its
+path). :func:`run_in_env` writes
 the train rows to parquet and a JSON spec, runs
 ``uv run --project <env> --no-sync python <runner> --train ... --spec ... --out ...``,
 streams its output to the log, and reads the synthetic rows back.

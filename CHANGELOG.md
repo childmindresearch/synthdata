@@ -13,7 +13,7 @@ A finished run no longer leaves defunct ("zombie") processes behind in a contain
 - **Pipeline processes stop their own helper processes before they end.** Python and joblib each start a small helper beside a process that uses worker pools, and do not wait for it. A normal Linux system clears such a helper at once. A container started without an init process never does, so each scored dataset, each stage and each TabularARGN fit left one or two zombies until the container restarted. They use no memory or CPU, but each holds a process number, and containers limit those.
 - `scripts/profile_hpo.py` waits for the `nvidia-smi` it stops, which had left one zombie per run.
 
-Two cases still need an init process in the container (`docker run --init` or `podman run --init`): a run started with `--detach` leaves one entry, its own, and a run that is killed cannot clean up. The user manual's troubleshooting table says so.
+Two cases still need an init process in the container (`docker run --init` or `podman run --init`): a run started with `--detach` leaves one entry, its own, and a process that is killed cannot clean up. A TabularARGN environment kept outside the repository (`generation.tabularargn.env_dir`) also goes without the cleanup. The user manual's troubleshooting table says so.
 
 ## 0.53.0 (2026-12-22)
 

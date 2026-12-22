@@ -28,9 +28,13 @@ def stop_helpers_at_exit() -> None:
     """Leave no helper process behind (joblib and multiprocessing start one each).
 
     Loaded by path: the synthdata package itself needs packages this
-    environment does not have.
+    environment does not have. An environment kept outside the repository
+    (``generation.tabularargn.env_dir``) does not find the file and goes on
+    without the cleanup, which must never stop a fit.
     """
     path = Path(__file__).resolve().parents[2] / "synthdata" / "helper_processes.py"
+    if not path.is_file():
+        return
     module_spec = importlib.util.spec_from_file_location("helper_processes", path)
     assert module_spec is not None and module_spec.loader is not None  # a .py file has both
     module = importlib.util.module_from_spec(module_spec)
