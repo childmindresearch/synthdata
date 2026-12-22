@@ -8,11 +8,13 @@ import pandas as pd
 from synthdata.config import Config
 from synthdata.data import Dataset
 from synthdata.plotting import (
-    add_histogram_with_kde,
+    MAX_PANEL_CATEGORIES,
     column_bar_chart,
-    ordered_categories,
+    draw_categories,
+    draw_numbers,
+    figure_legend,
+    panel_grid,
     save_matplotlib_figure,
-    set_category_ticks,
     wrapped_title,
 )
 
@@ -35,51 +37,39 @@ def plot_observed_vs_imputed(
         ax.axis("off")
         return fig
 
-    ncols = min(ncols, n)
-    nrows = int(np.ceil(n / ncols))
-    fig, axes = plt.subplots(nrows, ncols, figsize=(3.5 * ncols, 3 * nrows))
-    axes_flat = np.atleast_1d(axes).flatten()
+    wide = [
+        c in categorical_columns
+        and len(set(full_df[c].dropna()) | set(full_imputed_df[c].dropna())) > MAX_PANEL_CATEGORIES
+        for c in columns_with_missing
+    ]
+    fig, axes = panel_grid(wide, ncols, (3.5, 3.2))
 
-    for ax, col in zip(axes_flat, columns_with_missing, strict=False):
+    for ax, col in zip(axes, columns_with_missing, strict=True):
         missing_mask = full_df[col].isna()
         observed = full_df.loc[~missing_mask, col]
         imputed = full_imputed_df.loc[missing_mask, col]
         n_imputed = int(missing_mask.sum())
 
         if col in categorical_columns:
-            obs_counts = observed.value_counts(normalize=True)
-            imp_counts = imputed.value_counts(normalize=True)
-            all_categories = set(obs_counts.index) | set(imp_counts.index)
-            categories = ordered_categories(
-                all_categories, category_orders.get(col) if category_orders else None
+            draw_categories(
+                ax,
+                {
+                    "observed": observed.value_counts(normalize=True),
+                    "imputed": imputed.value_counts(normalize=True),
+                },
+                category_orders.get(col) if category_orders else None,
             )
-            obs_frequencies = obs_counts.to_dict()
-            imp_frequencies = imp_counts.to_dict()
-            positions = np.arange(len(categories))
-            width = 0.4
-            ax.bar(
-                positions - width / 2,
-                [obs_frequencies.get(c, 0) for c in categories],
-                width,
-                label="observed",
-            )
-            ax.bar(
-                positions + width / 2,
-                [imp_frequencies.get(c, 0) for c in categories],
-                width,
-                label="imputed",
-            )
-            set_category_ticks(ax, positions, categories)
+            ax.set_ylabel("share of values")
         else:
-            add_histogram_with_kde(ax, observed, bins=15, label="observed", alpha=0.45, color="C0")
-            add_histogram_with_kde(ax, imputed, bins=15, label="imputed", alpha=0.45, color="C1")
-        ax.set_title(wrapped_title(f"{col} (n_imputed = {n_imputed})"), fontsize=9)
-        ax.legend(fontsize=7)
-
-    for ax in axes_flat[len(columns_with_missing) :]:
-        ax.axis("off")
+            draw_numbers(ax, {"observed": observed, "imputed": imputed}, bins=15)
+        # The count under the name: with a handful of filled values their bars
+        # say nothing about the imputer.
+        ax.set_title(f"{wrapped_title(col)}\n{n_imputed:,} of {len(full_df):,} filled", fontsize=9)
+        ax.set_axisbelow(True)
+        ax.grid(True, axis="y", color="#e6e6e6", lw=0.8)
 
     fig.tight_layout()
+    figure_legend(fig, ("observed", "imputed"))
     return fig
 
 

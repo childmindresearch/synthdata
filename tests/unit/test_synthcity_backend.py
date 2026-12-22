@@ -310,7 +310,7 @@ def test_untuned_params_cap_training_length_at_the_searched_top():
     assert untuned_params("ctgan", cfg) == {"n_iter": 150}
     assert untuned_params("adsgan", cfg) == {"n_iter": 1000}  # EPOCH_RANGE_DEFAULTS
     assert untuned_params("ddpm", cfg) == {}  # library default is not longer
-    # Not listed: the library's own searched range caps them (0.54.0). Before,
+    # Not listed: the library's own searched range caps them (0.56.0). Before,
     # they trained for the library default: 1000 epochs where the search stops
     # at 500, and 10 adversarial rounds where it stops at 5.
     assert untuned_params("tvae", cfg) == {"n_iter": 500}

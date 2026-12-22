@@ -351,7 +351,7 @@ def _stop_idle_pools() -> None:
     """Shut down joblib's reusable process pool, if this process started one.
 
     Its idle workers live on for 300 s and kept a finished model's process
-    from exiting for those 5 minutes (synthcity's Bayesian network).
+    from exiting for those 5 minutes (synthcity's Bayesian network did, removed in 0.56.0).
     """
     if "joblib" not in sys.modules:
         return

@@ -4,7 +4,7 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
-## 0.54.0 (2026-12-22)
+## 0.56.0 (2026-12-22)
 
 The config now sets the limit on every model's training length, tuned or not; the Bayesian network is gone; DDPM takes any category codes. **Remove `bayesian_network` from `generation.synthcity.names`**, or the run stops at start-up. **Untuned CTGAN, TVAE, RTVAE and ARF change unless `generation.hpo.epoch_ranges` lists them**, and so can their tuned versions, because the first trial of their search changes. An experiment that holds one of those needs a new experiment id: a rerun stops with `StaleOutputsError`, which names the models. The other models give the same numbers. The golden references need re-recording, because the fixture's Bayesian network is replaced by ARF.
 
@@ -21,6 +21,42 @@ The config now sets the limit on every model's training length, tuned or not; th
 ### Fixed
 
 - **DDPM stopped on category columns stored as numbers** with 15 or more distinct values, unless the codes were exactly 0, 1, 2, ... without a gap (codes 1 to 20 failed too). Half-step codes (0, 0.5, 1, ...) did not stop it, but every half was cut to the whole number below. Any codes work now, so they no longer need to be stored as text. Columns that worked before give the same rows. **An experiment with DDPM and such a half-step column needs a new experiment id**: a rerun cannot tell and would reuse the old sets.
+
+## 0.54.0 (2026-12-22)
+
+The plots are easier to read, and a new figure shows which features predictive models rely on. No metric value changes. No score or rank changes either, unless `evaluation.primary_metrics` lists one of the `priv_loss_*` metrics, which no shipped config does (see Fixed). A new experiment id or golden re-record is not needed. To redraw the plots of a finished run, run `synthdata-plot` on it; the earlier figures move to `superseded/`. Run `uv sync` first: there is one new dependency, `adjustText`, which keeps the model names on a plot from covering each other.
+
+### Added
+
+- **`plots/evaluation/top_features.png`**, embedded in the report under "Do the same features matter?": the features that predictive models rely on when fitted on real rows, next to those they rely on when fitted on each synthetic dataset. It is drawn from `feature_importance.csv`. It names columns, so its sensitivity tier is `real-detail`; the text of the report still names none, and `synthdata-export` leaves the figure out below that tier.
+- **The 3D trade-off page covers every combination of three dimensions**, fairness included. `rank_tradeoff_3d.html` has a button per combination (four with all four dimensions), and buttons for which models are named. Hover shows all scores of a point.
+- **`metrics_<type>_unranked`**: the metrics reported without a rank have a figure of their own, linked from the report, and `metrics_<type>` keeps the ranked ones.
+
+### Changed
+
+- **Trade-off plots.** A crowded part is enlarged in a second panel, names no longer overlap, the legend is below the plot, and the axes are long enough for every interval. The shade is the overall score; a dotted line joins a tuned model to its untuned version. Names in bold are on the Pareto front (rings before).
+- **Metric overviews** show the single seeds instead of a 95% interval of their mean. From three seeds that interval ran past what a share or an AUC can be and flattened the differences between models. The intervals of the scores are still in the report's tables and `ranking_summary.csv`.
+- **Distribution figures** (`data/`, `imputation/`, `generation/`). A column with more than 20 levels gets a panel as wide as the figure with every bar named; before, only some bars were, and a bar could be read as its neighbor. Real and synthetic share their bin edges, synthetic values far outside the real range are counted in a note instead of stretching the axis, whole numbers over a short range get one bar per value, numbers inside level names sort by value, and each generation panel gives the column's difference.
+- **The report embeds one distribution figure per model** and links those of the other seeds.
+- **HPO pages** name the model, the objective and its direction. Slice plots wrap into rows of four.
+- **Log-disparity pages** say "No base data", "No info" and "Too few rows" where they showed -8888888, -9999999 and -7777777. This applies to runs evaluated from this version on.
+
+### Fixed
+
+- **Models were in reverse order in some metric overviews.** A figure with an even number of rows was upside down compared with the others; each name still stood next to its own values.
+- **The title of `priv_loss_eps` could say "higher is better"**, which made the copy of the training data look like the most private dataset. It and the two other privacy losses say "closer to 0 is better", as SynthEval scores them. `sanity.data_mismatch.score` says "lower" when it is 0 for every model. Both corrections are in `metric_directions.csv` and need a new evaluation to show. The default scores do not read a direction from this file, but a `priv_loss_*` metric listed in `evaluation.primary_metrics` does: if every model's value had the same sign, it was scored as higher (or lower) is better, and now by its distance to 0. Evaluate such a run again before comparing it with a new one.
+- **A search whose trials all scored the same lost its slice plot** along with the parameter importances, which cannot be computed for it.
+
+## 0.53.1 (2026-12-22)
+
+A finished run no longer leaves defunct ("zombie") processes behind in a container. Nothing else changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.
+
+### Fixed
+
+- **Pipeline processes stop their own helper processes before they end.** Python and joblib each start a small helper beside a process that uses worker pools, and do not wait for it. A normal Linux system clears such a helper at once. A container started without an init process never does, so each scored dataset, each stage and each TabularARGN fit left one or two zombies until the container restarted. They use no memory or CPU, but each holds a process number, and containers limit those.
+- `scripts/profile_hpo.py` waits for the `nvidia-smi` it stops, which had left one zombie per run.
+
+Two cases still need an init process in the container (`docker run --init` or `podman run --init`): a run started with `--detach` leaves one entry, its own, and a process that is killed cannot clean up. A TabularARGN environment kept outside the repository (`generation.tabularargn.env_dir`) also goes without the cleanup. The user manual's troubleshooting table says so.
 
 ## 0.53.0 (2026-12-22)
 

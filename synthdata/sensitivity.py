@@ -487,6 +487,12 @@ RULES: tuple[Rule, ...] = (
         REAL_DETAIL,
         "SynthEval's own figures, which draw real values",
     ),
+    Rule(
+        "plots",
+        "evaluation/top_features.*",
+        REAL_DETAIL,
+        "Names the features predictive models rely on, on real and synthetic data",
+    ),
     *(
         Rule("plots", f"evaluation/*.{suffix}", AGGREGATE, "Metric figures: one mark per model")
         for suffix in _FIGURES
