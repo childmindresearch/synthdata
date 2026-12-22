@@ -86,7 +86,7 @@ Privacy numbers are evidence from specific attacks, not guarantees. Compare ever
 
 | Metric | What it measures | Read it as |
 | --- | --- | --- |
-| `anonymeter_singling_out_risk` | Can an attacker write a rule (for example "born 1950, female, region 4") that matches exactly one real training patient, using only the synthetic data? | 0 = no better than an attacker who never saw the synthetic data; 1 = always succeeds. Lower is better. A lower bound: even a copy of train scores low here (see the user manual). |
+| `anonymeter_singling_out_risk` | Can an attacker write a rule (for example "born 1950, female, region 4") that matches exactly one real training patient, using only the synthetic data? | 0 = no better against training patients than against unseen ones; 1 = always succeeds. Lower is better. A lower bound: even a copy of train scores low here (see the user manual). |
 | `anonymeter_linkability_risk` (primary) | Given two partial records of the same person (some columns each), can the attacker link them through the synthetic data? | 0 to 1, lower is better. Catches copies well. |
 | `anonymeter_inference_risk` (primary) | Knowing a person's quasi-identifiers, can the attacker guess their sensitive columns better than from unseen real rows? Worst sensitive column. | 0 to 1, lower is better. |
 | `dcr_closer_to_train_share` | For each synthetic row, is its nearest training row closer than its nearest unseen (test) row? Share of rows where it is. | 0.5 is ideal: synthetic rows are as close to unseen people as to training ones. Above 0.5 means they hug the training rows. |

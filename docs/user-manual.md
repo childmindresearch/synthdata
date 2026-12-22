@@ -847,9 +847,9 @@ A dataset that lacks a real column, or whose piece holds fewer than two target c
 
 Privacy is reported as evidence next to the baselines. There is no pass/fail gate, because no fixed threshold can certify that a dataset is private. The checks are:
 
-- **Anonymeter** (Giomi et al., 2023): three attacks, each scored as success above a baseline attack, with the holdout as the control set.
+- **Anonymeter** (Giomi et al., 2023): three attacks, each scored as how much more often it succeeds against the training rows than against the holdout, which the generator never saw (the control set).
   - *Singling out*: can the attacker find a rule that matches exactly one real person?
-  - *Linkability*: can the attacker use the synthetic data to link a person's quasi-identifiers to their sensitive columns, when the two are held in separate records?
+  - *Linkability*: can the attacker use the synthetic data to link a person's quasi-identifiers to the rest of their record (every other column), when the two are held separately?
   - *Inference*: knowing a person's quasi-identifiers, can the attacker guess their sensitive columns?
 - **Holdout distance checks**: are synthetic rows closer to training rows than to unseen real rows? (`dcr_*`, `nndr_*`, `distance_mia_auc`).
 - **DOMIAS** (van Breugel et al., 2023): a second membership attack. Is the synthetic data denser around a training patient than real data from the same population is? (`domias_mia_auc`). Half of the test split serves as that population sample, the other half as the unseen patients. Settings are under `evaluation.privacy_attacks.domias`.

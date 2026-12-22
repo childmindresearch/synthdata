@@ -4,6 +4,19 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.53.2 (2026-12-22)
+
+Documentation only. No code, config key, output file or result changes, so no new experiment id or golden re-record is needed.
+
+### Changed
+
+- **The README is reorganized to be easier to scan.** It opens with a diagram and a table of where to find things, and uses short sections and tables in place of long paragraphs. Details of each stage are linked in the user manual.
+- **The README explains the privacy attacks:** what each Anonymeter attack assumes and tries to do, how its risk is computed against the holdout, which ones enter the ranking, and the distance and density checks next to them.
+
+### Fixed
+
+- The user manual and the metrics guide now describe Anonymeter's risk as measured against the attack on the holdout, and the manual says that linkability links the quasi-identifiers to every other column, as the code does.
+
 ## 0.53.0 (2026-12-22)
 
 Ordinal protected columns, such as age brackets, now count in the fairness score. **Results change only for a dataset with a protected column that has an `ordinal_order` in the variable schema, more than two levels and no `data.protected_bins` entry.** For such a dataset, evaluate the experiment again to get the corrected fairness scores and ranks; the synthetic data does not change, so no new experiment id is needed. Do not compare its fairness scores or overall ranks with those of earlier versions. Everything else gives the same numbers, and the golden references do not need re-recording: the fixture's protected columns are a nominal one and a binned one.
