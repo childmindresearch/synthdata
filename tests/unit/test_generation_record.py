@@ -933,3 +933,21 @@ def test_figures_of_sets_a_run_no_longer_asks_for_leave_the_figure_folder(one_mo
         "ctgan__rep2_filled.png",
         "ctgan__rep2_top_columns.png",
     ]
+
+
+def test_a_changed_untuned_length_is_in_the_fingerprint_of_the_models_it_changed(make_config):
+    # 0.54.0 caps models without an epoch_ranges entry at the library's own
+    # range. Sets an earlier version made with a longer fit must not pass as
+    # current, and sets of the models it did not change must stay valid.
+    pytest.importorskip("synthcity.plugins")
+    cfg = make_config()
+    cfg.generation.synthcity.names = ["tvae", "adsgan", "ddpm", "arf"]
+    cfg.generation.hpo.epoch_ranges = {}
+    model = {name: record.unit_settings(cfg, name)["model"] for name in ("tvae", "arf")}
+    assert model["tvae"]["untuned_length"] == {"n_iter": 500}
+    assert model["arf"]["untuned_length"] == {"max_iters": 5}
+    for name in ("adsgan", "ddpm"):
+        unchanged = record.unit_settings(cfg, name)["model"]
+        assert unchanged == {"family": "synthcity", "epoch_range": None}
+    cfg.generation.hpo.epoch_ranges = {"tvae": [10, 20, 10]}
+    assert "untuned_length" not in record.unit_settings(cfg, "tvae")["model"]

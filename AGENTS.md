@@ -79,6 +79,7 @@ Break any of these and results are invalid even if every test runs. When you cha
 - A score that compares distances with `<` or `==` must take them from `privacy_attacks._nearest`, not from scikit-learn's `NearestNeighbors` directly: on wide tables the default search returns zero and equal distances off by up to about 1e-6, which breaks exact ties.
 - `hpo.run_study` returns `{}` only for a finished search without a best trial. A search with no completed trial raises `SearchIncomplete` and caches nothing, so a rerun resumes it; do not catch it and fall back to defaults.
 - A hyperparameter an HPO objective uses but does not search is not in `trial.params`. Store it in the trial's `held_params` attribute (`hpo.HELD_PARAMS_ATTR`), or the final fit will not match the trial.
+- How long a synthcity model may train comes from `synthcity_backend.length_range` only (`hpo.epoch_ranges`, else the library's own range). Read it there for the search, the untuned model and anything new, so that no fit trains past what the config or the search allows.
 - Create Optuna samplers through `hpo.make_sampler` or `hpo.create_study`: a sampler seeded with the plain seed on a study that already has trials repeats the earlier random draws.
 - TabPFN unsupervised generation costs roughly columns squared: hours per fit on the simulated data (~680 columns) and far longer on LORIS (~1090). Turn `generation.tabpfn.enabled` off for wide data.
 - TabPFN telemetry is disabled in `synthdata/__init__.py`; keep it that way, the data are sensitive.

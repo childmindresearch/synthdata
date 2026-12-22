@@ -459,7 +459,6 @@ output/<name>/data_v_<version>/dataset/reports/
 | `rtvae` | Variational autoencoder | Robust TVAE variant |
 | `adsgan` | GAN | Adds an identifiability penalty for privacy |
 | `pategan` | GAN with differential privacy | Off by default: its output currently collapses (one value per column, or blank columns) |
-| `bayesian_network` | Probabilistic graphical model | Does not scale to hundreds of columns |
 | `ddpm` | Diffusion model (TabDDPM) | Off by default: on wide data it learns the columns independently. Use CDTD as the diffusion model instead |
 | `arf` | Adversarial random forests | CPU only |
 | TabPFN `standard` | Foundation model | Generates features, then assigns labels from TabPFN's predicted class probabilities |
@@ -605,7 +604,7 @@ Each model's search stops at its trial count or its time limit, whichever comes 
 | `hpo.n_trials`, `hpo.timeout_seconds` | Defaults for models not listed below |
 | `hpo.n_trials_per_model` | Trials per model, e.g. `{ctgan: 40, arf: 25}`; `0` skips the search for that model |
 | `hpo.timeout_seconds_per_model` | Seconds per model |
-| `hpo.epoch_ranges` | Training length searched, as `[low, high, step]`, e.g. `{ctgan: [25, 150, 25]}`. The top also caps the untuned default model when the library default is longer |
+| `hpo.epoch_ranges` | Training length per model, as `[low, high, step]`, e.g. `{ctgan: [25, 150, 25]}`: epochs, or adversarial rounds for `arf`. The top is the limit for every fit of the model, tuned or not, with the search on or off: an untuned model whose library default is longer trains for the top instead. A model without an entry gets its library's own range (CTGAN and ADS-GAN 100-1000, TVAE and RTVAE 100-500, PATE-GAN 1-500, DDPM 1000-10000, ARF 1-5), whose top is a limit in the same way. A top the steps never reach, a misspelt model or a `hpo.final_n_iter_override` above the top stops the run |
 | `hpo.patience`, `hpo.min_delta` | Stops a study after `patience` trials without a gain above `min_delta` (null: the score's bootstrap standard error) |
 | `hpo.pruner: median` | Off by default. Stops a CTGAN or ADS-GAN trial early when its GAN detection score is below the median of earlier trials; on the simulated data that score was 1.000 for every trial, so it pruned on noise |
 
@@ -1102,7 +1101,8 @@ All training runs locally: the pipeline downloads the TabPFN weights and, for `d
 | `<model>_hpo` is listed as failed with `SearchIncomplete` | Its search ended without one completed trial (crashes, or no time left under `stage_time_limit_hours`). Check the log for the trial errors, then rerun the same experiment: the search resumes. If every trial of the budget already ran and failed, raise `n_trials` or fix the cause. |
 | HPO finishes far below `n_trials` | The timeout was reached first. Raise `timeout_seconds_per_model` or shorten `epoch_ranges`. |
 | Every HPO trial is infeasible | The generator copies rows, drops categories or produces out-of-range values. Look at the trial table in `optuna_studies.db`; a longer training range often helps. |
-| Bayesian network or DDPM is extremely slow | Expected on wide data; remove them from `synthcity.names` for hundreds of columns. |
+| DDPM is extremely slow | Expected on wide data; remove it from `synthcity.names` for hundreds of columns. |
+| `'bayesian_network' was removed` | The Bayesian network is no longer part of the pipeline (since 0.54.0). Take it out of `generation.synthcity.names`. |
 | A detached run stopped | The last lines of its log in `<output root>/logs/` say which stage failed and why. Rerun the same `synthdata-run` command with the same `--experiment-id` to resume. |
 | Generation or evaluation is killed, the machine runs out of memory, or the GPU runs out of memory | Lower `compute.workers` (or `max_workers`), or raise `compute.memory_per_worker_gib`. |
 | Warning that singling out stopped short | Anonymeter could not find enough unique predicates within `singling_out_max_attempts`; the risk may be underestimated. Raise the limit if time allows. |

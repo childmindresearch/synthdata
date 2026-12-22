@@ -181,8 +181,15 @@ def unit_settings(cfg: Config, unit: str) -> dict:
     gen = cfg.generation
     searched = False
     if unit in gen.synthcity.names and gen.synthcity.enabled:
+        from synthdata.generation import synthcity_backend as sc
+
         # The top of the searched range caps the untuned training length.
         model = {"family": "synthcity", "epoch_range": gen.hpo.epoch_ranges.get(unit)}
+        # Before 0.54.0 the library's own range did not cap it. Only the models
+        # this changed get the key, so other cached sets stay valid.
+        if unit not in gen.hpo.epoch_ranges and unit not in sc.EPOCH_RANGE_DEFAULTS:
+            capped = sc.untuned_params(unit, gen.hpo)
+            model |= {"untuned_length": capped} if capped else {}
         searched = True
     elif unit.startswith("tabpfn_"):
         model = {"family": "tabpfn", "model_version": gen.tabpfn.model_version}
@@ -193,6 +200,9 @@ def unit_settings(cfg: Config, unit: str) -> dict:
             "model_version": gen.tabpfn.model_version,
             "params": getattr(gen.tabpfgen, f"{variant}_params", None),
         }
+        # Added only when set: a record from before the cap has no such key.
+        if unit in gen.hpo.epoch_ranges:
+            model["epoch_range"] = gen.hpo.epoch_ranges[unit]
         searched = True
     elif unit in ("tabularargn", "cdtd"):
         sidecar = dataclasses.asdict(getattr(gen, unit))

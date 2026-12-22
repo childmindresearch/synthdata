@@ -23,3 +23,16 @@ def test_sgld_labels_come_from_the_nearest_train_row():
     brute = y[np.argmin(((x_syn[:, None, :] - x[None, :, :]) ** 2).sum(-1), axis=1)]
     np.testing.assert_array_equal(y_syn, brute)
     assert sorted(set(y_syn)) == [0, 1, 2]
+
+
+def test_untuned_steps_are_capped_at_the_searched_top():
+    pytest.importorskip("tabpfgen")
+    from synthdata.generation.tabpfgen_backend import CUSTOM_DEFAULTS, capped_params
+
+    # No setting: the library default (1000 steps) is what gets capped.
+    assert capped_params({}, (100, 500, 100)) == {"n_sgld_steps": 500}
+    assert capped_params({}, (100, 2000, 100)) == {}
+    assert capped_params(CUSTOM_DEFAULTS, (100, 500, 100)) == {
+        "n_sgld_steps": 500,
+        "sgld_noise_scale": 0.1,
+    }
