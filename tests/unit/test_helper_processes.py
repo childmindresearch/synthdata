@@ -113,6 +113,49 @@ def test_per_model_workers_leave_no_helper_behind(tmp_path):
     assert "Traceback" not in stderr and "leaked" not in stderr
 
 
+@linux_only
+def test_a_queue_thread_still_releasing_a_semaphore_starts_no_new_helper(tmp_path):
+    """The queue thread of a stopped pool can still be at work when the process ends.
+
+    Here it is held in the middle of releasing a semaphore until the cleanup
+    has had its turn, and the process then waits for it. So without the wait in
+    the cleanup, its report always comes after the tracker was stopped.
+    """
+    command = _script(
+        tmp_path,
+        """
+        if __name__ == "__main__":
+            import atexit, importlib, threading, time
+
+            # Registered before synthdata's cleanup, so it runs after it.
+            atexit.register(lambda: thread.join())
+            import synthdata
+
+            # joblib.externals.loky.backend.synchronize as an attribute is multiprocessing's.
+            synchronize = importlib.import_module("joblib.externals.loky.backend.synchronize")
+
+            releasing = threading.Event()
+            sem_unlink = synchronize.sem_unlink
+
+            def slow_sem_unlink(name):
+                sem_unlink(name)
+                releasing.set()
+                time.sleep(1)
+
+            synchronize.sem_unlink = slow_sem_unlink
+            # The lock is dropped, and so released, as soon as it is made.
+            thread = threading.Thread(
+                target=synchronize.Lock, name="QueueFeederThread", daemon=True
+            )
+            thread.start()
+            assert releasing.wait(60)
+        """,
+    )
+    code, orphans, stderr = _exit_code_and_orphans(command, PYTHONPATH=str(REPO))
+    assert (code, orphans) == (0, 0), stderr
+    assert "Traceback" not in stderr and "leaked" not in stderr
+
+
 def _run_tabularargn(tmp_path: Path, runner: Path) -> tuple[int, int, str]:
     """Run the real runner script, with a stand-in for the library it runs."""
     package = tmp_path / "mostlyai"
