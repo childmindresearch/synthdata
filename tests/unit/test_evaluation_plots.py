@@ -225,6 +225,16 @@ def test_metric_overview_order_does_not_depend_on_the_number_of_rows(n_metrics):
     plt.close(figure)
 
 
+def test_score_of_real_data_is_named_a_reference():
+    key = ("synthcity", "utility", "performance.xgb.gt")
+    directions = pd.DataFrame(
+        {"direction": ["higher"], "ideal": [np.nan]}, index=pd.MultiIndex.from_tuples([key])
+    )
+    figure = plot_metric_overview(pd.DataFrame({key: [0.6]}, index=["a"]), directions, "utility")
+    assert figure.axes[0].get_title().endswith("reference: trained on real data")
+    plt.close(figure)
+
+
 def test_unranked_metrics_have_a_figure_of_their_own(make_config, tmp_path):
     ranked, unranked = ("custom", "fairness", "gap_error"), ("custom", "fairness", "raw_gap")
     combined = pd.DataFrame({ranked: [0.1, 0.2], unranked: [0.3, 0.4]}, index=["a", "b"])
