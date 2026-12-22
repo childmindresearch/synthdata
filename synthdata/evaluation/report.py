@@ -1335,19 +1335,29 @@ def _validity_lines(checks, paths: _Paths, links: _Links) -> list:
     return lines
 
 
-def _learned_population_lines(learned) -> list:
+def _learned_population_lines(learned, evaluated, min_cell_count: int) -> list:
     """What to know when the DP models learned from fewer rows per patient than the others.
 
-    ``learned`` is ``dp_backend.learned_population``'s result.
+    ``learned`` is ``dp_backend.learned_population``'s result. Only its models
+    among the ``evaluated`` datasets are named. The report is shareable, so
+    the rows used are not given when they show that fewer than
+    ``min_cell_count`` rows were left out.
     """
     if learned is None:
         return []
+    scored = {split_replicate_name(str(name))[0] for name in evaluated or []}
+    models = [m for m in learned.models if m in scored]
+    if not models:
+        return []
+    used = f"{learned.rows_used:,} of the {learned.rows_total:,}"
+    if learned.rows_total - learned.rows_used < min_cell_count:
+        used = f"all but fewer than {min_cell_count} of the {learned.rows_total:,}"
     text = (
         "**The differentially private models learn from a different population.** "
-        f"{', '.join(f'`{m}`' for m in learned.models)} use at most "
+        f"{', '.join(f'`{m}`' for m in models)} use at most "
         f"{learned.max_rows_per_patient} row(s) per patient (`generation.dp.max_rows_per_patient`), "
-        f"{learned.rows_used:,} of the {learned.rows_total:,} training rows, so patients with many "
-        "rows count for less than they do in the training split."
+        f"{used} training rows, so patients with many rows "
+        "count for less than they do in the training split."
     )
     if learned.class_share_gap is not None:
         text += (
@@ -1364,7 +1374,7 @@ def _learned_population_lines(learned) -> list:
 
 
 def _fidelity_section(
-    combined, extras, paths: _Paths, links: _Links, models=None, learned=None
+    combined, extras, paths: _Paths, links: _Links, models=None, learned=None, min_cell_count=0
 ) -> str:
     lines = [
         "## 3. Fidelity",
@@ -1374,7 +1384,7 @@ def _fidelity_section(
         "fidelity metric. Metrics that compare with the train split score a copy of train as "
         "perfect; read them next to the privacy evidence.",
         "",
-        *_learned_population_lines(learned),
+        *_learned_population_lines(learned, models, min_cell_count),
         "### Real vs synthetic distributions",
         "",
     ]
@@ -2136,7 +2146,13 @@ def build_evaluation_report(
         _ranking_section(cfg, combined, extras, paths, links),
         "",
         _fidelity_section(
-            combined, extras, paths, links, model_names, learned_population(cfg, dataset)
+            combined,
+            extras,
+            paths,
+            links,
+            model_names,
+            learned_population(cfg, dataset),
+            _min_cell(cfg),
         ),
         "",
         _utility_section(cfg, extras, paths, links),

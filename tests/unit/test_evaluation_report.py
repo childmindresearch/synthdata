@@ -64,13 +64,14 @@ class TestBuildEvaluationReport:
 
         cfg, dataset = make_config(), make_dataset()
         # No DP models: nothing to say.
-        plain = build_evaluation_report(cfg, dataset, _combined_table(), {})
+        table = _combined_table()
+        plain = build_evaluation_report(cfg, dataset, table, {})
         assert "learn from a different population" not in plain
 
         mocker.patch(
             "synthdata.generation.dp_backend.learned_population",
             return_value=LearnedPopulation(
-                models=["mst_eps1", "aim_eps1"],
+                models=["mst_eps1", "aim_eps1", "aim_eps10"],  # aim_eps10 was not scored
                 max_rows_per_patient=1,
                 rows_used=4000,
                 rows_total=6000,
@@ -78,12 +79,30 @@ class TestBuildEvaluationReport:
                 class_share_gap=0.126,
             ),
         )
-        text = build_evaluation_report(cfg, dataset, _combined_table(), {})
+        # None of them was scored: still nothing to say.
+        absent = build_evaluation_report(cfg, dataset, table, {})
+        assert "learn from a different population" not in absent
+
+        table.index = ["mst_eps1__rep2", "aim_eps1"]
+        text = build_evaluation_report(cfg, dataset, table, {})
         section = _section(text, "3. Fidelity")
         assert "learn from a different population" in section
         assert "`mst_eps1`, `aim_eps1` use at most 1 row(s) per patient" in section
         assert "4,000 of the 6,000 training rows" in section
         assert "up to 12.6 percentage points" in section
+        assert "aim_eps10" not in section
+
+    def test_the_report_does_not_show_how_few_rows_the_dp_models_left_out(self):
+        from synthdata.evaluation.report import _learned_population_lines
+        from synthdata.generation.dp_backend import LearnedPopulation
+
+        def text(rows_used):
+            learned = LearnedPopulation(["mst_eps1"], 1, rows_used, 5000, None, None)
+            return "\n".join(_learned_population_lines(learned, ["mst_eps1"], 5))
+
+        assert "4,995 of the 5,000 training rows" in text(4995)
+        assert "4,998" not in text(4998)
+        assert "all but fewer than 5 of the 5,000 training rows" in text(4998)
 
     def test_fairness_section_shows_holdout_gaps_and_the_no_signal_gate(
         self, make_config, make_dataset

@@ -386,3 +386,25 @@ def test_no_learned_population_when_the_dp_models_use_every_row(clinic):
     dp.enabled = True
     dataset.patient_ids = None
     assert dp_backend.learned_population(cfg, dataset) is None
+
+
+def test_learned_population_follows_the_record_not_an_edited_config(clinic):
+    """Evaluation can be run again after generation.dp was edited; the datasets were not."""
+    cfg, loaded = clinic
+    Path(cfg.generation.output_dir).mkdir(parents=True)
+    dp = cfg.generation.dp
+    record.check_and_record(cfg, loaded, cfg.generation.output_dir, dp.model_names())
+    frame, ids = _several_rows_per_patient(np.random.default_rng(0))
+    dataset = types.SimpleNamespace(
+        train_df=frame, patient_ids=ids, target_column="target", target_is_categorical=True
+    )
+    generated = dp_backend.learned_population(cfg, dataset)
+    assert generated.max_rows_per_patient == 1
+
+    names = dp.model_names()
+    dp.max_rows_per_patient, dp.enabled, dp.mechanisms = 3, False, ["mst"]
+
+    again = dp_backend.learned_population(cfg, dataset)
+    assert again.max_rows_per_patient == 1
+    assert again.rows_used == generated.rows_used
+    assert sorted(again.models) == sorted(names)

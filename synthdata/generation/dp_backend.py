@@ -116,6 +116,28 @@ class LearnedPopulation:
     class_share_gap: float | None
 
 
+def _bound_in_use(cfg) -> tuple[list[str], str, int]:
+    """DP model names, privacy unit and rows per patient of the datasets being evaluated.
+
+    From the generation record of the latest run when there is one, because an
+    evaluation can be run again after ``generation.dp`` was edited. All DP
+    models of one run share these settings. Otherwise from the config.
+    """
+    from synthdata.generation.record import read_record
+
+    dp = cfg.generation.dp
+    record = read_record(cfg.generation.output_dir) if cfg.generation.output_dir else None
+    if not record or "latest" not in record:
+        return dp.model_names() if dp.enabled else [], dp.privacy_unit, int(dp.max_rows_per_patient)
+    units = record.get("units", {})
+    fitted = {name: units.get(name, {}).get("model", {}) for name in record["latest"]["units"]}
+    fitted = {name: model for name, model in fitted.items() if model.get("family") == "dp"}
+    if not fitted:
+        return [], dp.privacy_unit, int(dp.max_rows_per_patient)
+    model = next(iter(fitted.values()))
+    return list(fitted), model["privacy_unit"], int(model["max_rows_per_patient"])
+
+
 def learned_population(cfg, dataset: Dataset) -> LearnedPopulation | None:
     """What :func:`bound_contributions` leaves the DP models of this run to learn from.
 
@@ -127,13 +149,13 @@ def learned_population(cfg, dataset: Dataset) -> LearnedPopulation | None:
     is involved, and they hold for every replicate. None when the DP models
     use every train row (or do not run), so nothing differs.
     """
-    dp = cfg.generation.dp
-    if not dp.enabled or dp.privacy_unit != "patient" or dataset.patient_ids is None:
+    models, privacy_unit, max_rows = _bound_in_use(cfg)
+    if not models or privacy_unit != "patient" or dataset.patient_ids is None:
         return None
     train = dataset.train_df
     ids = dataset.patient_ids.loc[train.index]
     per_patient = ids.groupby(ids.to_numpy()).transform("size").to_numpy()
-    kept = np.minimum(int(dp.max_rows_per_patient), per_patient)
+    kept = np.minimum(max_rows, per_patient)
     if (kept == per_patient).all():
         return None
     shares = gap = None
@@ -143,8 +165,8 @@ def learned_population(cfg, dataset: Dataset) -> LearnedPopulation | None:
         shares = weights.groupby(target.dropna().to_numpy()).sum() / weights.sum()
         gap = float((shares - target.value_counts(normalize=True)).abs().max())
     return LearnedPopulation(
-        models=dp.model_names(),
-        max_rows_per_patient=int(dp.max_rows_per_patient),
+        models=models,
+        max_rows_per_patient=max_rows,
         rows_used=int(round(float((kept / per_patient).sum()))),
         rows_total=len(train),
         class_shares=shares,
