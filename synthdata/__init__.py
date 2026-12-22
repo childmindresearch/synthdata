@@ -28,9 +28,13 @@ from pathlib import Path
 # .env does nothing on its own -- nothing else in this package reads that file.
 from dotenv import load_dotenv
 
+from synthdata import helper_processes
 from synthdata.config import Config, load_config
 
 load_dotenv()
+
+# Every process of the pipeline imports this package, spawned workers included.
+helper_processes.register()
 
 # TabPFN sends anonymous usage events (dataset row and column counts, library
 # versions, GPU type) to Prior Labs unless told not to. This pipeline runs on

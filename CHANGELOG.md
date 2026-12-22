@@ -29,6 +29,17 @@ The plots are easier to read, and a new figure shows which features predictive m
 - **The title of `priv_loss_eps` could say "higher is better"**, which made the copy of the training data look like the most private dataset. It and the two other privacy losses say "closer to 0 is better", as SynthEval scores them. `sanity.data_mismatch.score` says "lower" when it is 0 for every model. Both corrections are in `metric_directions.csv` and need a new evaluation to show. The default scores do not read a direction from this file, but a `priv_loss_*` metric listed in `evaluation.primary_metrics` does: if every model's value had the same sign, it was scored as higher (or lower) is better, and now by its distance to 0. Evaluate such a run again before comparing it with a new one.
 - **A search whose trials all scored the same lost its slice plot** along with the parameter importances, which cannot be computed for it.
 
+## 0.53.1 (2026-12-22)
+
+A finished run no longer leaves defunct ("zombie") processes behind in a container. Nothing else changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.
+
+### Fixed
+
+- **Pipeline processes stop their own helper processes before they end.** Python and joblib each start a small helper beside a process that uses worker pools, and do not wait for it. A normal Linux system clears such a helper at once. A container started without an init process never does, so each scored dataset, each stage and each TabularARGN fit left one or two zombies until the container restarted. They use no memory or CPU, but each holds a process number, and containers limit those.
+- `scripts/profile_hpo.py` waits for the `nvidia-smi` it stops, which had left one zombie per run.
+
+Two cases still need an init process in the container (`docker run --init` or `podman run --init`): a run started with `--detach` leaves one entry, its own, and a process that is killed cannot clean up. A TabularARGN environment kept outside the repository (`generation.tabularargn.env_dir`) also goes without the cleanup. The user manual's troubleshooting table says so.
+
 ## 0.53.0 (2026-12-22)
 
 Ordinal protected columns, such as age brackets, now count in the fairness score. **Results change only for a dataset with a protected column that has an `ordinal_order` in the variable schema, more than two levels and no `data.protected_bins` entry.** For such a dataset, evaluate the experiment again to get the corrected fairness scores and ranks; the synthetic data does not change, so no new experiment id is needed. Do not compare its fairness scores or overall ranks with those of earlier versions. Everything else gives the same numbers, and the golden references do not need re-recording: the fixture's protected columns are a nominal one and a binned one.
