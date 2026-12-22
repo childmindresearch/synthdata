@@ -22,7 +22,7 @@ flowchart LR
 | --- | --- |
 | Run it for the first time | [Quick start](#quick-start) |
 | Understand what each stage does | [How it works](#how-it-works) |
-| Judge a synthetic dataset | [How datasets are judged](#how-datasets-are-judged) and [privacy attacks](#privacy-attacks) |
+| Judge a synthetic dataset | [How datasets are judged](#how-datasets-are-judged) |
 | Use my own dataset | [Configuring your dataset](#configuring-your-dataset) |
 | Read every detail of every stage | [User manual](docs/user-manual.md) |
 | Look up one metric | [Metrics guide](docs/metrics-guide.md) |
@@ -116,43 +116,20 @@ Every dataset is scored next to two fixed **baselines**, which give the numbers 
 - [Ranking agreement](docs/user-manual.md#utility-does-model-ranking-carry-over) asks whether a comparison of models made on synthetic data would come out the same on real data.
 - [Output checks](docs/user-manual.md#output-checks) flag problems such as copied rows, invented categories or a baseline landing in the wrong place.
 
-## Privacy attacks
+### The privacy attacks
+
+[Anonymeter](https://petsymposium.org/popets/2023/popets-2023-0055.php) plays an attacker who holds the synthetic data. It attacks the training data and, the same way, holdout data the generator never saw. The **risk** is only the extra success against the training data: 0 is none, 1 is the worst.
+
+| Attack | The question | In the ranking |
+| --- | --- | --- |
+| **Singling out** | Can a rule such as "this age, sex and test result" pick out exactly one real person? Reads low even for a copy of the training data. | No |
+| **Linkability** | Given two separate halves of a person's record, can they be joined again? | Yes |
+| **Inference** | Knowing a person's quasi-identifiers, can a sensitive value be guessed? | Yes |
+
+The fourth privacy score in the ranking, `distance_mia_auc`, asks whether training patients can be told from unseen ones by how close they are to a synthetic row (0.5 = no). [How each attack works](docs/metrics-guide.md#how-the-anonymeter-attacks-work).
 
 > [!CAUTION]
 > These results are evidence, not a certificate. No score or threshold proves a synthetic dataset is private; a low number means **this attack** found little.
-
-### Anonymeter
-
-[Anonymeter](https://petsymposium.org/popets/2023/popets-2023-0055.php) plays an attacker who holds the synthetic data. Each attack is run twice: against patients the generator **trained on**, and against holdout patients it **never saw**. Anything that also works on unseen patients is general knowledge about the population, so it is subtracted:
-
-```
-risk = (success on training patients - success on unseen patients) / (1 - success on unseen patients)
-```
-
-**0** means the synthetic data helps no more against training patients than against strangers (a negative result is reported as 0). **1** means the attack always succeeds against training patients. Lower is better.
-
-| Attack | The attacker starts with | What the attack does | It succeeds when | In the ranking |
-| --- | --- | --- | --- | --- |
-| **Singling out** (`anonymeter_singling_out_risk`) | Only the synthetic data | Finds rules over 3 columns that match exactly one synthetic row, such as "this age, this sex and this test result" | The rule also matches exactly one real person | No (diagnostic) |
-| **Linkability** (`anonymeter_linkability_risk`) | Two separate files about the same people: their quasi-identifiers in one, all their other columns in the other | For each half of a person's record, looks up the 10 nearest synthetic rows | The two lists share a row, so the halves can be joined | Yes |
-| **Inference** (`anonymeter_inference_risk`) | A person's quasi-identifiers | Finds the nearest synthetic row and copies its sensitive value | The guess is right: the same category, or a number within 5% | Yes (the worst sensitive column) |
-
-How to read them:
-
-- **Quasi-identifiers** (facts an attacker could plausibly know) and **sensitive columns** (the secrets) are whatever you declare in the config. Linkability needs quasi-identifiers, and inference needs both; without them those attacks are skipped. The numbers in the table (3 columns, 10 rows) are defaults.
-- **A low singling-out risk is weak evidence.** Even a straight copy of the training rows scores low, because the attack only targets a sample of training patients as large as the holdout.
-- By default every row counts as one individual. Set `evaluation.privacy_attacks.unit: patient` to count each patient once.
-- `privacy_attacks.csv` gives each attack's confidence interval, success rates, and whether Anonymeter considered the result reliable.
-
-### Other checks
-
-| Check | Question | No-leak value |
-| --- | --- | --- |
-| `distance_mia_auc` | Can training patients be told from unseen ones by how close they are to a synthetic row? | 0.5 |
-| `dcr_*`, `nndr_*` | Are synthetic rows closer to training rows than to unseen rows? | share 0.5, ratios 1 or above |
-| `domias_mia_auc` | Is the synthetic data suspiciously dense around training patients? | 0.5 |
-
-Details and further privacy diagnostics: [privacy in the manual](docs/user-manual.md#privacy-evidence-not-a-verdict) and the [metrics guide](docs/metrics-guide.md#privacy-could-the-synthetic-data-reveal-a-real-patient).
 
 ## Configuring your dataset
 
@@ -218,20 +195,4 @@ uv run ty check             # type check; only errors fail, see [tool.ty] in pyp
 | [`tests/`](tests/) | Unit and integration tests |
 | [`notebooks/`](notebooks/) | Optional exploratory work |
 
-<details>
-<summary><b>Older and exploratory code</b> (not part of the supported pipeline)</summary>
-
-**Notebooks**
-
-- [`ctgan_hpo_hepatitis.ipynb`](notebooks/ctgan_hpo_hepatitis.ipynb) and [`test_hepatitis_data.ipynb`](notebooks/test_hepatitis_data.ipynb): earlier Hepatitis synthesis, imputation, HPO and evaluation work.
-- [`tabpfn_demo.ipynb`](notebooks/tabpfn_demo.ipynb): TabPFN classification and synthesis. Set `TABPFN_TOKEN` (and optionally `HF_TOKEN`) in `.env` when the API is required.
-
-**Imputation benchmark**
-
-`synthdata-imputation-benchmark` ([`benchmark.py`](synthdata/imputation/benchmark.py)) is a masked-cell benchmark for RefiDiff settings (`uv sync --extra refidiff`). It has not been validated since its first implementation. Its options (`imputation.benchmark`) are documented in [`synthdata/config.py`](synthdata/config.py).
-
-**Deleted code**
-
-Version 0.8.2 removed the Presidio PII app (`apps/presidio/`, the `presidio` extra), the document-parsing scripts (`scripts/document_pipeline/`) and the ydata-synthetic notebook (`notebooks/ydata-test.py`, the `ydata` extra). None was part of the pipeline, they were no longer maintained, and their old pinned dependencies caused most of the repository's security alerts. The tag `legacy-archive` points at the last commit that has them: run `git checkout legacy-archive -- <path>` (or browse the tag on GitHub), and update the dependencies before running anything.
-
-</details>
+Older notebooks, an exploratory imputation benchmark and notes on removed code are listed in [older and exploratory code](docs/legacy.md). They are not part of the supported pipeline.

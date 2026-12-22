@@ -10,8 +10,8 @@ Documentation only. No code, config key, output file or result changes, so no ne
 
 ### Changed
 
-- **The README is reorganized to be easier to scan.** It opens with a diagram and a table of where to find things, and uses short sections and tables in place of long paragraphs. Details of each stage are linked in the user manual.
-- **The README explains the privacy attacks:** what each Anonymeter attack assumes and tries to do, how its risk is computed against the holdout, which ones enter the ranking, and the distance and density checks next to them.
+- **The README is reorganized to be easier to scan.** It opens with a diagram and a table of where to find things, and uses short sections and tables in place of long paragraphs. Details of each stage are linked in the user manual. The notes on older and exploratory code moved to `docs/legacy.md`.
+- **The README summarizes the privacy attacks**, and the metrics guide has a new section on how each Anonymeter attack works: what it assumes, when it succeeds and how the risk is computed against the holdout.
 
 ### Fixed
 
