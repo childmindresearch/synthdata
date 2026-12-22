@@ -474,8 +474,8 @@ def _privacy_flags(attacks) -> list[str]:
                 )
             )
             flags.append(
-                f"`{model}`: Anonymeter {names} succeeded more often than its baseline "
-                "attack (95% interval above 0)."
+                f"`{model}`: Anonymeter {names} succeeded more often on training rows than "
+                "on unseen rows (95% interval above 0)."
             )
     return flags
 
@@ -1651,9 +1651,10 @@ def _privacy_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
         guide = [
             f"Individuals are counted per **{unit}**. How to read each column:",
             "",
-            "- `anonymeter_*_risk`: attack success above a baseline attack that only sees "
-            "unseen real rows (0 = no better than guessing, 1 = every attack succeeds). "
-            "Inference is the worst sensitive column.",
+            "- `anonymeter_*_risk`: attack success on the training rows above its success on "
+            "unseen test rows (0 = no extra success, 1 = every attack succeeds). Inference "
+            "is the worst sensitive column. With few, coarse quasi-identifiers it can read "
+            "near 0 even for `baseline_train_copy`.",
             "- `dcr_closer_to_train_share`, `distance_mia_auc`: near 0.5 when synthetic rows "
             "are no closer to the training rows than to unseen real rows; higher means closer "
             "to training rows.",
