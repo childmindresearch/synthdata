@@ -185,11 +185,17 @@ def unit_settings(cfg: Config, unit: str) -> dict:
 
         # The top of the searched range caps the untuned training length.
         model = {"family": "synthcity", "epoch_range": gen.hpo.epoch_ranges.get(unit)}
-        # Before 0.54.0 the library's own range did not cap it. Only the models
-        # this changed get the key, so other cached sets stay valid.
-        if unit not in gen.hpo.epoch_ranges and unit not in sc.EPOCH_RANGE_DEFAULTS:
-            capped = sc.untuned_params(unit, gen.hpo)
-            model |= {"untuned_length": capped} if capped else {}
+        # Before 0.54.0 the library's own range did not cap it, and an entry for
+        # a model without n_iter (ARF) did nothing. Only the models this changed
+        # get the key, so other cached sets stay valid.
+        listed = unit in gen.hpo.epoch_ranges
+        if unit in sc.LENGTH_PARAMS or not (listed or unit in sc.EPOCH_RANGE_DEFAULTS):
+            try:
+                capped = sc.untuned_params(unit, gen.hpo)
+            except Exception:  # noqa: BLE001 - a plugin that does not load fails in its own fit
+                capped = {}
+            if capped or listed:
+                model["untuned_length"] = capped
         searched = True
     elif unit.startswith("tabpfn_"):
         model = {"family": "tabpfn", "model_version": gen.tabpfn.model_version}
@@ -200,8 +206,10 @@ def unit_settings(cfg: Config, unit: str) -> dict:
             "model_version": gen.tabpfn.model_version,
             "params": getattr(gen.tabpfgen, f"{variant}_params", None),
         }
-        # Added only when set: a record from before the cap has no such key.
-        if unit in gen.hpo.epoch_ranges:
+        # The limit is recorded only where it can shorten the untuned fit (1000
+        # steps unless the params say otherwise), so other cached sets stay valid.
+        steps = (model["params"] or {}).get("n_sgld_steps", 1000)
+        if unit in gen.hpo.epoch_ranges and gen.hpo.epoch_ranges[unit][1] < steps:
             model["epoch_range"] = gen.hpo.epoch_ranges[unit]
         searched = True
     elif unit in ("tabularargn", "cdtd"):

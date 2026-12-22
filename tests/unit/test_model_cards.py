@@ -126,3 +126,14 @@ def test_cards_of_models_no_longer_ranked_are_archived_not_deleted(tmp_path):
     (archived,) = (tmp_path / SUPERSEDED_DIRNAME).glob(f"*/{CARDS_DIRNAME}/dropped.md")
     assert archived.read_text() == "card of an earlier evaluation"
     assert "not ranked" in (archived.parents[1] / "README.txt").read_text()
+
+
+def test_a_card_gives_the_training_length_that_was_fitted():
+    from synthdata.evaluation.model_cards import _hyperparameters
+
+    best = {"synthcity": {"ctgan": {"n_iter": 900, "lr": 0.001}}}
+    assert _hyperparameters(best, "ctgan_hpo", {"ctgan": [25, 150, 25]})[1] == {
+        "n_iter": 150,
+        "lr": 0.001,
+    }
+    assert _hyperparameters(best, "ctgan_hpo", {})[1] == {"n_iter": 900, "lr": 0.001}

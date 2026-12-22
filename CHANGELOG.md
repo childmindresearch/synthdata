@@ -6,13 +6,13 @@ Each entry says what a user sees change, which config keys or output files are n
 
 ## 0.54.0 (2026-12-22)
 
-The config now sets the limit on every model's training length, tuned or not; the Bayesian network is gone; DDPM takes any category codes. **Remove `bayesian_network` from `generation.synthcity.names`**, or the run stops at start-up. **Untuned CTGAN, TVAE, RTVAE and ARF change unless `generation.hpo.epoch_ranges` lists them**, and so can their tuned versions, because the first trial of their search changes. An experiment that holds one of those needs a new experiment id: a rerun stops with `StaleOutputsError`, which names the models. The other models give the same numbers. The golden references are re-recorded, because the fixture's Bayesian network is replaced by ARF.
+The config now sets the limit on every model's training length, tuned or not; the Bayesian network is gone; DDPM takes any category codes. **Remove `bayesian_network` from `generation.synthcity.names`**, or the run stops at start-up. **Untuned CTGAN, TVAE, RTVAE and ARF change unless `generation.hpo.epoch_ranges` lists them**, and so can their tuned versions, because the first trial of their search changes. An experiment that holds one of those needs a new experiment id: a rerun stops with `StaleOutputsError`, which names the models. The other models give the same numbers. The golden references need re-recording, because the fixture's Bayesian network is replaced by ARF.
 
 ### Changed
 
 - **One limit on training length per model.** The top of a model's range is the most any fit of it trains for: the search, the tuned fit and the untuned model, with the search on or off. The range is the `generation.hpo.epoch_ranges` entry, else the library's own. The second case did not apply to untuned models before, so without an entry they trained longer than the search allowed: CTGAN 2000 epochs instead of 1000, TVAE and RTVAE 1000 instead of 500, ARF 10 adversarial rounds instead of 5. The first trial of a search is now really the untuned model for these four; its training length was drawn at random before.
 - `generation.hpo.epoch_ranges` accepts `arf` (adversarial rounds) and now also caps the untuned TabPFGen variants (off by default).
-- **A config that contradicts the limit stops at start-up**: a range whose steps never reach its top (`[25, 140, 25]`), an entry for a model it does not apply to (a misspelt name was ignored before), and a `generation.hpo.final_n_iter_override` above the top of a listed model. Best params read from a file of your own (`generation.hpo.best_params_path`) are held to the top of a listed synthcity model, with a warning, and trials taken over by `generation.hpo.warm_start` to the top of this run's range; both could train longer before.
+- **A config that contradicts the limit stops at start-up**: a range whose steps never reach its top (`[25, 140, 25]`), an entry for a model it does not apply to (a misspelt name was ignored before), and a `generation.hpo.final_n_iter_override` above the top of a listed model. Best params read from a file of your own (`generation.hpo.best_params_path`) are held to the top of a listed model, with a warning, and trials taken over by `generation.hpo.warm_start` to the top of this run's range; both could train longer before.
 
 ### Removed
 
@@ -20,7 +20,7 @@ The config now sets the limit on every model's training length, tuned or not; th
 
 ### Fixed
 
-- **DDPM stopped on category columns stored as numbers** with 15 or more distinct values, unless the codes were exactly 0, 1, 2, ... without a gap (codes 1 to 20 failed too). Half-step codes (0, 0.5, 1, ...) did not stop it, but every half was cut to the whole number below. Any codes work now, so they no longer need to be stored as text. Columns that worked before give the same rows.
+- **DDPM stopped on category columns stored as numbers** with 15 or more distinct values, unless the codes were exactly 0, 1, 2, ... without a gap (codes 1 to 20 failed too). Half-step codes (0, 0.5, 1, ...) did not stop it, but every half was cut to the whole number below. Any codes work now, so they no longer need to be stored as text. Columns that worked before give the same rows. **An experiment with DDPM and such a half-step column needs a new experiment id**: a rerun cannot tell and would reuse the old sets.
 
 ## 0.53.0 (2026-12-22)
 

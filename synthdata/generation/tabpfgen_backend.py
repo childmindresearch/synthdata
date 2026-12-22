@@ -33,12 +33,26 @@ def sgld_range(variant: str, hpo_cfg) -> tuple[int, int, int]:
     return low, high, step
 
 
-def capped_params(params: dict, sgld_steps: tuple[int, int, int]) -> dict:
-    """``params`` of an untuned variant, its SGLD steps at most the searched top."""
+def capped_params(params: dict | None, variant: str, hpo_cfg) -> dict:
+    """``params`` of a fit of ``variant``, its SGLD steps held to a range the config sets.
+
+    Without an ``hpo.epoch_ranges`` entry they are left alone: the library
+    default (1000) is under the searched top, and a longer training can only
+    come from the config itself (``tabpfgen.standard_params``).
+    """
+    params = params or {}
     default = inspect.signature(TabPFGen.__init__).parameters["n_sgld_steps"].default
-    if params.get("n_sgld_steps", default) <= sgld_steps[1]:
+    steps, top = params.get("n_sgld_steps", default), sgld_range(variant, hpo_cfg)[1]
+    if variant not in hpo_cfg.epoch_ranges or steps <= top:
         return params
-    return {**params, "n_sgld_steps": sgld_steps[1]}
+    logger.warning(
+        "[%s] %s SGLD steps are above the %s that generation.hpo.epoch_ranges allows; using %s",
+        variant,
+        steps,
+        top,
+        top,
+    )
+    return {**params, "n_sgld_steps": top}
 
 
 class TabPFGenSGLDLabels(TabPFGen):

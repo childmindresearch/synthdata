@@ -290,7 +290,10 @@ def _plan_work(name: str, gen_cfg) -> None:
     Untuned and tuned fits at the top of the searched epoch range, trials at
     its middle; the slots turn this into seconds with the model's speed.
     """
-    bounds = sc.length_range(name, gen_cfg.hpo)
+    try:
+        bounds = sc.length_range(name, gen_cfg.hpo)
+    except Exception:  # noqa: BLE001 - a plugin that does not load fails in its own fit
+        bounds = None
     top = float(bounds[1]) if bounds else 1.0
     middle = (bounds[0] + bounds[1]) / 2 if bounds else 1.0
     work = gpu_slots.plan(name)
@@ -838,7 +841,9 @@ def run_generation(
                     # No feasible trial ({}): fit the untuned model's params, so the
                     # fallback keeps the capped training length instead of the
                     # library default (RTVAE diverged at 1000 epochs on LORIS).
-                    tuned = dict(best_params.get("synthcity", name))
+                    tuned = sc.cap_length(
+                        name, dict(best_params.get("synthcity", name)), gen_cfg.hpo
+                    )
                     params = tuned or sc.untuned_params(name, gen_cfg.hpo)
 
                     # Decided before the training-length override below: with it
@@ -848,7 +853,6 @@ def run_generation(
                     if not tuned or params == sc.untuned_params(name, gen_cfg.hpo):
                         _skip_untuned_repeat(name)
                         continue
-                    params = sc.cap_length(name, params, gen_cfg.hpo)
 
                     override = gen_cfg.hpo.final_n_iter_override
                     if override and sc.plugin_accepts(name, "n_iter"):
@@ -940,8 +944,7 @@ def run_generation(
                     dataset.target_column,
                     count,
                     tabpfgen_params=tpfgen.capped_params(
-                        gen_cfg.tabpfgen.standard_params,
-                        tpfgen.sgld_range("tabpfgen_standard", gen_cfg.hpo),
+                        gen_cfg.tabpfgen.standard_params, "tabpfgen_standard", gen_cfg.hpo
                     ),
                 ),
             )
@@ -978,7 +981,11 @@ def run_generation(
                             },
                         )
                         best_params.set("tabpfgen", "tabpfgen_standard", params)
-                    params = best_params.get("tabpfgen", "tabpfgen_standard")
+                    params = tpfgen.capped_params(
+                        best_params.get("tabpfgen", "tabpfgen_standard"),
+                        "tabpfgen_standard",
+                        gen_cfg.hpo,
+                    )
 
                     _cached_or_build(
                         "tabpfgen_standard_hpo",
@@ -1005,7 +1012,8 @@ def run_generation(
                     seed=seed,
                     sgld_params=tpfgen.capped_params(
                         gen_cfg.tabpfgen.custom_params or tpfgen.CUSTOM_DEFAULTS,
-                        tpfgen.sgld_range("tabpfgen_custom", gen_cfg.hpo),
+                        "tabpfgen_custom",
+                        gen_cfg.hpo,
                     ),
                 ),
             )
@@ -1038,7 +1046,11 @@ def run_generation(
                             },
                         )
                         best_params.set("tabpfgen", "tabpfgen_custom", params)
-                    params = best_params.get("tabpfgen", "tabpfgen_custom")
+                    params = tpfgen.capped_params(
+                        best_params.get("tabpfgen", "tabpfgen_custom") or tpfgen.CUSTOM_DEFAULTS,
+                        "tabpfgen_custom",
+                        gen_cfg.hpo,
+                    )
 
                     _cached_or_build(
                         "tabpfgen_custom_hpo",

@@ -1,6 +1,7 @@
 """Unit tests for generation pipeline schema wiring."""
 
 import copy
+import json
 from pathlib import Path
 
 import numpy as np
@@ -354,3 +355,24 @@ def test_every_model_and_tabpfn_variant_is_a_generation_unit(make_config):
         _only(sub, unit)
         # Restricted to one unit, the config has exactly that unit.
         assert generation_units(sub) == [unit]
+
+
+def test_best_params_from_a_file_are_held_to_the_listed_range(
+    make_config, make_dataset, mocker, tmp_path
+):
+    cfg, dataset, fit = _one_synthcity_model(make_config, make_dataset, mocker)
+    cfg.generation.hpo.enabled = True
+    cfg.generation.hpo.epoch_ranges = {"ctgan": [25, 150, 25]}
+    dataset.tuning_index = dataset.train_df.index[:5]
+    dataset.full_imputed_df = dataset.full_df
+    mocker.patch("synthdata.generation.pipeline.hpo_mod.build_hpo_eval_fn")
+    path = tmp_path / "best.json"
+    cfg.generation.hpo.best_params_path = str(path)
+
+    path.write_text(json.dumps({"synthcity": {"ctgan": {"n_iter": 900, "lr": 0.001}}}))
+    run_generation(cfg, dataset)
+    # The untuned fit (library default 2000 epochs) and the tuned one.
+    assert [call.args[1] for call in fit.call_args_list] == [
+        {"n_iter": 150},
+        {"n_iter": 150, "lr": 0.001},
+    ]

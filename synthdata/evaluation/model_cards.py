@@ -120,10 +120,24 @@ def _generation_provenance(manifest_path: Path | None) -> dict:
     return {"config_sha256": run.get("config_sha256"), **(run.get("provenance") or {})}
 
 
-def _hyperparameters(best_params: dict, model: str) -> tuple[str, dict | None]:
-    """How the model's settings were chosen, and the tuned settings when there are any."""
+#: The setting that holds the training length, by backend (synthcity, ARF, TabPFGen).
+_LENGTH_SETTINGS = ("n_iter", "max_iters", "n_sgld_steps")
+
+
+def _hyperparameters(
+    best_params: dict, model: str, epoch_ranges: dict | None = None
+) -> tuple[str, dict | None]:
+    """How the model's settings were chosen, and the tuned settings when there are any.
+
+    A training length above the model's ``epoch_ranges`` top is given as the
+    top, as it was fitted (best params from a file made with another range).
+    """
     if not model.endswith("_hpo"):
-        return "untuned: library defaults plus the settings in the config", None
+        return (
+            "untuned: library defaults plus the settings in the config, its training "
+            "length held to the top of its search range where it has one",
+            None,
+        )
     base = model.removesuffix("_hpo")
     for framework in best_params.values():
         if isinstance(framework, dict) and base in framework:
@@ -134,7 +148,9 @@ def _hyperparameters(best_params: dict, model: str) -> tuple[str, dict | None]:
                     "the screens, so it repeats the untuned model",
                     None,
                 )
-            return "tuned by the hyperparameter search (best trial below)", params
+            top = (epoch_ranges or {}).get(base, (None, float("inf")))[1]
+            fitted = {k: min(v, top) if k in _LENGTH_SETTINGS else v for k, v in params.items()}
+            return "tuned by the hyperparameter search (best trial below)", fitted
     return "tuned; the search result is not in the best-params file", None
 
 
@@ -169,7 +185,7 @@ def _rows_text(dataset_sizes: pd.DataFrame | None, model: str, reference: int) -
 def _details(
     model, cfg, dataset, experiment, summary_row, best_params, provenance, rows, source
 ) -> list:
-    how, params = _hyperparameters(best_params, model)
+    how, params = _hyperparameters(best_params, model, cfg.generation.hpo.epoch_ranges)
     replicates = summary_row.get("n_replicates") if summary_row is not None else None
     commit = provenance.get("git_commit")
     data = f"the train split of `{dataset.name}`" + (
