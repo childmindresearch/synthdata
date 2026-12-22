@@ -2043,10 +2043,12 @@ def _data_section(cfg, paths: _Paths, links: _Links) -> str:
         else ["_Not rendered yet: run `synthdata-plot` with the `data` section._"]
     )
     lines += ["", "### Imputation", ""]
-    start = len(lines)
-    lines += links.plots(paths.dataset_plots / "imputation") or [
-        "_Not rendered yet: run `synthdata-plot` with the `imputation` section._"
-    ]
+    plots = links.plots(paths.dataset_plots / "imputation")
+    lines += (
+        _fold("Show the imputation figures", plots)
+        if plots
+        else ["_Not rendered yet: run `synthdata-plot` with the `imputation` section._"]
+    )
     lines += [
         "",
         "Plausibility of each column's imputed values: "
@@ -2060,8 +2062,6 @@ def _data_section(cfg, paths: _Paths, links: _Links) -> str:
             "train rows)._"
         ),
     ]
-    if links.plots(paths.dataset_plots / "imputation"):
-        lines[start:] = _fold("Show the imputation figures and reports", lines[start:])
     lines += ["", "### Hyperparameter search", ""]
     lines.append(
         f"Best parameters per model: {links.maybe(paths.generation / 'hpo_best_params.json')}"
