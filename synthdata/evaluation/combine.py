@@ -364,14 +364,22 @@ _KNOWN_IDEALS = {
 }
 
 
+#: Signed gaps that SynthEval scores as 1 - |value|, whatever their signs in a run.
+_SIGNED_GAPS = frozenset({"priv_loss_eps", "priv_loss_nndr", "priv_loss_nnaa"})
+
+#: Direction of ranked metrics that can be constant over a whole run, when the
+#: scores say nothing: 0 for every model is its own negative.
+_KNOWN_DIRECTIONS = {"sanity.data_mismatch.score": "lower"}
+
+
 def metric_directions(raw: pd.DataFrame, oriented: pd.DataFrame) -> pd.DataFrame:
     """Which way each raw metric is better, read from how it was oriented for ranking.
 
     ``direction`` is "higher" or "lower" (the oriented score rises or falls
     with the raw value, by Spearman correlation across models), "closer to 0"
-    (a signed gap scored as 1 - |value| or -|value|) or "unranked" (reported,
-    not ranked). ``ideal`` is the value that means perfect or no risk where
-    one exists, else NaN. Index: the raw table's ``(framework, type, metric)``.
+    (a signed gap scored as 1 - |value| or -|value|), "unranked" (reported,
+    not ranked) or "unknown" (the scores cannot tell). ``ideal`` is the value
+    that means perfect or no risk where one exists, else NaN. Index: the raw table's ``(framework, type, metric)``.
     """
     rows = []
     for column in raw.columns:
@@ -382,14 +390,33 @@ def metric_directions(raw: pd.DataFrame, oriented: pd.DataFrame) -> pd.DataFrame
         pair = pd.concat([raw[column], oriented[column]], axis=1).dropna().astype(float)
         r, o = pair.iloc[:, 0].to_numpy(), pair.iloc[:, 1].to_numpy()
         signed = len(r) and (r < 0).any() and (r > 0).any()
-        if signed and (np.allclose(o, 1 - np.abs(r)) or np.allclose(o, -np.abs(r))):
+        exact = np.allclose(o, 1 - np.abs(r)) or np.allclose(o, -np.abs(r))
+        # Up to scale and offset as well: scores that were rescaled no longer
+        # equal 1 - |value| (any two points lie on a line, so from three
+        # distinct magnitudes on).
+        # By name too, for a run in which every value has the same sign.
+        rescaled = (
+            np.unique(np.round(np.abs(r), 12)).size > 2
+            and np.ptp(o) > 0
+            and np.corrcoef(o, -np.abs(r))[0, 1] > 1 - 1e-9
+        )
+        magnitude = signed and (exact or rescaled)
+        if column[2] in _SIGNED_GAPS or magnitude:
             rows.append({"direction": "closer to 0", "ideal": 0.0})
             continue
         rho = stats.spearmanr(r, o).statistic if len(r) > 2 and np.ptp(r) > 0 else np.nan
         if np.isnan(rho):
             # Too few distinct values to tell: identity or negation decides.
-            rho = 1.0 if np.allclose(o, r) else -1.0 if np.allclose(o, -r) else np.nan
-        direction = "higher" if rho > 0 else "lower" if rho < 0 else "unknown"
+            same, negated = np.allclose(o, r), np.allclose(o, -r)
+            # All zeros are both; then only a known direction can be named.
+            rho = np.nan if same == negated else 1.0 if same else -1.0
+        direction = (
+            "higher"
+            if rho > 0
+            else "lower"
+            if rho < 0
+            else _KNOWN_DIRECTIONS.get(column[2], "unknown")
+        )
         rows.append({"direction": direction, "ideal": ideal})
     table = pd.DataFrame(rows, index=raw.columns)
     table.index = pd.MultiIndex.from_tuples(table.index, names=["framework", "type", "metric"])

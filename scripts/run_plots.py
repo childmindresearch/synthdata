@@ -120,6 +120,7 @@ def main() -> None:
             save_log_disparity_plots,
             save_metric_overview_plots,
             save_rank_tradeoff_plots,
+            save_top_features_plot,
         )
 
         combined_path = Path(cfg.evaluation.output_dir) / "combined_evaluation.csv"
@@ -137,6 +138,7 @@ def main() -> None:
             load_metric_directions(cfg.evaluation.output_dir),
             cfg.plots.output_dir,
         )
+        save_top_features_plot(cfg, cfg.evaluation.output_dir, cfg.plots.output_dir)
         save_log_disparity_plots(log_disparity_reports, cfg.plots.output_dir)
         verify_native_syntheval_artifacts(
             cfg.evaluation.output_dir,
