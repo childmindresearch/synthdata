@@ -1729,6 +1729,17 @@ def _privacy_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
         "worst case), and get a privacy review before releasing any data.",
         "",
     ]
+    from synthdata.generation.dp_backend import is_dp_model
+
+    private = sorted({split_replicate_name(str(m))[0] for m in combined.index})
+    private = [f"`{m}`" for m in private if is_dp_model(m)]
+    if private:
+        lines += [
+            f"For the differentially private models ({', '.join(private)}), "
+            "`released/<name>_privacy.json` says whether a formal guarantee holds and on what "
+            "terms. It is separate from the results below.",
+            "",
+        ]
     caveats = [
         "These are empirical attacks and distance checks, not guarantees. A low risk here "
         "means these particular attacks, with these settings and this many records, did not "

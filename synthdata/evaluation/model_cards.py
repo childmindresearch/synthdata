@@ -4,7 +4,8 @@ The layout follows Model Cards (Mitchell et al., FAT* 2019), cut down to what a
 synthetic-data release needs: what the model is and how it was built, what it
 is for, its primary metrics against the two baselines, fidelity, utility,
 privacy and fairness evidence, the output checks it warned on, and caveats. Every value is read from
-the run's own outputs, so a card says nothing the report does not. The section
+the run's own outputs, so a card says nothing the report does not, except for the
+terms of a differentially private model's guarantee (from its privacy record). The section
 headings are those of ``docs/model-card-template.md`` (a unit test keeps the
 two in step).
 """
@@ -213,8 +214,9 @@ def _details(
             learned, failure = learned_population_or_failure(cfg, dataset)
         if failure is not None:
             bound = (
-                " How the limit on rows per patient (`generation.dp.max_rows_per_patient`) "
-                "changes the class shares could not be worked out "
+                " Whether a limit on the rows used per patient "
+                "(`generation.dp.max_rows_per_patient`) changed the class shares could not be "
+                "worked out "
                 f"({failure}; see the log)."
             )
         if learned is not None and model in learned.models:
@@ -474,22 +476,40 @@ def _issues(checks: pd.DataFrame | None, combined: pd.DataFrame, model: str, how
 def _privacy_records(generation_dir: Path, names) -> dict:
     """``{dataset: its released/<dataset>_privacy.json}`` for the DP models among ``names``.
 
-    None for a record that is missing or unreadable.
+    Every released set of these models counts, also a replicate that was not
+    evaluated: it spends its epsilon all the same (``released/`` holds the
+    sets of the latest run only). None for a record that is missing or
+    unreadable.
     """
     from synthdata.generation.dp_backend import is_dp_model
     from synthdata.generation.pipeline import PRIVACY_RECORD_SUFFIX
 
+    released = layout.released_dir(generation_dir)
+    evaluated = {str(name) for name in names if is_dp_model(_base(name))}
+    models = {_base(name) for name in evaluated}
+    files = {path.name.removesuffix(PRIVACY_RECORD_SUFFIX) for path in released.glob("*.json")}
+    files |= {path.stem for path in released.glob("*.csv")}
     records = {}
-    for name in map(str, names):
-        if not is_dp_model(_base(name)):
-            continue
-        path = layout.released_dir(generation_dir) / f"{name}{PRIVACY_RECORD_SUFFIX}"
+    for name in sorted(evaluated | {file for file in files if _base(file) in models}):
+        path = released / f"{name}{PRIVACY_RECORD_SUFFIX}"
         records[name] = None
         try:
             records[name] = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             logger.warning("[model cards] could not read %s: %s", path, exc)
     return records
+
+
+def _generated_n_samples(cfg, generation_dir: Path) -> int | None:
+    """``generation.n_samples`` the sets were made with; the config may have been edited since."""
+    from synthdata.generation.record import read_record
+
+    try:
+        record = read_record(generation_dir) or {}
+    except (OSError, ValueError) as exc:
+        logger.warning("[model cards] could not read the generation record: %s", exc)
+        record = {}
+    return (record.get("settings") or {}).get("n_samples", cfg.generation.n_samples)
 
 
 def _stated_guarantee(record) -> dict | None:
@@ -568,7 +588,7 @@ def _privacy_caveats(
 
     epsilon, delta = (sum(record[key] for record in known) for key in ("epsilon", "delta"))
     spent = (
-        f" This model has {len(known)}: releasing all {len(known)} spends "
+        f" This model has {len(known)} released files: releasing all {len(known)} spends "
         f"epsilon {epsilon:g}, delta {delta:g}."
         if len(known) > 1
         else ""
@@ -605,6 +625,7 @@ def build_model_card(
     reference = cfg.generation.rows_for(len(dataset.train_df))
     rows = _rows_text(tables.get("dataset_sizes"), model, reference)
     source = _source(tables.get("dataset_sizes"), model)
+    privacy_records = tables.get("privacy_records") or {}
     body = {
         "Model details": _details(
             model,
@@ -629,10 +650,10 @@ def build_model_card(
             *_CAVEATS_BEFORE_PRIVACY,
             *_privacy_caveats(
                 model,
-                sorted(str(n) for n in combined.index if _base(n) == model),
-                tables.get("privacy_records") or {},
+                sorted({str(n) for n in [*combined.index, *privacy_records] if _base(n) == model}),
+                privacy_records,
                 source,
-                scored_size_is_real=cfg.generation.n_samples is None,
+                scored_size_is_real=tables.get("n_samples", cfg.generation.n_samples) is None,
             ),
             *_CAVEATS_AFTER_PRIVACY,
         ],
@@ -690,6 +711,7 @@ def write_model_cards(
         "best_params": load_json(Path(best_path), default={}),
         "provenance": _generation_provenance(manifest_path),
         "privacy_records": _privacy_records(generation_dir, combined.index),
+        "n_samples": _generated_n_samples(cfg, generation_dir),
     }
     models = sorted({_base(m) for m in combined.index if not is_baseline(_base(m))})
     folder = evaluation_dir / CARDS_DIRNAME

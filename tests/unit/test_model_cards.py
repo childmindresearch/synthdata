@@ -132,9 +132,16 @@ def test_privacy_records_are_read_next_to_the_released_sets(tmp_path):
     released.mkdir()
     (released / "mst_eps1_privacy.json").write_text('{"epsilon": 1.0}')
     (released / "aim_eps1_privacy.json").write_text("{ cut off")
+    # Released but not evaluated: they spend their epsilon all the same.
+    (released / "mst_eps1__rep2_privacy.json").write_text('{"epsilon": 2.0}')
+    (released / "mst_eps1__rep3.csv").write_text("a")
+    # Of a model without a card.
+    (released / "mst_eps10_privacy.json").write_text("{}")
     names = ["mst_eps1", "aim_eps1", "aim_eps10", "ctgan"]
     assert _privacy_records(tmp_path, names) == {
         "mst_eps1": {"epsilon": 1.0},
+        "mst_eps1__rep2": {"epsilon": 2.0},
+        "mst_eps1__rep3": None,
         "aim_eps1": None,
         "aim_eps10": None,
     }
@@ -157,13 +164,21 @@ def test_written_cards_read_the_records_and_leave_out_old_error_text(tmp_path):
             "detail": ["could not convert 'patient 17'", "missing ['a']"],
         }
     ).to_csv(tmp_path / "checks.csv", index=False)
+    # A replicate that was not evaluated, and a config edited since the generation.
+    (released / "mst_eps1__rep2_privacy.json").write_text(json.dumps(_privacy_record()))
+    record = {"settings": {"n_samples": None}}
+    (tmp_path / "gen" / "generation_record.json").write_text(json.dumps(record))
+    cfg = Config()
+    cfg.generation.n_samples = 500
     dataset = SimpleNamespace(
         name="toy", version="1", target_column="y", train_df=pd.DataFrame({"a": range(10)})
     )
     combined = _combined(["mst_eps1__rep1", "baseline_marginals", "baseline_train_copy"])
-    (path,) = write_model_cards(Config(), dataset, combined, tmp_path, tmp_path / "gen")
+    (path,) = write_model_cards(cfg, dataset, combined, tmp_path, tmp_path / "gen")
     card = path.read_text()
     assert "have a formal guarantee, each with epsilon 1" in card
+    assert "releasing all 2 spends epsilon 2" in card
+    assert "whose row count is the real one" in card
     assert "patient 17" not in card
     assert "Check `data_checks_ran`" in card and "missing ['a']" in card
 
@@ -240,7 +255,7 @@ def test_card_of_a_dp_model_says_when_its_rows_are_unknown(mocker):
     card, other = (build_model_card(m, Config(), dataset, _combined(models), {}) for m in models)
     assert "could not be worked out (KeyError; see the log)" in card
     # The guarantee states the rows per patient itself, so this must not say they are unknown.
-    assert "changes the class shares could not" in card
+    assert "changed the class shares could not" in card
     assert "patient 17" not in card
     assert "could not be worked out" not in other
 

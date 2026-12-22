@@ -91,6 +91,9 @@ class TestBuildEvaluationReport:
         assert "4,000 of the 6,000 training rows" in section
         assert "up to 12.6 percentage points" in section
         assert "aim_eps10" not in section
+        # The privacy section points to their guarantee, and only when there are such models.
+        assert "models (`aim_eps1`, `mst_eps1`)" in _section(text, "5. Privacy evidence")
+        assert "_privacy.json" not in _section(plain, "5. Privacy evidence")
         # Checks saved before 0.55.1 compared with the train split: the report does not say otherwise.
         detail = "largest gap between a class's train and synthetic share"
         row = ["class_shares_match_train", "mst_eps1__rep2", "warn", 0.1, 0.02, detail]

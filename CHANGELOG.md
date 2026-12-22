@@ -10,8 +10,8 @@ Two corrections to files meant for sharing. No metric, score, rank, synthetic da
 
 ### Fixed
 
-- **The model cards of AIM and MST said "no differential privacy".** They now state the guarantee from `released/<name>_privacy.json`: epsilon, delta, the privacy unit and the rows per patient, that it covers the released file and neither the scored copy nor the card's figures, and that epsilons add up over every released file. A card says so when the guarantee does not hold, with the reasons, and claims none when the record is missing or unreadable. The cards of all other models are unchanged.
-- **Error text could reach shareable files.** An error's message can quote a real value. `checks.csv` (`screens_ran`, `data_checks_ran`), the log-disparity table of `report.md`, the experiment's `manifest.json` (`generation_plot_failed`) and SynthEval's checkpoint files now give the error's type only. The message is in the run log. Files written by earlier versions keep what they hold: look for these entries before you share them.
+- **The model cards of AIM and MST said "no differential privacy".** They now state the guarantee from `released/<name>_privacy.json`: epsilon, delta, the privacy unit and the rows per patient, that it covers the released file and neither the scored copy nor the card's figures, and that epsilons add up over every released file. A card says so when the guarantee does not hold, with the reasons, and claims none when the record is missing or unreadable. The cards of all other models are unchanged. The report's privacy section points to these records.
+- **Error text could reach shareable files.** An error's message can quote a real value. `checks.csv` (`screens_ran`, `data_checks_ran`), the log-disparity table of `report.md` and the experiment's `manifest.json` (`generation_plot_failed`) now give the error's type only, and SynthEval's checkpoint files no longer hold it. The message is in the run log. A `checks.csv` or `manifest.json` of an earlier version that still holds such a message is now listed as `real-detail`, so `synthdata-export` leaves it out by default.
 
 ## 0.55.1 (2026-12-22)
 

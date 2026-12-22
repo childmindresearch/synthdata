@@ -1,6 +1,6 @@
 # Model card template
 
-Every evaluation writes one model card per candidate model to `model_cards/<model>.md`, next to `report.md` (set `evaluation.model_cards: false` to skip them). Each card is linked from the top of the report and from the run dashboard. The layout follows Model Cards (Mitchell et al., *FAT\** 2019), cut down to what a synthetic-data release needs. Every value is read from the run's own output files, so a card never says more than the report. The cards are run outputs: they describe your data, so share them only where you would share the report.
+Every evaluation writes one model card per candidate model to `model_cards/<model>.md`, next to `report.md` (set `evaluation.model_cards: false` to skip them). Each card is linked from the top of the report and from the run dashboard. The layout follows Model Cards (Mitchell et al., *FAT\** 2019), cut down to what a synthetic-data release needs. Every value is read from the run's own output files, so a card never says more than the report, except for the terms of a differentially private model's guarantee, which come from its privacy record. The cards are run outputs: they describe your data, so share them only where you would share the report.
 
 The template below shows what each section holds. `{...}` marks a value filled in from the run; the file each one comes from is in brackets. The section headings are fixed (a unit test keeps this page and `synthdata/evaluation/model_cards.py` in step).
 
