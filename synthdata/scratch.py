@@ -2,19 +2,20 @@
 
 Libraries write temporary files on their own, and some of them hold real rows:
 TabularARGN keeps its whole workspace (the train rows, split and encoded) in
-one and a second copy in Hugging Face's cache under the home folder, joblib hands large arrays to its worker processes through files (under
-``/dev/shm`` when that exists, else the system temp folder), and
-:mod:`synthdata.compute` passes each worker's results back in one. On a
-shared machine those places are outside the data folder's access rules, a run
-that is killed leaves its files there for good, and the Hugging Face copy
-stayed even after a run that finished.
+one and a second copy in Hugging Face's cache under the home folder, joblib
+hands large arrays to its worker processes through files (under ``/dev/shm``
+when that exists, else the system temp folder), and :mod:`synthdata.compute`
+passes each worker's results back in one. On a shared machine those places are
+outside the data folder's access rules, a run that is killed leaves its files
+there for good, and the Hugging Face copy stayed even after a run that finished.
 
 So :func:`confine_temp_files`, called by ``data.load_dataset`` before it reads
 the first row, makes one folder for this process under
-``<data_dir>/scratch/`` and points Python, joblib, Hugging Face's dataset cache and
-every process started from here at it. The folder is readable by this user only and removed when
-the process ends. A process that is killed cannot remove it, so the next one
-that works on the same data does (:func:`remove_stale_scratch`).
+``<data_dir>/scratch/`` and points Python, joblib, Hugging Face's dataset cache
+and every process started from here at it. The folder is readable by this user
+only and removed when the process ends. A process that is killed cannot remove
+it, so the next one that works on the same data does
+(:func:`remove_stale_scratch`).
 
 Two things stay outside, and neither holds data: named semaphores
 (``/dev/shm/sem.*``, which the C library always puts there) and, only when the
