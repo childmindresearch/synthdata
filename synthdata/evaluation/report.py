@@ -24,6 +24,7 @@ from synthdata.data import Dataset
 from synthdata.evaluation import feature_importance, ranking_agreement, sizes
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC, METRIC_TYPES
+from synthdata.evaluation.checks import LEARNED_SHARES_DETAIL
 from synthdata.evaluation.combine import (
     UNRANKED_FILENAME,
     mean_and_interval,
@@ -1464,19 +1465,108 @@ def _validity_lines(checks, paths: _Paths, links: _Links) -> list:
         .reset_index()
     )
     warned = sorted(rows.loc[rows["status"] == "warn", "model"].astype(str).unique())
+    shares = "the training class shares"
+    if _checked_on_learned_shares(checks):
+        shares += " (for a differentially private model, those of the rows it learns from)"
     lines = [
         "Whether each dataset has the training columns, only categories and numeric ranges the "
-        "training rows have, and the training class shares. Pass or warn, not scored.",
+        f"training rows have, and {shares}. Pass or warn, not scored.",
         "",
         _dataframe_to_markdown(counts),
     ]
     if warned:
         lines += ["", "Datasets with a warning: " + ", ".join(f"`{m}`" for m in warned) + "."]
+    # Only a check that could not run has no value.
+    not_run = rows.loc[(rows["check"] == "class_shares_match_train") & rows["value"].isna()]
+    if not not_run.empty:
+        names = ", ".join(f"`{m}`" for m in sorted(not_run["model"].astype(str)))
+        lines += ["", f"The class shares of {names} were not compared: the check could not run."]
     lines += ["", f"Table: {links.maybe(paths.evaluation / 'checks.csv')}"]
     return lines
 
 
-def _fidelity_section(combined, extras, paths: _Paths, links: _Links, models=None) -> str:
+def _checked_on_learned_shares(checks) -> bool:
+    """Whether the saved checks held the DP models to the class shares they learn from.
+
+    False for a run without that check, and for checks saved before 0.55.1,
+    which a report written again by ``synthdata-plot`` still reads.
+    """
+    if checks is None or checks.empty:
+        return False
+    details = checks.loc[checks["check"] == "class_shares_match_train", "detail"]
+    return bool(details.astype(str).str.contains(LEARNED_SHARES_DETAIL, regex=False).any())
+
+
+def _learned_population_lines(
+    learned, evaluated, min_cell_count: int, checks=None, failure: str | None = None
+) -> list:
+    """What to know when the DP models learned from fewer rows per patient than the others.
+
+    ``learned`` is ``dp_backend.learned_population``'s result. Only its models
+    among the ``evaluated`` datasets are named. The report is shareable, so
+    when fewer than ``min_cell_count`` rows were left out it gives neither
+    the rows used nor the change in class shares, which together with the
+    total would give that number away. ``failure`` is why ``learned`` could
+    not be worked out, which the report then says.
+    """
+    from synthdata.generation.dp_backend import is_dp_model
+
+    scored = {split_replicate_name(str(name))[0] for name in evaluated or []}
+    if failure is not None:
+        models = sorted(m for m in scored if is_dp_model(m))
+        if not models:
+            return []
+        return [
+            "**Which rows the differentially private models learned from could not be worked out** "
+            f"({failure}; see the log). {', '.join(f'`{m}`' for m in models)} may have used only "
+            "some of each patient's rows (`generation.dp.max_rows_per_patient`), so part of their "
+            "distance from the real data can be that difference rather than noise or a poor fit.",
+            "",
+        ]
+    if learned is None:
+        return []
+    models = [m for m in learned.models if m in scored]
+    if not models:
+        return []
+    used = f"{learned.rows_used:,} of the {learned.rows_total:,}"
+    few_left_out = learned.few_left_out(min_cell_count)
+    if few_left_out:
+        used = f"all but fewer than {min_cell_count} of the {learned.rows_total:,}"
+    text = (
+        "**The differentially private models learn from a different population.** "
+        f"{', '.join(f'`{m}`' for m in models)} use at most "
+        f"{learned.max_rows_per_patient} row(s) per patient (`generation.dp.max_rows_per_patient`), "
+        f"{used} training rows, so patients with many rows "
+        "count for less than they do in the training split."
+    )
+    if learned.class_share_gap is not None and not few_left_out:
+        text += (
+            " This alone moves the share of a target class by up to "
+            f"{100 * learned.class_share_gap:.1f} percentage points."
+        )
+    text += (
+        " Every score still compares these models with the whole training split or holdout, as it "
+        "does the other models, so part of their distance from the real data can be this "
+        "difference rather than noise or a poor fit."
+    )
+    if _checked_on_learned_shares(checks):
+        text += (
+            " Only the output check on class shares (`class_shares_match_train`) uses the shares "
+            "these models learn from."
+        )
+    return [text, ""]
+
+
+def _fidelity_section(
+    combined,
+    extras,
+    paths: _Paths,
+    links: _Links,
+    models=None,
+    learned=None,
+    min_cell_count=0,
+    learned_failure=None,
+) -> str:
     lines = [
         "## 3. Fidelity",
         "",
@@ -1484,6 +1574,9 @@ def _fidelity_section(combined, extras, paths: _Paths, links: _Links, models=Non
         "for? Metrics that compare with the train split score a copy of train as perfect; read "
         "them next to the privacy evidence.",
         "",
+        *_learned_population_lines(
+            learned, models, min_cell_count, extras.get("checks"), learned_failure
+        ),
         "### Real vs synthetic distributions",
         "",
     ]
@@ -2328,6 +2421,9 @@ def build_evaluation_report(
     puts the report of that evaluation (the experiment folder, or the
     evaluation folder itself for a bare folder).
     """
+    from synthdata.generation.dp_backend import learned_population_or_failure
+
+    learned, learned_failure = learned_population_or_failure(cfg, dataset)
     evaluation_dir = Path(evaluation_dir or cfg.evaluation.output_dir)
     report_dir = Path(report_dir) if report_dir else layout.report_path(evaluation_dir).parent
     extras = _without_unranked(_load_extras(evaluation_dir, combined, extras))
@@ -2349,7 +2445,16 @@ def build_evaluation_report(
         "",
         _ranking_section(cfg, combined, extras, paths, links),
         "",
-        _fidelity_section(combined, extras, paths, links, model_names),
+        _fidelity_section(
+            combined,
+            extras,
+            paths,
+            links,
+            model_names,
+            learned,
+            _min_cell(cfg),
+            learned_failure,
+        ),
         "",
         _utility_section(cfg, extras, paths, links),
         "",

@@ -4,6 +4,18 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.55.1 (2026-12-22)
+
+The class-share check no longer warns about differentially private models for learning what they were given. Only `checks.csv`, the report and the model cards change, and only for runs with `generation.dp` on data with several rows per patient: no metric value, score, rank or synthetic dataset moves, no config key changes, and no new experiment id or golden re-record is needed. Evaluate an experiment again to get the corrected warnings.
+
+### Fixed
+
+- **`class_shares_match_train` compared MST and AIM with the wrong class shares.** They learn from at most `generation.dp.max_rows_per_patient` rows of each patient, so patients with many rows count for less and the class shares differ from the train split's. The check compared them with the train split all the same and warned about nearly every one of these datasets. It now compares them with the expected class shares of the rows they learn from; the `detail` column says so. A model that misses those shares by more than 2 points still warns. If the shares cannot be worked out, the evaluation goes on: these datasets get a warning that the check could not run, and the report and the model cards say so. All other models are compared with the train split as before.
+
+### Added
+
+- **The report says when these models learned from a different population.** Section 3 (Fidelity) names the models, how many of the training rows they used and how far that alone moves the class shares; each of these models' cards says the same under "Trained on". Every score still compares them with the same real rows as the other models; what that costs was measured on a public table (docs/verification.md, row "mst, aim").
+
 ## 0.55.0 (2026-12-22)
 
 `report.md` and the README are easier to digest. No metric, score, rank, config key or output file changes, so no new experiment id or golden re-record is needed. Run `synthdata-plot` on a finished run to rewrite its report; the earlier one moves to `superseded/`.

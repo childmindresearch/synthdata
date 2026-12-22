@@ -57,6 +57,93 @@ class TestBuildEvaluationReport:
             assert header in text
         assert "privacy gate" not in text.lower()
 
+    def test_fidelity_says_when_dp_models_learn_from_fewer_rows_per_patient(
+        self, make_config, make_dataset, mocker
+    ):
+        from synthdata.generation.dp_backend import LearnedPopulation
+
+        cfg, dataset = make_config(), make_dataset()
+        # No DP models: nothing to say.
+        table = _combined_table()
+        plain = build_evaluation_report(cfg, dataset, table, {})
+        assert "learn from a different population" not in plain
+
+        mocker.patch(
+            "synthdata.generation.dp_backend.learned_population",
+            return_value=LearnedPopulation(
+                models=["mst_eps1", "aim_eps1", "aim_eps10"],  # aim_eps10 was not scored
+                max_rows_per_patient=1,
+                rows_used=4000,
+                rows_total=6000,
+                class_shares=pd.Series({0: 0.7, 1: 0.3}),
+                class_share_gap=0.126,
+            ),
+        )
+        # None of them was scored: still nothing to say.
+        absent = build_evaluation_report(cfg, dataset, table, {})
+        assert "learn from a different population" not in absent
+
+        table.index = ["mst_eps1__rep2", "aim_eps1"]
+        text = build_evaluation_report(cfg, dataset, table, {})
+        section = _section(text, "3. Fidelity")
+        assert "learn from a different population" in section
+        assert "`mst_eps1`, `aim_eps1` use at most 1 row(s) per patient" in section
+        assert "4,000 of the 6,000 training rows" in section
+        assert "up to 12.6 percentage points" in section
+        assert "aim_eps10" not in section
+        # Checks saved before 0.55.1 compared with the train split: the report does not say otherwise.
+        detail = "largest gap between a class's train and synthetic share"
+        row = ["class_shares_match_train", "mst_eps1__rep2", "warn", 0.1, 0.02, detail]
+        old = pd.DataFrame([row], columns=["check", "model", "status", "value", "limit", "detail"])
+        new = old.assign(detail="its expected share among the train rows the model learns from")
+        for checks, held in ((old, False), (new, True)):
+            text = build_evaluation_report(cfg, dataset, table, {"checks": checks})
+            section = _section(text, "3. Fidelity")
+            assert ("uses the shares these models learn from" in section) is held
+            assert ("those of the rows it learns from" in section) is held
+
+    def test_the_report_says_when_the_dp_models_rows_are_unknown(
+        self, make_config, make_dataset, mocker
+    ):
+        mocker.patch(
+            "synthdata.generation.dp_backend.learned_population",
+            side_effect=KeyError("patient 17"),
+        )
+        cfg, dataset, table = make_config(), make_dataset(), _combined_table()
+        # No DP model was scored: the failure concerns nothing in this report.
+        assert "could not be worked out" not in build_evaluation_report(cfg, dataset, table, {})
+
+        table.index = ["mst_eps1__rep2", "ctgan"]
+        text = build_evaluation_report(cfg, dataset, table, {})
+        note = next(line for line in text.splitlines() if "could not be worked out" in line)
+        assert note in _section(text, "3. Fidelity")
+        assert "`mst_eps1` may have used only some" in note
+        assert "KeyError" in note and "ctgan" not in note
+        # The report can be shared; an error's text can quote a patient.
+        assert "patient 17" not in text
+
+        columns = ["check", "model", "status", "value", "limit", "detail"]
+        rows = [
+            ["class_shares_match_train", "mst_eps1__rep2", "warn", float("nan"), 0.02, "no"],
+            ["class_shares_match_train", "ctgan", "warn", 0.1, 0.02, "gap"],
+        ]
+        checks = pd.DataFrame(rows, columns=columns)
+        text = build_evaluation_report(cfg, dataset, table, {"checks": checks})
+        assert "class shares of `mst_eps1__rep2` were not compared" in text
+
+    def test_the_report_does_not_show_how_few_rows_the_dp_models_left_out(self):
+        from synthdata.evaluation.report import _learned_population_lines
+        from synthdata.generation.dp_backend import LearnedPopulation
+
+        def text(rows_used):
+            learned = LearnedPopulation(["mst_eps1"], 1, rows_used, 5000, None, 0.004)
+            return "\n".join(_learned_population_lines(learned, ["mst_eps1"], 5))
+
+        assert "4,995 of the 5,000 training rows" in text(4995)
+        assert "0.4 percentage points" in text(4995)
+        assert "4,998" not in text(4998) and "percentage points" not in text(4998)
+        assert "all but fewer than 5 of the 5,000 training rows" in text(4998)
+
     def test_fairness_section_shows_holdout_gaps_and_the_no_signal_gate(
         self, make_config, make_dataset
     ):
