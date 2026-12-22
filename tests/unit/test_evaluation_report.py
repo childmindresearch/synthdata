@@ -305,6 +305,17 @@ class TestBuildEvaluationReport:
         (dataset_plots / "column_distributions.png").write_bytes(tall_png)
         assert "large figure" in links.plots(dataset_plots)[0]
 
+    def test_a_type_with_only_unranked_metrics_links_their_figure(self, make_config, make_dataset):
+        cfg = make_config()
+        plots = Path(cfg.plots.output_dir) / "evaluation"
+        plots.mkdir(parents=True)
+        (plots / "metrics_fidelity_unranked.png").write_bytes(b"png")
+        text = _section(
+            build_evaluation_report(cfg, make_dataset(), _combined_table(), {}), "3. Fidelity"
+        )
+        assert "Metrics reported without a rank: [metrics_fidelity_unranked.png]" in text
+        assert "Metric overview plot not rendered yet" not in text
+
     def test_only_the_first_seed_of_a_model_is_embedded(self, make_config, make_dataset):
         cfg = make_config()
         generation = Path(cfg.plots.output_dir) / "generation"

@@ -182,6 +182,11 @@ def draw_numbers(ax, samples: dict[str, pd.Series], bins: int = 20) -> None:
     a short range get one bar per value (their share of the rows) and no
     smooth curve, which would show dips between values that cannot occur.
     Other columns get densities with a kernel density estimate.
+
+    The panel covers the first sample (real or observed) and up to its whole
+    range again on either side. Values of the second sample further out are
+    counted in a note with the furthest one: on the axis, one of them would
+    press everything else into a single bar.
     """
     clean = {}
     for label, values in samples.items():
@@ -192,15 +197,31 @@ def draw_numbers(ax, samples: dict[str, pd.Series], bins: int = 20) -> None:
         ax.text(0.5, 0.5, "no values", ha="center", va="center", transform=ax.transAxes)
         return
     low, high = every.min(), every.max()
+    first = next(iter(clean.values()))
+    if first.size and np.ptp(first) > 0:
+        low = max(low, first.min() - np.ptp(first))
+        high = min(high, first.max() + np.ptp(first))
+    inside = {label: v[(v >= low) & (v <= high)] for label, v in clean.items()}
+    notes = []
+    for label, numbers in clean.items():
+        beyond = numbers[(numbers < low) | (numbers > high)]
+        if beyond.size:
+            furthest = beyond[np.argmax(np.abs(beyond - (low + high) / 2))]
+            notes.append(
+                f"{label}: {beyond.size} of {numbers.size} values further out, up to {furthest:.4g}"
+            )
+    if notes:
+        ax.set_xlabel("; ".join(notes), fontsize=7)
+    every = np.concatenate(list(inside.values()))
     if high - low < MAX_UNIT_BARS and np.all(every == np.round(every)):
         width = 0.8 / len(clean)
         for i, ((label, numbers), color) in enumerate(
-            zip(clean.items(), SAMPLE_COLORS, strict=False)
+            zip(inside.items(), SAMPLE_COLORS, strict=False)
         ):
             levels, counts = np.unique(numbers, return_counts=True)
             ax.bar(
                 levels + (i - (len(clean) - 1) / 2) * width,
-                counts / max(len(numbers), 1),
+                counts / max(len(clean[label]), 1),
                 width,
                 color=color,
                 label=label,
@@ -210,9 +231,15 @@ def draw_numbers(ax, samples: dict[str, pd.Series], bins: int = 20) -> None:
         ax.xaxis.get_major_locator().set_params(integer=True)
         return
     edges = np.histogram_bin_edges(every, bins=bins)
-    for (label, numbers), color in zip(clean.items(), SAMPLE_COLORS, strict=False):
+    for (label, numbers), color in zip(inside.items(), SAMPLE_COLORS, strict=False):
         add_histogram_with_kde(
-            ax, pd.Series(numbers), bins=edges, label=label, alpha=0.4, color=color
+            ax,
+            pd.Series(numbers),
+            bins=edges,
+            label=label,
+            alpha=0.4,
+            color=color,
+            share=len(numbers) / max(len(clean[label]), 1),
         )
     ax.set_ylabel("density")
 
@@ -250,20 +277,24 @@ def add_histogram_with_kde(
     label: str | None = None,
     alpha: float = 0.5,
     color: str | None = None,
+    share: float = 1.0,
 ) -> None:
     """Draw a density histogram and KDE when a continuous sample supports it.
 
     KDE cannot be estimated for empty, constant, or singleton samples. The
     histogram remains useful in those cases, so it is retained and the omitted
     KDE is logged rather than replaced with a misleading artificial curve.
+    ``share`` is the part of the sample that ``values`` holds: the areas sum
+    to it, so leaving values out does not raise the bars of the others.
     """
     numeric_values = pd.to_numeric(values, errors="coerce").to_numpy(dtype=float, na_value=np.nan)
     numeric_values = numeric_values[np.isfinite(numeric_values)]
     histogram_label = f"{label} histogram" if label else None
+    heights, edges = np.histogram(numeric_values, bins=bins, density=len(numeric_values) > 0)
     ax.hist(
-        numeric_values,
-        bins=bins,
-        density=True,
+        edges[:-1],
+        bins=edges,
+        weights=heights * share,
         alpha=alpha,
         color=color,
         label=histogram_label,
@@ -282,7 +313,7 @@ def add_histogram_with_kde(
     x_values = np.linspace(numeric_values.min(), numeric_values.max(), 200)
     ax.plot(
         x_values,
-        density(x_values),
+        density(x_values) * share,
         color=color,
         linewidth=1.8,
         label=f"{label} KDE" if label else "KDE",

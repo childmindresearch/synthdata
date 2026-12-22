@@ -531,3 +531,18 @@ def test_metric_directions_of_signed_gaps_and_constant_metrics():
     assert table.loc[[eps, nndr], "ideal"].tolist() == [0.0, 0.0]
     assert table.loc[mismatch, "direction"] == "lower"
     assert table.loc[zero, "direction"] == "unknown"
+
+
+def test_two_magnitudes_do_not_make_a_metric_a_signed_gap():
+    column = ("custom", "utility", "some_score")
+    raw = pd.DataFrame({column: [-0.2, 0.1, 0.1]}, index=["a", "b", "c"])
+    assert metric_directions(raw, raw.copy()).loc[column, "direction"] == "higher"
+
+
+def test_a_privacy_loss_as_primary_metric_is_scored_by_its_distance_to_zero():
+    from synthdata.evaluation.primary import resolve_primary
+
+    column = ("syntheval", "privacy", "priv_loss_eps")
+    raw = pd.DataFrame({column: [-0.4, -0.3, -0.1]}, index=["a", "b", "c"])
+    spec = resolve_primary(["priv_loss_eps"], raw, metric_directions(raw, 1 - raw.abs()))
+    assert spec.absolute == {column} and spec.signs == {column: -1.0}

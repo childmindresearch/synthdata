@@ -37,7 +37,7 @@ def _score_key(dim: str) -> tuple:
 #: Marker of each kind of dataset, the same in the 2D and 3D trade-offs and
 #: the metric overviews: (matplotlib marker, plotly symbol, legend text).
 _KINDS = {
-    "untuned": ("o", "circle", "Model, library defaults"),
+    "untuned": ("o", "circle", "Model, not tuned here"),
     "tuned": ("D", "diamond", "Model tuned by HPO"),
     "baseline": ("s", "square", "Baseline (reference)"),
 }
@@ -932,7 +932,9 @@ def plot_top_features(importance: pd.DataFrame):
     table = top_feature_table(importance)
     if table.shape[1] < 2:
         return None
-    places = table.rank(ascending=False, method="first")
+    # No place for a feature of zero importance: many are, and a place among
+    # equals would follow the real data's order and look like agreement.
+    places = table.where(table > 0).rank(ascending=False, method="min")
     main = list(table.index[:TOP_FEATURES])
     # Baselines do not add rows: what a dataset without any relation to the
     # target relies on is noise.
@@ -995,13 +997,25 @@ def plot_top_features(importance: pd.DataFrame):
 def save_top_features_plot(cfg: Config, evaluation_dir: str | Path, output_dir: str | Path) -> None:
     """Save ``top_features`` under ``<output_dir>/evaluation`` when the run
     measured feature importance (``feature_importance.csv``). The figure
-    names columns, so its sensitivity tier is ``real-detail``."""
+    names columns, so its sensitivity tier is ``real-detail``. Datasets kept
+    out of the ranking (``unranked_datasets.csv``) are left out, as in the
+    report's tables: next to the ranked models they would read as comparable."""
+    from synthdata.evaluation.combine import UNRANKED_FILENAME
     from synthdata.evaluation.feature_importance import IMPORTANCE_FILENAME
 
     path = Path(evaluation_dir) / IMPORTANCE_FILENAME
     if not path.exists():
         return
-    fig = plot_top_features(pd.read_csv(path))
+    importance = pd.read_csv(path)
+    unranked = Path(evaluation_dir) / UNRANKED_FILENAME
+    if unranked.exists():
+        names = importance["dataset"].astype(str)
+        table = pd.read_csv(unranked, index_col=0, header=[0, 1, 2])
+        left_out = {split_replicate_name(str(name))[0] for name in table.index}
+        importance = importance[
+            ~names.map(lambda name: split_replicate_name(name)[0]).isin(left_out)
+        ]
+    fig = plot_top_features(importance)
     if fig is None:
         return
     root = Path(output_dir)

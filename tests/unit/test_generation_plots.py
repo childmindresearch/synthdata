@@ -91,10 +91,24 @@ def test_whole_numbers_get_one_bar_per_value_and_others_share_their_bins():
 
     rng = np.random.default_rng(0)
     real = pd.Series(rng.normal(size=300))
-    synthetic = pd.concat([pd.Series(rng.normal(size=299)), pd.Series([40.0])])
+    synthetic = pd.Series(rng.normal(size=300))
     draw_numbers(measures, {"real": real, "synthetic": synthetic})
     edges = [[bar.get_x() for bar in bars] for bars in measures.containers]
     assert len(edges) == 2 and edges[0] == pytest.approx(edges[1])
+    plt.close(figure)
+
+
+def test_a_far_off_synthetic_value_is_noted_and_does_not_flatten_the_panel():
+    rng = np.random.default_rng(0)
+    real = pd.Series(rng.normal(size=300))
+    synthetic = pd.Series([*rng.normal(size=299), 400.0])
+    figure, ax = plt.subplots()
+    draw_numbers(ax, {"real": real, "synthetic": synthetic})
+    assert ax.get_xlim()[1] < 15
+    assert ax.get_xlabel() == "synthetic: 1 of 300 values further out, up to 400"
+    # The bars still say which share of all rows they hold.
+    areas = [sum(b.get_height() * b.get_width() for b in bars) for bars in ax.containers]
+    assert areas == pytest.approx([1.0, 299 / 300])
     plt.close(figure)
 
 

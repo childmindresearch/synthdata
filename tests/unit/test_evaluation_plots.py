@@ -283,6 +283,36 @@ def test_top_features_adds_what_a_generator_ranks_high():
     plt.close(figure)
 
 
+def test_features_without_importance_have_no_place():
+    importance = _importance()
+    sparse = (importance["dataset"].str.startswith("gen")) & (
+        ~importance["feature"].isin(["f00", "f01"])
+    )
+    importance.loc[sparse, "importance"] = 0.0
+    figure = plot_top_features(importance)
+    # Ties at 0 would follow the real data's order and look like agreement.
+    assert sorted(t.get_text() for t in figure.axes[0].texts if t.get_position()[0] == 1) == [
+        "1",
+        "2",
+    ]
+    plt.close(figure)
+
+
+def test_top_features_leaves_out_datasets_kept_out_of_the_ranking(
+    make_config, tmp_path, monkeypatch
+):
+    from synthdata.plotting import evaluation_plots
+
+    _importance().to_csv(tmp_path / "feature_importance.csv", index=False)
+    pd.DataFrame({("custom", "utility", "m"): [0.1]}, index=["baseline_marginals__rep1"]).to_csv(
+        tmp_path / "unranked_datasets.csv"
+    )
+    seen = []
+    monkeypatch.setattr(evaluation_plots, "plot_top_features", lambda t: seen.append(t))
+    save_top_features_plot(make_config(), tmp_path, tmp_path / "plots")
+    assert set(seen[0]["dataset"]) == {"real_half_0_a", "real_half_0_b", "gen", "gen__rep2"}
+
+
 def test_top_features_is_saved_only_when_importance_was_measured(make_config, tmp_path):
     cfg = make_config()
     save_top_features_plot(cfg, tmp_path, tmp_path / "plots")

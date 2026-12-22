@@ -352,13 +352,13 @@ def _metric_plots(paths: "_Paths", links: "_Links", metric_type: str) -> list[st
     """The metric overview figure of one type (plotting.save_metric_overview_plots)."""
     # Embedded however tall: these are the report's main figures.
     plots = links.plots(paths.evaluation_plots, f"metrics_{metric_type}.*", embed_large=True)
-    if not plots:
-        return ["_Metric overview plot not rendered yet: run `synthdata-plot`._"]
     # Linked, not embedded: reported values that no score reads.
     unranked = [
         f"Metrics reported without a rank: {links.file(path)}."
         for path in sorted(paths.evaluation_plots.glob(f"metrics_{metric_type}_unranked.*"))
     ]
+    if not plots:
+        return unranked or ["_Metric overview plot not rendered yet: run `synthdata-plot`._"]
     return [
         f"Every ranked {metric_type} metric, one panel each, most important first: the large mark "
         "is the mean over seeds (diamond: tuned model), the small dots are the single seeds, the "

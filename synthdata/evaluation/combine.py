@@ -392,11 +392,11 @@ def metric_directions(raw: pd.DataFrame, oriented: pd.DataFrame) -> pd.DataFrame
         signed = len(r) and (r < 0).any() and (r > 0).any()
         exact = np.allclose(o, 1 - np.abs(r)) or np.allclose(o, -np.abs(r))
         # Up to scale and offset as well: scores that were rescaled no longer
-        # equal 1 - |value| (any two points lie on a line, so from three on).
+        # equal 1 - |value| (any two points lie on a line, so from three
+        # distinct magnitudes on).
         # By name too, for a run in which every value has the same sign.
         rescaled = (
-            len(r) > 2
-            and np.ptp(np.abs(r)) > 0
+            np.unique(np.round(np.abs(r), 12)).size > 2
             and np.ptp(o) > 0
             and np.corrcoef(o, -np.abs(r))[0, 1] > 1 - 1e-9
         )
