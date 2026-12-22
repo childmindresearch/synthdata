@@ -35,6 +35,9 @@ MAX_UNSEEN_CATEGORY_SHARE = 0.01
 MAX_OUT_OF_RANGE_SHARE = 0.01
 MAX_CLASS_SHARE_GAP = 0.02
 
+#: In the ``detail`` of a class-share row held to the shares a DP model learns from.
+LEARNED_SHARES_DETAIL = "train rows the model learns from"
+
 COLUMNS = ["check", "model", "status", "value", "limit", "detail"]
 
 
@@ -146,9 +149,8 @@ def _dataset_checks(
             expected = learned.class_shares
             detail = (
                 "largest gap between a class's synthetic share and its expected share among the "
-                f"train rows the model learns from (at most {learned.max_rows_per_patient} per "
-                "patient, generation.dp); those shares differ from the train split's by up to "
-                f"{learned.class_share_gap:.3f}"
+                f"{LEARNED_SHARES_DETAIL} (at most {learned.max_rows_per_patient} per patient, "
+                "generation.dp), which differs from its share of the train split"
             )
         shares = pd.concat(
             [

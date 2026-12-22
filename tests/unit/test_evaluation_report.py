@@ -91,17 +91,28 @@ class TestBuildEvaluationReport:
         assert "4,000 of the 6,000 training rows" in section
         assert "up to 12.6 percentage points" in section
         assert "aim_eps10" not in section
+        # Checks saved before 0.54.1 compared with the train split: the report does not say otherwise.
+        detail = "largest gap between a class's train and synthetic share"
+        row = ["class_shares_match_train", "mst_eps1__rep2", "warn", 0.1, 0.02, detail]
+        old = pd.DataFrame([row], columns=["check", "model", "status", "value", "limit", "detail"])
+        new = old.assign(detail="its expected share among the train rows the model learns from")
+        for checks, held in ((old, False), (new, True)):
+            text = build_evaluation_report(cfg, dataset, table, {"checks": checks})
+            section = _section(text, "3. Fidelity")
+            assert ("uses the shares these models learn from" in section) is held
+            assert ("those of the rows it learns from" in section) is held
 
     def test_the_report_does_not_show_how_few_rows_the_dp_models_left_out(self):
         from synthdata.evaluation.report import _learned_population_lines
         from synthdata.generation.dp_backend import LearnedPopulation
 
         def text(rows_used):
-            learned = LearnedPopulation(["mst_eps1"], 1, rows_used, 5000, None, None)
+            learned = LearnedPopulation(["mst_eps1"], 1, rows_used, 5000, None, 0.004)
             return "\n".join(_learned_population_lines(learned, ["mst_eps1"], 5))
 
         assert "4,995 of the 5,000 training rows" in text(4995)
-        assert "4,998" not in text(4998)
+        assert "0.4 percentage points" in text(4995)
+        assert "4,998" not in text(4998) and "percentage points" not in text(4998)
         assert "all but fewer than 5 of the 5,000 training rows" in text(4998)
 
     def test_fairness_section_shows_holdout_gaps_and_the_no_signal_gate(

@@ -265,5 +265,4 @@ def test_dp_models_are_held_to_the_class_shares_they_learn_from(dataset):
         "ctgan__rep2": "warn",
     }
     assert "at most 1 per patient" in rows.loc["mst_eps1", "detail"]
-    assert "up to 0.200" in rows.loc["mst_eps1", "detail"]
     assert rows.loc["ctgan", "detail"] == "largest gap between a class's train and synthetic share"
