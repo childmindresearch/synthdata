@@ -742,3 +742,28 @@ def test_check_warnings_are_grouped_and_their_values_kept(make_config, make_data
     glance = _section(text, "1. At a glance")
     assert "- Check `columns_match` warns on `model_a`, `model_b`." in glance
     assert "`columns_match` on `model_b`: 4 (limit 0)." in glance
+
+
+def test_notes_on_which_datasets_to_trust_stay_in_view(make_config, make_dataset):
+    """The recommended dataset can be one the pipeline cannot vouch for, so what
+    says so must not sit in the collapsed run details."""
+    from synthdata.evaluation import sizes
+
+    table = pd.DataFrame(
+        {
+            "model": ["model_a", "model_b"],
+            "source": [sizes.EXTERNAL, sizes.UNRECORDED],
+            "rows_supplied": [150, 100],
+            "rows_scored": [100, 100],
+            "reference_rows": [100, 100],
+        }
+    )
+    extras = {"dataset_sizes": table}
+    text = build_evaluation_report(make_config(), make_dataset(), _combined_table(), extras)
+    glance = _section(text, "1. At a glance")
+    visible = re.sub(r"<details>.*?</details>", "", glance, flags=re.S)
+    assert "Recommended model: `model_a`" in visible
+    assert "**Made outside this experiment**" in visible
+    assert "**No generation record**" in visible
+    assert "**Supplied with another number of rows**: `model_a` 150 (scored on 100)." in visible
+    assert "**Seed**" not in visible and "**Seed**" in glance  # the run details are folded
