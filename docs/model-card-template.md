@@ -14,7 +14,9 @@ Written by synthdata {version} on {date}, from this run's outputs. The evidence 
 - Generator: `{generator}`; {how its settings were chosen: untuned, tuned (best trial),
   or tuned but no trial passed the screens} [hpo_best_params.json]
 - Seed replicates: {n} (base seed `{seed}`); synthetic rows per replicate: {rows}
-- Trained on: the train split of `{dataset}` (version `{version}`), target `{target}`
+- Trained on: the train split of `{dataset}` (version `{version}`), target `{target}`;
+  for a differentially private model also the rows per patient it used and how far that
+  moves the class shares
 - Experiment: `{experiment id}`
 - Provenance: commit, uncommitted changes, uv.lock and config hashes, key package
   versions [the experiment's manifest.json]

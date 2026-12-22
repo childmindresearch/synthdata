@@ -8,6 +8,7 @@ what goes in, what comes out and what the pipeline does with it.
 """
 
 import json
+import types
 from pathlib import Path
 
 import numpy as np
@@ -327,3 +328,108 @@ def test_unknown_mechanism_arguments_are_refused(clinic):
     cfg.generation.dp.aim_params = {"max_model_size": 1}
     with pytest.raises(ValueError, match="aim_params"):
         cfg.generation.dp.validate()
+
+
+def _several_rows_per_patient(rng, n_patients=400):
+    """Patients with 1 to 4 rows whose class depends on how many rows they have."""
+    counts = rng.integers(1, 5, n_patients)
+    ids = pd.Series(np.repeat(np.arange(n_patients), counts))
+    target = (rng.random(len(ids)) < np.repeat(counts, counts) / 5).astype(int)
+    frame = pd.DataFrame({"x": rng.normal(size=len(ids)), "target": target})
+    # Row labels that are not 0..n-1 and rows not grouped by patient, as after a split.
+    order = rng.permutation(len(frame))
+    frame, ids = frame.iloc[order], ids.iloc[order]
+    return frame.set_axis(frame.index + 1000), ids.set_axis(ids.index + 1000)
+
+
+@pytest.mark.parametrize("max_rows", [1, 2])
+def test_learned_class_shares_are_the_average_of_the_rows_actually_kept(clinic, max_rows):
+    cfg, _ = clinic
+    cfg.generation.dp.max_rows_per_patient = max_rows
+    frame, ids = _several_rows_per_patient(np.random.default_rng(0))
+    dataset = types.SimpleNamespace(
+        train_df=frame, patient_ids=ids, target_column="target", target_is_categorical=True
+    )
+
+    learned = dp_backend.learned_population(cfg, dataset)
+
+    kept = [dp_backend.bound_contributions(frame, ids, max_rows, seed) for seed in range(200)]
+    assert {len(k) for k in kept} == {learned.rows_used}
+    simulated = np.mean([k["target"].mean() for k in kept])
+    assert learned.class_shares[1] == pytest.approx(simulated, abs=0.003)
+    assert learned.class_shares.sum() == pytest.approx(1)
+    # The case is a real one: the train split's own share is well away from it.
+    assert learned.class_share_gap == pytest.approx(
+        abs(learned.class_shares[1] - frame["target"].mean())
+    )
+    assert learned.class_share_gap > 0.02
+    assert learned.rows_total == len(frame)
+
+
+def test_no_learned_population_when_the_dp_models_use_every_row(clinic):
+    cfg, _ = clinic
+    frame, ids = _several_rows_per_patient(np.random.default_rng(0))
+    dataset = types.SimpleNamespace(
+        train_df=frame, patient_ids=ids, target_column="target", target_is_categorical=True
+    )
+    dp = cfg.generation.dp
+
+    dp.max_rows_per_patient = 4  # no patient has more
+    assert dp_backend.learned_population(cfg, dataset) is None
+    dp.max_rows_per_patient = 1
+    assert dp_backend.learned_population(cfg, dataset) is not None
+    dp.privacy_unit = "row"
+    assert dp_backend.learned_population(cfg, dataset) is None
+    dp.privacy_unit = "patient"
+    dp.enabled = False
+    assert dp_backend.learned_population(cfg, dataset) is None
+    dp.enabled = True
+    dataset.patient_ids = None
+    assert dp_backend.learned_population(cfg, dataset) is None
+
+
+def test_learned_population_follows_the_record_not_an_edited_config(clinic):
+    """Evaluation can be run again after generation.dp was edited; the datasets were not."""
+    cfg, loaded = clinic
+    Path(cfg.generation.output_dir).mkdir(parents=True)
+    dp = cfg.generation.dp
+    record.check_and_record(cfg, loaded, cfg.generation.output_dir, dp.model_names())
+    frame, ids = _several_rows_per_patient(np.random.default_rng(0))
+    dataset = types.SimpleNamespace(
+        train_df=frame, patient_ids=ids, target_column="target", target_is_categorical=True
+    )
+    generated = dp_backend.learned_population(cfg, dataset)
+    assert generated.max_rows_per_patient == 1
+
+    names = dp.model_names()
+    dp.max_rows_per_patient, dp.enabled, dp.mechanisms = 3, False, ["mst"]
+
+    again = dp_backend.learned_population(cfg, dataset)
+    assert again.max_rows_per_patient == 1
+    assert again.rows_used == generated.rows_used
+    assert sorted(again.models) == sorted(names)
+
+
+def test_a_failure_to_work_out_the_learned_population_is_returned_not_raised(clinic, caplog):
+    """Here on an unreadable record; the stages' own reads of that file still stop on it."""
+    cfg, dataset = clinic
+    folder = Path(cfg.generation.output_dir)
+    folder.mkdir(parents=True)
+    (folder / record.RECORD_FILE).write_text("{ cut off")
+    with pytest.raises(ValueError):
+        dp_backend.learned_population(cfg, dataset)
+
+    with caplog.at_level("WARNING"):
+        learned, failure = dp_backend.learned_population_or_failure(cfg, dataset)
+
+    assert learned is None
+    assert failure == "JSONDecodeError"
+    assert "could not work out which rows" in caplog.text
+
+
+def test_dp_models_are_known_by_name(clinic):
+    dp = clinic[0].generation.dp
+    dp.mechanisms, dp.epsilons = ["mst", "aim"], [0.5, 1.0, 10.0, 1e-5]
+    assert all(dp_backend.is_dp_model(name) for name in dp.model_names())
+    for other in ("ctgan", "ctgan_hpo", "aim", "my_mst_eps1", "baseline_marginals"):
+        assert not dp_backend.is_dp_model(other)

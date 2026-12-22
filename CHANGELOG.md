@@ -19,6 +19,49 @@ Real rows no longer reach the system temp folder, shared memory or the home fold
 
 - Commands override `TMPDIR` for themselves, and the data folder needs room for the temporary files. If it is not writable, a command stops instead of using the system temp folder. The table that shares out the GPUs stays in the system temp folder only when the data folder is on a network drive; it holds no data.
 
+## 0.55.1 (2026-12-22)
+
+The class-share check no longer warns about differentially private models for learning what they were given. Only `checks.csv`, the report and the model cards change, and only for runs with `generation.dp` on data with several rows per patient: no metric value, score, rank or synthetic dataset moves, no config key changes, and no new experiment id or golden re-record is needed. Evaluate an experiment again to get the corrected warnings.
+
+### Fixed
+
+- **`class_shares_match_train` compared MST and AIM with the wrong class shares.** They learn from at most `generation.dp.max_rows_per_patient` rows of each patient, so patients with many rows count for less and the class shares differ from the train split's. The check compared them with the train split all the same and warned about nearly every one of these datasets. It now compares them with the expected class shares of the rows they learn from; the `detail` column says so. A model that misses those shares by more than 2 points still warns. If the shares cannot be worked out, the evaluation goes on: these datasets get a warning that the check could not run, and the report and the model cards say so. All other models are compared with the train split as before.
+
+### Added
+
+- **The report says when these models learned from a different population.** Section 3 (Fidelity) names the models, how many of the training rows they used and how far that alone moves the class shares; each of these models' cards says the same under "Trained on". Every score still compares them with the same real rows as the other models; what that costs was measured on a public table (docs/verification.md, row "mst, aim").
+
+## 0.55.0 (2026-12-22)
+
+`report.md` and the README are easier to digest. No metric, score, rank, config key or output file changes, so no new experiment id or golden re-record is needed. Run `synthdata-plot` on a finished run to rewrite its report; the earlier one moves to `superseded/`.
+
+### Changed
+
+- **Each section of the report opens on its answer.** Explanations, secondary tables, most figures and the file index are in collapsed blocks. Nothing is removed from the file.
+- A table at the top says which question each section answers.
+- "At a glance" compares the recommended model, the models tied with it and the two baselines in one table, and groups the output-check warnings by check. Run details are collapsed; notes on datasets made outside the experiment, without a generation record, or with another number of rows stay in view.
+- The holdout TSTR table shows the main scores first; per-class scores, TSTS and the transfer gap are one click away.
+- **The README is reorganized to be easier to scan.** It opens with a diagram and a table of where to find things, and uses short sections and tables in place of long paragraphs. Details of each stage are linked in the user manual. The notes on older and exploratory code moved to `docs/legacy.md`.
+- **The README summarizes the privacy attacks**, and the metrics guide has a new section on how each Anonymeter attack works: what it assumes, when it succeeds and how the risk is computed against the holdout.
+
+### Added
+
+- The privacy section explains what each Anonymeter attack assumes, does and counts as success.
+
+### Fixed
+
+- The user manual and the metrics guide now describe Anonymeter's risk as measured against the attack on the holdout, and the manual says that linkability links the quasi-identifiers to every other column, as the code does.
+
+## 0.54.1 (2026-12-22)
+
+Follow-up to the plots of 0.54.0: what a redraw of a full run showed. Only figures and their labels change, no metric value, score or rank. `synthdata-plot` on a finished run redraws them.
+
+### Fixed
+
+- **Slice plots left out trials for categorical hyperparameters.** Trials that failed a sanity screen are drawn in grey, but Optuna's own plot skips them in the panels of categorical settings, so such a panel looked as if fewer trials had run. They are back, and a legend says what the grey trials are (they cannot be chosen).
+- **The `performance.*.gt` panels said "higher is better"** although these scores come from models trained on real data. They say "reference: trained on real data" now.
+- Long metric names break between their parts, not inside a word, and `top_features` says that it numbers the first 10 places only.
+
 ## 0.54.0 (2026-12-22)
 
 The plots are easier to read, and a new figure shows which features predictive models rely on. No metric value changes. No score or rank changes either, unless `evaluation.primary_metrics` lists one of the `priv_loss_*` metrics, which no shipped config does (see Fixed). A new experiment id or golden re-record is not needed. To redraw the plots of a finished run, run `synthdata-plot` on it; the earlier figures move to `superseded/`. Run `uv sync` first: there is one new dependency, `adjustText`, which keeps the model names on a plot from covering each other.

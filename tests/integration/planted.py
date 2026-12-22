@@ -201,9 +201,47 @@ def oversize_as_supplied(config_path: Path, folder: Path) -> tuple:
     return _oversize(config_path, folder, equalize=False)
 
 
+def dp_rows_unknown(config_path: Path, folder: Path) -> dict:
+    """A dataset under a DP model's name, when the rows such a model learns from are unknown.
+
+    The step that works them out is made to raise; the evaluation must finish
+    and say so in its shareable outputs.
+    """
+    from unittest import mock
+
+    from synthdata import layout
+    from synthdata.data import load_dataset, load_imputed_splits
+    from synthdata.evaluation import run_evaluation
+
+    cfg = _config(config_path, folder)
+    cfg.evaluation.generate_report = True
+    cfg.evaluation.save_per_model_syntheval_plots = False
+    cfg.evaluation.synthcity.enabled = False
+    cfg.evaluation.custom.enabled = False
+    cfg.evaluation.syntheval.metrics = ["hit_rate"]
+    dataset = load_imputed_splits(load_dataset(cfg))
+    copied = dataset.train_imputed_df.sample(n=N_ROWS, random_state=0)
+    with mock.patch(
+        "synthdata.generation.dp_backend.learned_population", side_effect=KeyError("patient 17")
+    ):
+        run_evaluation(cfg, dataset, {"mst_eps1": copied, "copy": copied.copy()})
+    return {
+        "checks": pd.read_csv(folder / "checks.csv"),
+        "report": layout.report_path(folder).read_text(encoding="utf-8"),
+        "card": (folder / "model_cards" / "mst_eps1.md").read_text(encoding="utf-8"),
+    }
+
+
 CASES = {
     case.__name__: case
-    for case in (known_answers, roleless, collapsed, oversize_equalized, oversize_as_supplied)
+    for case in (
+        known_answers,
+        roleless,
+        collapsed,
+        oversize_equalized,
+        oversize_as_supplied,
+        dp_rows_unknown,
+    )
 }
 
 

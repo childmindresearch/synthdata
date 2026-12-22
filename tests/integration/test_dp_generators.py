@@ -190,3 +190,19 @@ def test_both_are_evaluated_and_ranked(dp_run):
     for name in ("mst_eps1__rep1", "aim_eps1__rep1"):
         assert name in combined.index
         assert np.isfinite(combined.loc[name, ("__all__", "overall", "rank")])
+
+
+def test_class_shares_are_checked_against_the_rows_the_dp_models_learn_from(dp_run):
+    checks = pd.read_csv(dp_run.evaluation_dir / "checks.csv")
+    details = checks[checks["check"] == "class_shares_match_train"].set_index("model")["detail"]
+    for name in ("mst_eps1__rep1", "aim_eps1__rep1"):
+        assert "at most 1 per patient" in details[name]
+    assert "per patient" not in details["bayesian_network__rep1"]
+    report = layout.report_path(dp_run.evaluation_dir).read_text(encoding="utf-8")
+    assert "`mst_eps1`, `aim_eps1` use at most 1 row(s) per patient" in report
+    assert "uses the shares these models learn from" in report
+    cards = dp_run.evaluation_dir / "model_cards"
+    assert "At most 1 row(s) per patient" in (cards / "mst_eps1.md").read_text(encoding="utf-8")
+    assert "per patient were used" not in (cards / "bayesian_network.md").read_text(
+        encoding="utf-8"
+    )
