@@ -475,14 +475,14 @@ def _privacy_flags(attacks) -> list[str]:
                 )
             )
             flags.append(
-                f"`{model}`: Anonymeter {names} succeeded more often than its baseline "
-                "attack (95% interval above 0)."
+                f"`{model}`: Anonymeter {names} succeeded more often on training rows than "
+                "on unseen rows (95% interval above 0)."
             )
     return flags
 
 
 def _off_size_text(dataset_sizes) -> str:
-    """Datasets supplied with another number of rows than the reference, for the header."""
+    """Datasets supplied with another number of rows than the reference, for the top of the page."""
     off = sizes.mismatched(dataset_sizes)
     if off.empty:
         return ""
@@ -495,7 +495,7 @@ def _off_size_text(dataset_sizes) -> str:
         )
         for row in off.to_dict("records")
     ]
-    return "; supplied with another number of rows: " + ", ".join(parts)
+    return ", ".join(parts)
 
 
 def _unranked_names(unranked) -> list[str]:
@@ -669,21 +669,24 @@ def _glance_section(cfg, dataset, combined, extras, model_names, experiment, pat
     meta += [
         f"- **Seed**: `{cfg.seed}`; **seed replicates per model**: {replicates}; "
         f"**synthetic rows per model**: {cfg.generation.rows_for(len(dataset.train_df))}"
-        + (" (train size)" if cfg.generation.n_samples is None else "")
-        + _off_size_text(extras.get("dataset_sizes")),
+        + (" (train size)" if cfg.generation.n_samples is None else ""),
         f"- **Models evaluated ({len(model_names)})**: " + ", ".join(f"`{m}`" for m in model_names),
-        *_origin_lines(extras.get("dataset_sizes")),
     ]
+    # What limits how far a dataset's scores can be trusted stays in view: the
+    # recommendation below can be one of these datasets.
+    notes = _origin_lines(extras.get("dataset_sizes"))
+    off_size = _off_size_text(extras.get("dataset_sizes"))
+    if off_size:
+        notes.append(f"- **Supplied with another number of rows**: {off_size}.")
     left_out = _unranked_names(extras.get("unranked"))
     if left_out:
-        meta.append(
+        notes.append(
             "- **Scored but not ranked** (not scored on the reference number of rows): "
             + ", ".join(f"`{m}`" for m in left_out)
             + ". See the end of [Ranking](#2-ranking)."
         )
     lines += [*_fold("Run details: dataset, seeds, rows and models", meta), ""]
-    unranked_note = [m for m in meta if m.startswith("- **Scored but not ranked**")]
-    lines += [*unranked_note, ""] if unranked_note else []
+    lines += [*notes, ""] if notes else []
 
     best, tied = _recommendation(summary)
     if best is None:
@@ -1744,9 +1747,10 @@ def _privacy_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
         guide = [
             f"Individuals are counted per **{unit}**. How to read each column:",
             "",
-            "- `anonymeter_*_risk`: attack success above a baseline attack that only sees "
-            "unseen real rows (0 = no better than guessing, 1 = every attack succeeds). "
-            "Inference is the worst sensitive column.",
+            "- `anonymeter_*_risk`: attack success on the training rows above its success on "
+            "unseen test rows (0 = no extra success, 1 = every attack succeeds). Inference "
+            "is the worst sensitive column. With few, coarse quasi-identifiers it can read "
+            "near 0 even for `baseline_train_copy`.",
             "- `dcr_closer_to_train_share`, `distance_mia_auc`: near 0.5 when synthetic rows "
             "are no closer to the training rows than to unseen real rows; higher means closer "
             "to training rows.",
@@ -2135,10 +2139,12 @@ def _data_section(cfg, paths: _Paths, links: _Links) -> str:
         else ["_Not rendered yet: run `synthdata-plot` with the `data` section._"]
     )
     lines += ["", "### Imputation", ""]
-    start = len(lines)
-    lines += links.plots(paths.dataset_plots / "imputation") or [
-        "_Not rendered yet: run `synthdata-plot` with the `imputation` section._"
-    ]
+    plots = links.plots(paths.dataset_plots / "imputation")
+    lines += (
+        _fold("Show the imputation figures", plots)
+        if plots
+        else ["_Not rendered yet: run `synthdata-plot` with the `imputation` section._"]
+    )
     lines += [
         "",
         "Plausibility of each column's imputed values: "
@@ -2152,8 +2158,6 @@ def _data_section(cfg, paths: _Paths, links: _Links) -> str:
             "train rows)._"
         ),
     ]
-    if links.plots(paths.dataset_plots / "imputation"):
-        lines[start:] = _fold("Show the imputation figures and reports", lines[start:])
     lines += ["", "### Hyperparameter search", ""]
     lines.append(
         f"Best parameters per model: {links.maybe(paths.generation / 'hpo_best_params.json')}"

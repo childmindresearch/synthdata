@@ -5,11 +5,16 @@ importances, slice plots).
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from synthdata.config import Config
 from synthdata.data import Dataset, remask_synthetic
-from synthdata.generation.hpo import STUDY_OBJECTIVE_ATTR, default_storage_url
+from synthdata.generation.hpo import (
+    OPTUNA_CONSTRAINTS_KEY,
+    STUDY_OBJECTIVE_ATTR,
+    default_storage_url,
+)
 from synthdata.plotting import (
     MAX_PANEL_CATEGORIES,
     draw_categories,
@@ -290,6 +295,69 @@ def _load_study(study_name: str, storage: str):
         return None
 
 
+#: Name of the grey trials on the search pages (Optuna: "Infeasible Trial").
+SCREENED_OUT = "Failed a sanity screen (cannot be chosen)"
+
+
+def _complete_slices(fig, study):
+    """Add the screened-out trials that Optuna's slice plot leaves out.
+
+    Optuna 4 draws trials that broke a constraint in grey, but not in the
+    panels of categorical settings: it does not collect their trial numbers
+    there, and the loop over values and numbers then ends at once. Without
+    them such a panel looks as if fewer trials had run. A panel that has its
+    grey trials already is left as it is.
+    """
+    from optuna.distributions import CategoricalDistribution
+    from optuna.trial import TrialState
+
+    screened = [
+        t
+        for t in study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
+        if any(v > 0 for v in t.system_attrs.get(OPTUNA_CONSTRAINTS_KEY) or ())
+    ]
+    # plot_slice draws the finite scores only.
+    screened = [t for t in screened if t.value is not None and np.isfinite(t.value)]
+    drawn = {trace.xaxis for trace in fig.data if trace.name == "Infeasible Trial"}
+    for name in [a for a in fig.layout if a.startswith("xaxis")]:
+        axis, param = "x" + name[5:], fig.layout[name].title.text
+        rows = [t for t in screened if param in t.params]
+        categorical = any(isinstance(t.distributions[param], CategoricalDistribution) for t in rows)
+        if not categorical or axis in drawn or (axis == "x" and None in drawn):
+            continue
+        fig.add_scatter(
+            x=[repr(t.params[param]) for t in rows],
+            y=[t.value for t in rows],
+            mode="markers",
+            name="Infeasible Trial",
+            marker={"color": "#cccccc"},
+            showlegend=False,
+            xaxis=axis,
+            yaxis="y" + name[5:],
+        )
+    return fig
+
+
+def _explain_screened(fig):
+    """One legend entry, below the panels, that says what the grey trials are."""
+    first = True
+    for trace in fig.data:
+        if trace.name == "Infeasible Trial":
+            trace.update(
+                name=SCREENED_OUT,
+                legendgroup="screened",
+                showlegend=first,
+                marker={"color": "#a6a6a6"},
+            )
+            first = False
+    if not first:
+        fig.update_layout(
+            showlegend=True,
+            legend={"orientation": "h", "x": 0, "xanchor": "left", "y": 1.0, "yanchor": "bottom"},
+        )
+    return fig
+
+
 def _wrap_slices(fig, per_row: int = 4):
     """Lay Optuna's slice plot out in rows of ``per_row`` panels.
 
@@ -364,8 +432,12 @@ def save_hpo_plots(cfg: Config, output_dir: str | Path) -> None:
                 evaluator=FanovaImportanceEvaluator(seed=cfg.seed),
                 target_name=objective,
             ),
-            "slice": lambda study=study, axis=axis: _wrap_slices(
-                plot_slice(study, target_name=axis)
+            # The page title names the objective; its name is longer than a
+            # panel is high.
+            "slice": lambda study=study, better=better: _wrap_slices(
+                _complete_slices(
+                    plot_slice(study, target_name=f"Objective<br>({better} is better)"), study
+                )
             ),
         }
         titles = {
@@ -379,11 +451,11 @@ def save_hpo_plots(cfg: Config, output_dir: str | Path) -> None:
             # One at a time: a search whose trials all scored the same has no
             # parameter importances, but still a history and slices.
             try:
-                figure = draw()
+                figure = _explain_screened(draw())
                 figure.update_layout(
                     title=f"{model}: {titles[kind]}<br><sup>Objective: {objective}, "
                     f"{n_trials} completed trials</sup>",
-                    margin={"t": 90},
+                    margin={"t": 110},
                 )
                 save_plotly_figure(
                     figure, output_dir / f"{study_name}_{kind}", ("html",), root=root
