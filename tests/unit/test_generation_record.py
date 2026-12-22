@@ -936,7 +936,7 @@ def test_figures_of_sets_a_run_no_longer_asks_for_leave_the_figure_folder(one_mo
 
 
 def test_a_changed_untuned_length_is_in_the_fingerprint_of_the_models_it_changed(make_config):
-    # 0.56.0 caps models without an epoch_ranges entry at the library's own
+    # 0.57.0 caps models without an epoch_ranges entry at the library's own
     # range. Sets an earlier version made with a longer fit must not pass as
     # current, and sets of the models it did not change must stay valid.
     pytest.importorskip("synthcity.plugins")

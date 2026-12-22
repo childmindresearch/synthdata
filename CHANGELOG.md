@@ -4,7 +4,7 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
-## 0.56.0 (2026-12-22)
+## 0.57.0 (2026-12-22)
 
 The config now sets the limit on every model's training length, tuned or not; the Bayesian network is gone; DDPM takes any category codes. **Remove `bayesian_network` from `generation.synthcity.names`**, or the run stops at start-up. **Untuned CTGAN, TVAE, RTVAE and ARF change unless `generation.hpo.epoch_ranges` lists them**, and so can their tuned versions, because the first trial of their search changes. An experiment that holds one of those needs a new experiment id: a rerun stops with `StaleOutputsError`, which names the models. The other models give the same numbers. The golden references need re-recording, because the fixture's Bayesian network is replaced by ARF.
 

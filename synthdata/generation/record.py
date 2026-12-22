@@ -185,7 +185,7 @@ def unit_settings(cfg: Config, unit: str) -> dict:
 
         # The top of the searched range caps the untuned training length.
         model = {"family": "synthcity", "epoch_range": gen.hpo.epoch_ranges.get(unit)}
-        # Before 0.56.0 the library's own range did not cap it, and an entry for
+        # Before 0.57.0 the library's own range did not cap it, and an entry for
         # a model without n_iter (ARF) did nothing. Only the models this changed
         # get the key, so other cached sets stay valid.
         listed = unit in gen.hpo.epoch_ranges

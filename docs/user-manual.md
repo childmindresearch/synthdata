@@ -1103,7 +1103,7 @@ All training runs locally: the pipeline downloads the TabPFN weights and, for `d
 | HPO finishes far below `n_trials` | The timeout was reached first. Raise `timeout_seconds_per_model` or shorten `epoch_ranges`. |
 | Every HPO trial is infeasible | The generator copies rows, drops categories or produces out-of-range values. Look at the trial table in `optuna_studies.db`; a longer training range often helps. |
 | DDPM is extremely slow | Expected on wide data; remove it from `synthcity.names` for hundreds of columns. |
-| `'bayesian_network' was removed` | The Bayesian network is no longer part of the pipeline (since 0.56.0). Take it out of `generation.synthcity.names`. |
+| `'bayesian_network' was removed` | The Bayesian network is no longer part of the pipeline (since 0.57.0). Take it out of `generation.synthcity.names`. |
 | A detached run stopped | The last lines of its log in `<output root>/logs/` say which stage failed and why. Rerun the same `synthdata-run` command with the same `--experiment-id` to resume. |
 | Generation or evaluation is killed, the machine runs out of memory, or the GPU runs out of memory | Lower `compute.workers` (or `max_workers`), or raise `compute.memory_per_worker_gib`. |
 | Warning that singling out stopped short | Anonymeter could not find enough unique predicates within `singling_out_max_attempts`; the risk may be underestimated. Raise the limit if time allows. |
