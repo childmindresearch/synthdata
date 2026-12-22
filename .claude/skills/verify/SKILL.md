@@ -22,7 +22,7 @@ uv run --with catboost==1.2.10 pytest tests/integration \
   -m "integration and not slow and not network and not regression"
 ```
 
-Run all of them once before a push. The type check and the integration tier are the two that have been skipped and then failed in CI. A pass counts until a file changes, so do not repeat a check that passed on the same files.
+Run all of them once before a push. The type check and the integration tier are the two that have been skipped and then failed in CI. A pass counts until a file that check covers changes, so do not repeat a check that passed on the same files.
 
 The one exception is a push that changes only Markdown files and the version number (`pyproject.toml` and the `synthdata` entry in `uv.lock`): run `scripts/check.sh`, which is this list without the integration tier, and say in the PR that the tier was left to CI. A change to a docstring, a comment or a config file is not an exception.
 
