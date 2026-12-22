@@ -145,7 +145,7 @@ def _owner_is_alive(pid: int, started: str | None) -> bool:
 
     Process numbers are reused, often within hours in a container, so the
     recorded start must match too, where both are known (records written
-    before 0.55.0 have none). A defunct process has ended.
+    before 0.56.0 have none). A defunct process has ended.
     """
     # psutil rather than os.kill(pid, 0), which sends a real signal on Windows.
     try:

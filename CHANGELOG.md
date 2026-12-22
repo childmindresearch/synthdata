@@ -4,7 +4,7 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
-## 0.55.0 (2026-12-22)
+## 0.56.0 (2026-12-22)
 
 Real rows no longer reach the system temp folder, shared memory or the home folder. **If you ran an earlier version on sensitive data, look for the copies it left and delete them**: the user manual, section "Where temporary files go", has the commands. No config key, metric value or rank changes, and no new experiment id or golden re-record is needed.
 

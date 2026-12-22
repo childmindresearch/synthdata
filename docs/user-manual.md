@@ -980,7 +980,7 @@ A run that is killed (out of memory, a cluster time limit, `kill`) cannot clean 
 
 What is still written elsewhere holds no data: compiled code and font lists in `~/.cache`, downloaded model weights, named semaphores in `/dev/shm`, and, only when the data folder is on a network drive, the table that shares out the GPUs (model names, process numbers and memory sizes), because network drives do not lock files reliably.
 
-**Runs made before v0.55.0 did leave real rows outside.** Look for them on every machine and account that ran the pipeline on sensitive data, and delete them once no run is going:
+**Runs made before v0.56.0 did leave real rows outside.** Look for them on every machine and account that ran the pipeline on sensitive data, and delete them once no run is going:
 
 ```bash
 ls -d ~/.cache/huggingface/datasets/parquet/default-*          # TabularARGN: a copy of the train rows per fit, kept after every run
