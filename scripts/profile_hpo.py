@@ -301,6 +301,7 @@ def main() -> None:
     finally:
         if sampler is not None:
             sampler.terminate()
+            sampler.wait()  # collect its exit status, or it stays behind as a zombie
     logger.info("Done in %.1f h. Send back: %s", (time.time() - started) / 3600, out)
 
 
