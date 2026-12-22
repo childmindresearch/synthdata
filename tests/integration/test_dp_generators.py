@@ -183,6 +183,10 @@ def test_release_and_privacy_record_are_written(dp_run):
         assert _delta_of(privacy["rho"], 1.0) <= DELTA * (1 + 1e-6)
         tier, _ = sensitivity.classify("released", f"{name}{PRIVACY_RECORD_SUFFIX}")
         assert tier == sensitivity.AGGREGATE
+        card = dp_run.evaluation_dir / "model_cards" / f"{name.split('__')[0]}.md"
+        caveats = card.read_text(encoding="utf-8").split("## Caveats")[1]
+        assert "formal guarantee, each with epsilon 1, delta 1e-09, per patient" in caveats
+        assert "no differential privacy" not in caveats
 
 
 def test_both_are_evaluated_and_ranked(dp_run):
