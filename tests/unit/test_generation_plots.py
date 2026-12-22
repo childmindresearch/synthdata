@@ -38,6 +38,13 @@ def test_long_column_names_do_not_squeeze_the_axes():
     plt.close(fig)
 
 
+def test_wrapped_title_breaks_between_the_parts_of_a_name():
+    name = "stats.alpha_precision.delta_precision_alpha_OC"
+    lines = wrapped_title(name, 40).split("\n")
+    assert lines == ["stats.alpha_precision.delta_precision_", "alpha_OC"]
+    assert wrapped_title("x" * 50, 32) == "x" * 32 + "\n" + "x" * 18
+
+
 def test_wrapped_title_keeps_short_names_and_caps_long_ones():
     assert wrapped_title("age") == "age"
     lines = wrapped_title("word " * 40).split("\n")
@@ -229,3 +236,41 @@ def test_comparison_uses_observed_real_and_released_synthetic(make_config, make_
     table = pd.read_csv(generation / "column_differences.csv", index_col=0)
     assert table.index.tolist() == ["a", "b", "target"]
     assert (table["model"] == 0).all()
+
+
+def test_slice_plot_shows_screened_out_trials_in_every_panel():
+    import optuna
+    from optuna.visualization import plot_slice
+
+    from synthdata.generation.hpo import OPTUNA_CONSTRAINTS_KEY
+    from synthdata.plotting.generation_plots import (
+        SCREENED_OUT,
+        _complete_slices,
+        _explain_screened,
+        _wrap_slices,
+    )
+
+    space = {
+        "rate": optuna.distributions.FloatDistribution(0, 1),
+        "size": optuna.distributions.CategoricalDistribution([64, 128]),
+        "act": optuna.distributions.CategoricalDistribution(["relu", None]),
+    }
+    study = optuna.create_study()
+    for i in range(10):
+        study.add_trial(
+            optuna.trial.create_trial(
+                params={"rate": i / 10, "size": 64 if i % 2 else 128, "act": "relu"},
+                distributions=space,
+                value=float(i),
+                system_attrs={OPTUNA_CONSTRAINTS_KEY: [1.0 if i < 4 else -1.0]},
+            )
+        )
+    figure = _wrap_slices(_explain_screened(_complete_slices(plot_slice(study), study)))
+    grey = [t for t in figure.data if t.name == SCREENED_OUT]
+    # One grey trace per panel with all four trials: Optuna's own plot leaves
+    # them out of the panels of categorical settings.
+    assert sorted(t.xaxis for t in grey) == ["x", "x2", "x3"]
+    assert all(sorted(t.y) == [0, 1, 2, 3] for t in grey)
+    by_axis = {t.xaxis: set(t.x) for t in grey}
+    assert {"64", "128"} in by_axis.values() and {"'relu'"} in by_axis.values()
+    assert [t.showlegend for t in figure.data].count(True) == 1
