@@ -787,3 +787,26 @@ class TestAverageOvrMissingClasses:
         )
         assert results[("auroc_diff", "value")].tolist() == pytest.approx([0.3, 0.1])
         assert ranks["auroc_diff"].tolist() == pytest.approx([0.7, 0.9])
+
+
+def test_a_failed_checkpoint_does_not_hold_the_errors_text(tmp_path, monkeypatch):
+    """The checkpoints are shareable, and an error's text or traceback can quote a value."""
+    from synthdata.evaluation import syntheval_eval
+
+    monkeypatch.setattr(
+        syntheval_eval,
+        "_evaluate_seeded",
+        lambda *a, **k: (_ for _ in ()).throw(ValueError("patient 17")),
+    )
+    frame = pd.DataFrame({"x": np.arange(20.0), "y": [0, 1] * 10})
+    preset = tmp_path / "preset.json"
+    preset.write_text("{}")
+    args = ([], {}, str(preset), str(tmp_path / "ckpt"), "main", "ctx", "model", None, 1, 0)
+    # Raised on: the parent process logs it with its text.
+    with pytest.raises(ValueError, match="patient 17"):
+        syntheval_eval._model_worker("m", frame, frame, frame, ["y"], "y", [], *args)
+    _, status_path, _ = syntheval_eval._checkpoint_paths(tmp_path / "ckpt", "main", "m")
+    text = status_path.read_text()
+    assert json.loads(text)["state"] == "failed"
+    assert json.loads(text)["exception_type"] == "ValueError"
+    assert "patient 17" not in text

@@ -1747,7 +1747,9 @@ def _fairness_section(combined, extras, paths: _Paths, links: _Links, min_cell: 
         rows = []
         for model, report in sorted(reports.items()):
             if "error" in report:
-                rows.append({"model": model, "error": report["error"]})
+                # The type only: the report can be shared, and the text can quote a value.
+                kind = report.get("error_type") or "failed"
+                rows.append({"model": model, "error": f"{kind}; see the log for its message"})
                 continue
             stats = report["summary_stats"]
             page = paths.evaluation_plots / "log_disparity" / f"{model}.html"

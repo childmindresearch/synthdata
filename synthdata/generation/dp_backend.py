@@ -37,6 +37,7 @@ count; it is an evaluation input and is not released.
 """
 
 import hashlib
+import re
 from pathlib import Path
 
 import numpy as np
@@ -97,6 +98,14 @@ def bound_contributions(
     )
     rank = draws.groupby(ids.to_numpy()).rank(method="first")
     return frame.loc[rank <= max_rows]
+
+
+def is_dp_model(name: str) -> bool:
+    """Whether a model's name is one ``generation.dp`` gives (``config.model_names``).
+
+    For when neither the generation record nor the config can be relied on.
+    """
+    return re.match(r"(mst|aim)_eps\d", name) is not None
 
 
 def domain_path(cfg) -> str | None:

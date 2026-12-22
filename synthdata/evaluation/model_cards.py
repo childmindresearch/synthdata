@@ -55,13 +55,19 @@ _INTENDED_USE = [
     "outside the team before a privacy review of this card and the report.",
 ]
 
-_CAVEATS = [
+#: The privacy caveat of every model without a formal guarantee, see :func:`_privacy_caveats`.
+_NO_GUARANTEE = (
+    "- The privacy evidence is a set of attacks that failed or succeeded on this holdout. "
+    "It is not a formal guarantee (no differential privacy), and a stronger attack may find "
+    "more."
+)
+
+_CAVEATS_BEFORE_PRIVACY = [
     "- Scores are relative to this run: anchored scores place the model between "
     "`baseline_marginals` and `baseline_train_copy` on the same holdout, so they move when "
     "the data, the split or the metric set changes.",
-    "- The privacy evidence is a set of attacks that failed or succeeded on this holdout. "
-    "It is not a formal guarantee (no differential privacy), and a stronger attack may find "
-    "more.",
+]
+_CAVEATS_AFTER_PRIVACY = [
     "- Intervals cover seed replicates and holdout resampling only (see report.md, Ranking). "
     "A small holdout leaves wide intervals, so read small gaps between models as ties.",
     "- The synthetic data inherits the real data's biases; the fairness gaps say whether they "
@@ -439,6 +445,118 @@ def _issues(checks: pd.DataFrame | None, combined: pd.DataFrame, model: str, how
     return [f"- {issue}" for issue in issues]
 
 
+def _privacy_records(generation_dir: Path, names) -> dict:
+    """``{dataset: its released/<dataset>_privacy.json}`` for the DP models among ``names``.
+
+    None for a record that is missing or unreadable.
+    """
+    from synthdata.generation.dp_backend import is_dp_model
+    from synthdata.generation.pipeline import PRIVACY_RECORD_SUFFIX
+
+    records = {}
+    for name in map(str, names):
+        if not is_dp_model(_base(name)):
+            continue
+        path = layout.released_dir(generation_dir) / f"{name}{PRIVACY_RECORD_SUFFIX}"
+        records[name] = None
+        try:
+            records[name] = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("[model cards] could not read %s: %s", path, exc)
+    return records
+
+
+def _stated_guarantee(record) -> dict | None:
+    """The fields of a privacy record a card states; None when any is missing or malformed."""
+    try:
+        stated = {
+            "epsilon": float(record["epsilon"]),
+            "delta": float(record["delta"]),
+            "unit": str(record["privacy_unit"]),
+            "max_rows": int(record["max_rows_per_unit"]),
+            "holds": record["end_to_end_guarantee"],
+            "caveats": [str(c) for c in record["caveats"]],
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+    valid = (
+        isinstance(stated["holds"], bool)
+        and stated["unit"] in ("patient", "row")
+        and np.isfinite(stated["epsilon"])
+        and np.isfinite(stated["delta"])
+    )
+    return stated if valid else None
+
+
+def _privacy_caveats(
+    model: str, names: list, records: dict, source: str, scored_size_is_real: bool
+) -> list:
+    """What the card may say about a formal privacy guarantee.
+
+    Only a differentially private model of this experiment can have one, and
+    only as the privacy records of its released files state it. Anything
+    missing or unreadable means that no guarantee is claimed.
+    """
+    from synthdata.generation.dp_backend import is_dp_model
+
+    if not is_dp_model(model):
+        return [_NO_GUARANTEE]
+    title = "- **Differential privacy**: "
+    attacks = (
+        "- The attack results above are empirical: attacks on the copy scored here that failed or "
+        "succeeded on this holdout. A stronger attack may find more."
+    )
+    if source != sizes.GENERATED:
+        return [
+            f"{title}no guarantee can be confirmed, because this experiment has no verified record "
+            "of how the dataset was made.",
+            attacks,
+        ]
+    stated = {name: _stated_guarantee(records.get(name)) for name in names}
+    unknown = [f"`released/{n}_privacy.json`" for n, record in stated.items() if record is None]
+    known = [record for record in stated.values() if record is not None]
+    broken = [record for record in known if not record["holds"]]
+    lines = []
+    if unknown:
+        lines.append(
+            f"{title}no guarantee can be confirmed, because the privacy record is missing or "
+            f"unreadable: {', '.join(unknown)}."
+        )
+    if broken:
+        reasons = list(dict.fromkeys(c for record in broken for c in record["caveats"]))
+        lines.append(
+            f"{title}the end-to-end guarantee does **not** hold for this model's released files, "
+            "although the mechanism ran with a privacy budget. "
+            + " ".join(reasons or ["The privacy record gives no reason."])
+        )
+    if lines or not known:
+        return [*lines, attacks]
+
+    terms = []
+    for record in known:
+        rows = f"from at most {record['max_rows']} row(s) of each patient"
+        if record["unit"] == "row":
+            rows = "per row, not per patient: a patient with several rows is protected less"
+        else:
+            rows = f"per patient, {rows}"
+        terms.append(f"epsilon {record['epsilon']:g}, delta {record['delta']:g}, {rows}")
+    epsilon, delta = (sum(record[key] for record in known) for key in ("epsilon", "delta"))
+    spent = (
+        f" This model has {len(known)}: releasing all {len(known)} spends epsilon {epsilon:g}, delta {delta:g}."
+        if len(known) > 1
+        else ""
+    )
+    real_size = ", whose row count is the real one" if scored_size_is_real else ""
+    return [
+        f"{title}this model's released files have a formal guarantee, each with "
+        f"{'; or '.join(dict.fromkeys(terms))} (`released/<name>_privacy.json`). It covers the "
+        f"files in `released/`, not the copy scored here{real_size}.",
+        "- Epsilons and deltas add up over every released file, of this model and of every other "
+        f"differentially private model fitted on the same patients.{spent}",
+        f"{attacks} They are not part of the guarantee.",
+    ]
+
+
 def build_model_card(
     model: str,
     cfg,
@@ -478,7 +596,17 @@ def build_model_card(
         "Privacy": _privacy(tables.get("attacks"), model),
         "Fairness": _fairness(tables.get("fairness_gaps"), model),
         "Known issues": _issues(tables.get("checks"), combined, model, how),
-        "Caveats": _CAVEATS,
+        "Caveats": [
+            *_CAVEATS_BEFORE_PRIVACY,
+            *_privacy_caveats(
+                model,
+                sorted(str(n) for n in combined.index if _base(n) == model),
+                tables.get("privacy_records") or {},
+                source,
+                scored_size_is_real=cfg.generation.n_samples is None,
+            ),
+            *_CAVEATS_AFTER_PRIVACY,
+        ],
     }
     lines = [
         f"# Model card: `{model}`",
@@ -532,6 +660,7 @@ def write_model_cards(
         "dataset_sizes": _read(evaluation_dir / sizes.SIZES_FILENAME),
         "best_params": load_json(Path(best_path), default={}),
         "provenance": _generation_provenance(manifest_path),
+        "privacy_records": _privacy_records(generation_dir, combined.index),
     }
     models = sorted({_base(m) for m in combined.index if not is_baseline(_base(m))})
     folder = evaluation_dir / CARDS_DIRNAME

@@ -215,6 +215,27 @@ def test_a_type_no_evaluator_scored_has_no_baseline_check():
     assert (rows["status"] == "pass").all()
 
 
+def test_an_errors_text_goes_to_the_log_not_to_the_shareable_table(dataset, mocker, caplog):
+    """checks.csv is shareable, and an error's text can quote a value of a patient."""
+    from synthdata.config import HPOConstraintsConfig
+
+    secret = "could not convert string to float: 'patient 17'"
+    mocker.patch("synthdata.generation.hpo.build_screen_fn", side_effect=ValueError(secret))
+    mocker.patch("synthdata.evaluation.checks._dataset_checks", side_effect=ValueError(secret))
+
+    with caplog.at_level("WARNING"):
+        table = run_output_checks(
+            dataset, {"m": dataset.test_imputed_df}, pd.DataFrame(), True, HPOConstraintsConfig()
+        )
+
+    assert _status(table, "screens_ran", "") == "warn"
+    assert _status(table, "data_checks_ran", "m") == "warn"
+    assert table["detail"].str.startswith("ValueError").all()
+    assert table["detail"].str.contains("log").all()
+    assert "patient 17" not in table.to_csv()
+    assert caplog.text.count("patient 17") >= 2
+
+
 def test_a_protected_column_no_metric_covers_is_a_named_warning(dataset):
     table = run_output_checks(
         dataset,

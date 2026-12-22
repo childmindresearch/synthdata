@@ -27,6 +27,116 @@ def _combined(models):
     return pd.DataFrame(values[: len(models)], index=models, columns=columns)
 
 
+NO_GUARANTEE = "It is not a formal guarantee (no differential privacy)"
+
+
+def _privacy_record(**changes):
+    return {
+        "epsilon": 1.0,
+        "delta": 1e-9,
+        "privacy_unit": "patient",
+        "max_rows_per_unit": 1,
+        "end_to_end_guarantee": True,
+        "caveats": [],
+        "notes": [],
+    } | changes
+
+
+def _caveats(model, records, names=None, cfg=None, sizes=None):
+    names = names or [f"{model}__rep1", f"{model}__rep2"]
+    dataset = SimpleNamespace(
+        name="toy", version="1", target_column="y", train_df=pd.DataFrame({"a": range(10)})
+    )
+    tables = {"privacy_records": records, "dataset_sizes": sizes}
+    card = build_model_card(model, cfg or Config(), dataset, _combined(names), tables)
+    return card.split("## Caveats")[1]
+
+
+def test_card_of_a_dp_model_states_the_guarantee_of_its_privacy_records():
+    records = {f"mst_eps1__rep{i}": _privacy_record() for i in (1, 2)}
+    caveats = _caveats("mst_eps1", records)
+    assert NO_GUARANTEE not in caveats
+    assert "epsilon 1, delta 1e-09, per patient" in caveats
+    assert "at most 1 row(s) of each patient" in caveats
+    # It covers the released file, not the scored copy.
+    assert "not the copy scored here, whose row count is the real one" in caveats
+    # Two replicates at epsilon 1 spend 2 together.
+    assert "releasing all 2 spends epsilon 2, delta 2e-09" in caveats
+    assert "not part of the guarantee" in caveats
+    # A size set in the config is not the real one.
+    cfg = Config()
+    cfg.generation.n_samples = 100
+    assert "row count is the real one" not in _caveats("mst_eps1", records, cfg=cfg)
+    # A row as the unit protects less than a patient, and says so.
+    row = {n: _privacy_record(privacy_unit="row") for n in records}
+    assert "per row, not per patient" in _caveats("mst_eps1", row)
+
+
+def test_card_of_a_dp_model_says_when_the_guarantee_is_broken():
+    reason = "The domain was read from the private rows: no end-to-end guarantee."
+    broken = _privacy_record(end_to_end_guarantee=False, caveats=[reason])
+    for records in (
+        {"aim_eps10__rep1": broken, "aim_eps10__rep2": broken},
+        {"aim_eps10__rep1": broken, "aim_eps10__rep2": _privacy_record()},
+    ):
+        caveats = _caveats("aim_eps10", records)
+        assert "does **not** hold" in caveats
+        assert caveats.count(reason) == 1
+        assert "have a formal guarantee" not in caveats
+        assert NO_GUARANTEE not in caveats
+        assert "not part of the guarantee" not in caveats
+
+
+@pytest.mark.parametrize(
+    "second",
+    [None, {}, {"epsilon": 1.0}, _privacy_record(epsilon="?"), [], _privacy_record(caveats=None)],
+    ids=["missing", "empty", "incomplete", "not a number", "not a record", "caveats missing"],
+)
+def test_card_of_a_dp_model_claims_nothing_without_a_readable_record(second):
+    records = {"mst_eps1__rep1": _privacy_record(), "mst_eps1__rep2": second}
+    caveats = _caveats("mst_eps1", records)
+    assert "no guarantee can be confirmed" in caveats
+    assert "`released/mst_eps1__rep2_privacy.json`" in caveats
+    assert "have a formal guarantee" not in caveats
+    assert "spends epsilon" not in caveats
+
+
+def test_only_this_pipelines_own_dp_models_get_a_guarantee():
+    records = {"mst_eps1__rep1": _privacy_record(), "mst_eps1__rep2": _privacy_record()}
+    for model in ("ctgan", "pategan"):
+        assert NO_GUARANTEE in _caveats(model, {})
+    # A file of the same name made elsewhere: the record is not about it.
+    for source in ("external", "unrecorded"):
+        sizes = pd.DataFrame(
+            {
+                "model": list(records),
+                "source": source,
+                "rows_supplied": 10,
+                "rows_scored": 10,
+                "reference_rows": 10,
+                "note": "",
+            }
+        )
+        caveats = _caveats("mst_eps1", records, sizes=sizes)
+        assert "no guarantee can be confirmed" in caveats
+        assert "have a formal guarantee" not in caveats
+
+
+def test_privacy_records_are_read_next_to_the_released_sets(tmp_path):
+    from synthdata.evaluation.model_cards import _privacy_records
+
+    released = tmp_path / "released"
+    released.mkdir()
+    (released / "mst_eps1_privacy.json").write_text('{"epsilon": 1.0}')
+    (released / "aim_eps1_privacy.json").write_text("{ cut off")
+    names = ["mst_eps1", "aim_eps1", "aim_eps10", "ctgan"]
+    assert _privacy_records(tmp_path, names) == {
+        "mst_eps1": {"epsilon": 1.0},
+        "aim_eps1": None,
+        "aim_eps10": None,
+    }
+
+
 def test_card_reads_tuned_settings_warnings_and_missing_metrics():
     models = ["ctgan_hpo__rep1", "ctgan_hpo__rep2", "baseline_marginals", "baseline_train_copy"]
     dataset = SimpleNamespace(

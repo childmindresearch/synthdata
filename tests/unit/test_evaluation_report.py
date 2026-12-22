@@ -154,10 +154,13 @@ class TestBuildEvaluationReport:
                         "share_significant_bh": 0.0,
                     }
                 },
-                "model_b": {"error": "boom", "error_type": "KeyError"},
+                "model_b": {"error": "patient 17", "error_type": "KeyError"},
             },
         }
         text = build_evaluation_report(cfg, dataset, combined, extras)
+        # The report can be shared; an error's text can quote a patient.
+        assert "patient 17" not in text
+        assert "KeyError" in _section(text, "6. Fairness")
         fairness_section = _section(text, "6. Fairness")
         assert "model_a" in fairness_section
         assert "model_b" in fairness_section

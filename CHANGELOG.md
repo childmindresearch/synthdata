@@ -4,6 +4,15 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.55.2 (2026-12-22)
+
+Two corrections to files meant for sharing. No metric, score, rank, synthetic dataset or config key changes, so no new experiment id or golden re-record is needed. Run `synthdata-plot` on a finished run to rewrite its report and model cards; evaluate it again if its `checks.csv` has a `screens_ran` or `data_checks_ran` row, because the text in it stays until then.
+
+### Fixed
+
+- **The model cards of AIM and MST said "no differential privacy".** They now state the guarantee from `released/<name>_privacy.json`: epsilon, delta, the privacy unit and the rows per patient, that it covers the released file and not the scored copy, and that epsilons add up over every released file. A card says so when the guarantee does not hold, with the reasons, and claims none when the record is missing or unreadable. The cards of all other models are unchanged.
+- **Error text could reach shareable files.** An error's message can quote a real value. `checks.csv` (`screens_ran`, `data_checks_ran`), the log-disparity table of `report.md`, the experiment's `manifest.json` (`generation_plot_failed`) and SynthEval's checkpoint files now give the error's type only. The message is in the run log. Files written by earlier versions keep what they hold: look for these entries before you share them.
+
 ## 0.54.0 (2026-12-22)
 
 The plots are easier to read, and a new figure shows which features predictive models rely on. No metric value changes. No score or rank changes either, unless `evaluation.primary_metrics` lists one of the `priv_loss_*` metrics, which no shipped config does (see Fixed). A new experiment id or golden re-record is not needed. To redraw the plots of a finished run, run `synthdata-plot` on it; the earlier figures move to `superseded/`. Run `uv sync` first: there is one new dependency, `adjustText`, which keeps the model names on a plot from covering each other.

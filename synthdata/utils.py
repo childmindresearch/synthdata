@@ -329,6 +329,14 @@ def cached_json(
     return data
 
 
+def shareable_error(exc: BaseException) -> str:
+    """What a shareable (``aggregate``) output says about an error: its type, not its text.
+
+    The text can quote a real value. Log it where the error is caught.
+    """
+    return f"{type(exc).__name__}; see the log for its message"
+
+
 def load_json(path: str | Path, default: dict | None = None) -> dict:
     p = Path(path)
     if not p.exists():
