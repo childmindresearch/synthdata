@@ -597,7 +597,7 @@ def _privacy_caveats(
     return [
         f"{title}this model's released files have a formal guarantee, each with "
         f"{'; or '.join(dict.fromkeys(map(_budget, known)))} (`released/<name>_privacy.json`). It covers the "
-        f"files in `released/`, not the copy scored here{real_size}. The figures on this card are "
+        f"files in `released/`, not the scored copy in `generation/`{real_size}. The figures on this card are "
         "computed from real rows without noise, so the guarantee does not cover them, nor a choice "
         "of model or replicate made from them.",
         "- Epsilons and deltas add up over every released file, of this model and of every other "

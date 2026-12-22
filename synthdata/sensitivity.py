@@ -54,7 +54,13 @@ from urllib.parse import unquote
 import pandas as pd
 
 from synthdata import layout
-from synthdata.utils import SEE_THE_LOG, SUPERSEDED_DIRNAME, ensure_dir, get_logger
+from synthdata.utils import (
+    ERROR_LEFT_OUT,
+    SEE_THE_LOG,
+    SUPERSEDED_DIRNAME,
+    ensure_dir,
+    get_logger,
+)
 
 logger = get_logger(__name__)
 
@@ -210,6 +216,23 @@ def _checks_hold_error_text(text: str) -> bool:
         and not str(row.get("detail") or "").endswith(SEE_THE_LOG)
         for row in csv.DictReader(io.StringIO(text))
     )
+
+
+def _page_holds_error_text(text: str) -> bool:
+    """Whether a report or model card quotes an error: of a check, or in the log-disparity table."""
+    for line in text.splitlines():
+        if re.search(r"`(screens_ran|data_checks_ran)` on .*\(limit ", line) and not (
+            SEE_THE_LOG in line or ERROR_LEFT_OUT in line
+        ):
+            return True
+    section = text.partition("\n### Log disparity\n")[2].partition("\n#")[0]
+    has_errors = re.search(r"^\|.*\| error +\|", section, re.MULTILINE) is not None
+    return has_errors and SEE_THE_LOG not in section
+
+
+def _checkpoint_holds_error_text(text: str) -> bool:
+    """Whether a SynthEval ``status.json`` quotes the error of a failed model."""
+    return '"exception":' in text or '"traceback":' in text
 
 
 def _manifest_holds_error_text(text: str) -> bool:
@@ -413,8 +436,15 @@ RULES: tuple[Rule, ...] = (
         AGGREGATE,
         _REPORT_HOLDS,
         contains=REPORT_INDEX_HEADER,
+        error_text=_page_holds_error_text,
     ),
-    Rule("evaluation", "model_cards/*.md", AGGREGATE, "One model card per candidate model"),
+    Rule(
+        "evaluation",
+        "model_cards/*.md",
+        AGGREGATE,
+        "One model card per candidate model",
+        error_text=_page_holds_error_text,
+    ),
     Rule(
         "evaluation",
         "privacy_subgroups.csv",
@@ -446,6 +476,14 @@ RULES: tuple[Rule, ...] = (
         "evaluation_artifacts-v1/log_disparity/*",
         REAL_DETAIL,
         "Exact real counts of every protected group by outcome cell",
+    ),
+    Rule(
+        "evaluation",
+        "syntheval_benchmark/*status.json",
+        AGGREGATE,
+        "Whether SynthEval finished for a model",
+        export=False,
+        error_text=_checkpoint_holds_error_text,
     ),
     Rule(
         "evaluation",
@@ -553,7 +591,14 @@ RULES: tuple[Rule, ...] = (
         "The configuration: column names and the levels it lists",
     ),
     Rule("experiment", INDEX_FILENAME, AGGREGATE, "This index"),
-    Rule("experiment", "report.md", AGGREGATE, _REPORT_HOLDS, contains=REPORT_INDEX_HEADER),
+    Rule(
+        "experiment",
+        "report.md",
+        AGGREGATE,
+        _REPORT_HOLDS,
+        contains=REPORT_INDEX_HEADER,
+        error_text=_page_holds_error_text,
+    ),
     # -- the folders of an experiment outside its stage folders (0.46.0 layout) --
     Rule(
         "released",
@@ -593,6 +638,14 @@ RULES: tuple[Rule, ...] = (
         AGGREGATE,
         "Cached metric scores of HPO trials",
         export=False,
+    ),
+    Rule(
+        "cache",
+        "evaluation/syntheval_benchmark/*status.json",
+        AGGREGATE,
+        "Whether SynthEval finished for a model",
+        export=False,
+        error_text=_checkpoint_holds_error_text,
     ),
     Rule(
         "cache",

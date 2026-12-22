@@ -331,6 +331,8 @@ def cached_json(
 
 #: End of :func:`shareable_error`'s text, by which a stored one is recognised.
 SEE_THE_LOG = "see the log for its message"
+#: What stands in a report or card for a message an earlier version stored.
+ERROR_LEFT_OUT = "the error's message is left out because it can quote a real value"
 
 
 def shareable_error(exc: BaseException) -> str:

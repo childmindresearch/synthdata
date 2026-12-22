@@ -24,7 +24,13 @@ from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.fairness_gaps import MIN_GROUP_ROWS
 from synthdata.evaluation.privacy_attacks import SUBGROUP_MIN_PATIENTS
 from synthdata.evaluation.sizes import unranked_models
-from synthdata.utils import SEE_THE_LOG, get_logger, shareable_error, split_replicate_name
+from synthdata.utils import (
+    ERROR_LEFT_OUT,
+    SEE_THE_LOG,
+    get_logger,
+    shareable_error,
+    split_replicate_name,
+)
 
 logger = get_logger(__name__)
 
@@ -62,8 +68,7 @@ def without_error_text(checks: pd.DataFrame | None) -> pd.DataFrame | None:
         return checks
     raised = checks["check"].isin(["screens_ran", "data_checks_ran"])
     old = raised & ~checks["detail"].astype(str).str.endswith(SEE_THE_LOG)
-    note = "the error's message is left out because it can quote a real value"
-    return checks.assign(detail=checks["detail"].mask(old, note))
+    return checks.assign(detail=checks["detail"].mask(old, ERROR_LEFT_OUT))
 
 
 def _row_hashes(frame: pd.DataFrame, columns: list) -> pd.Series:

@@ -17,7 +17,7 @@ from synthdata.sensitivity import (
     SYNTHETIC_ROWS,
     UNCLASSIFIED,
 )
-from synthdata.utils import SEE_THE_LOG
+from synthdata.utils import ERROR_LEFT_OUT, SEE_THE_LOG
 
 pytestmark = pytest.mark.unit
 
@@ -435,8 +435,30 @@ def test_a_file_that_quotes_an_error_is_not_shareable(tmp_path):
             json.dumps({"runs": [failed | {"error": "patient 17"}]}),
         ),
         ("experiment", "manifest.json", json.dumps({"runs": []}), "{ cut off"),
+        (
+            "cache",
+            "evaluation/syntheval_benchmark/main/m/status.json",
+            json.dumps({"state": "failed", "exception_type": "ValueError"}, indent=2),
+            json.dumps({"state": "failed", "exception": "patient 17"}, indent=2),
+        ),
     ]
+    # The report and the cards, as they print a warning and the log-disparity table.
+    line = "- Check `data_checks_ran` on `m`: n/a (limit n/a); {}.\n"
+    table = "\n### Log disparity\n\n| model | error |\n| --- | --- |\n| m | {} |\n\n## 7. Data\n"
+    index = f"{sensitivity.REPORT_INDEX_HEADER}\n- Check `data_checks_ran` warns on `m`.\n"
+    logged = f"ValueError; {SEE_THE_LOG}"
+    for area, name in (
+        ("experiment", "report.md"),
+        ("evaluation", "report.md"),
+        ("evaluation", "model_cards/m.md"),
+    ):
+        cases += [
+            (area, name, index + line.format(logged), index + line.format("bad 'patient 17'")),
+            (area, name, index + line.format(ERROR_LEFT_OUT), index + line.format("patient 17")),
+            (area, name, index + table.format(logged), index + table.format("patient 17")),
+        ]
     for area, name, clean, quoting in cases:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(clean)
         assert sensitivity.classify(area, name, tmp_path)[0] == sensitivity.AGGREGATE
         (tmp_path / name).write_text(quoting)

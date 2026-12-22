@@ -60,7 +60,7 @@ def test_card_of_a_dp_model_states_the_guarantee_of_its_privacy_records():
     assert "epsilon 1, delta 1e-09, per patient" in caveats
     assert "at most 1 row(s) of each patient" in caveats
     # It covers the released file, not the scored copy.
-    assert "not the copy scored here, whose row count is the real one" in caveats
+    assert "not the scored copy in `generation/`, whose row count is the real one" in caveats
     assert "so the guarantee does not cover them" in caveats  # the card's scores
     # Two replicates at epsilon 1 spend 2 together.
     assert "releasing all 2 spends epsilon 2, delta 2e-09" in caveats

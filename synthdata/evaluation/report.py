@@ -1731,7 +1731,10 @@ def _privacy_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
     ]
     from synthdata.generation.dp_backend import is_dp_model
 
-    private = sorted({split_replicate_name(str(m))[0] for m in combined.index})
+    table = extras.get("dataset_sizes")
+    # A set made elsewhere, or without a verified record, has no privacy record of its own.
+    others = set() if table is None else set(table.loc[table["source"] != sizes.GENERATED, "model"])
+    private = sorted({split_replicate_name(str(m))[0] for m in combined.index if m not in others})
     private = [f"`{m}`" for m in private if is_dp_model(m)]
     if private:
         lines += [
