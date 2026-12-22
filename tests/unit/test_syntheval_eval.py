@@ -628,6 +628,19 @@ class TestBinarizeProtected:
         assert out[0] is real and out[2] == ["sex"] and out[4] == {}
         assert "data.protected_bins" in caplog.text
 
+    def test_a_column_with_only_small_groups_is_left_out_with_a_warning(self, caplog):
+        real, synthetic = self._frames()
+        real["code"] = synthetic["code"] = np.arange(len(real)) % 40
+        from synthdata.evaluation import syntheval_eval
+
+        syntheval_eval.logger.addHandler(caplog.handler)
+        try:
+            out = binarize_protected(real, [synthetic], ["sex", "code"], ["sex", "code"])
+        finally:
+            syntheval_eval.logger.removeHandler(caplog.handler)
+        assert out[0] is real and out[2] == ["sex"] and out[4] == {}
+        assert "['code']" in caplog.text and "5%" in caplog.text
+
     def test_binary_protected_columns_pass_through(self):
         real, synthetic = self._frames()
         out = binarize_protected(real, [synthetic], ["sex"], ["sex"])

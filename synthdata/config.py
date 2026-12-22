@@ -106,15 +106,19 @@ class DataConfig:
     sensitive_columns: list = dataclasses.field(default_factory=list)
     #: Fairness groups (see above); also the default for
     #: ``evaluation.log_disparity.protected_columns``. SynthEval's gap
-    #: metrics compare each group holding at least 5% of the rows with the
-    #: rest. A numeric column (e.g. age, birth year) needs its groups set in
-    #: ``protected_bins``; without them it is left out of those metrics.
+    #: metrics and the holdout fairness gaps compare each group holding at
+    #: least 5% of the rows with the rest. Each level of a categorical column,
+    #: nominal or ordinal, is a group. A numeric column (e.g. age, birth year)
+    #: needs its groups set in ``protected_bins``; without them the run stops
+    #: when the data is loaded.
     protected_columns: list | None = None
     #: Bin edges that turn a numeric protected column into groups,
     #: ``{column: [edges]}`` in ascending order, e.g.
     #: ``{age: [0, 18, 30, 45, 60, 200]}``. Bins include their upper edge
     #: (the first also its lower edge); values outside every bin belong to
-    #: no group. Used by SynthEval's fairness metrics, the HPO protected-group
+    #: no group. Edges on an ordinal column's codes (its ``ordinal_order``
+    #: counted from 0) merge its levels. Used by the fairness and per-group
+    #: privacy metrics, the HPO protected-group
     #: screens (which fall back to train quartiles without bins) and, unless
     #: ``evaluation.log_disparity.protected_bins`` is set, by log disparity.
     protected_bins: dict = dataclasses.field(default_factory=dict)

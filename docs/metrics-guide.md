@@ -119,7 +119,7 @@ Privacy numbers are evidence from specific attacks, not guarantees. Compare ever
 
 ## Fairness: does the synthetic data treat groups like the real data does?
 
-Protected columns are set in `data.protected_columns`, and the groups of a numeric one (such as age) in `data.protected_bins`.
+Protected columns are set in `data.protected_columns`, and the groups of a numeric one (such as age) in `data.protected_bins`. Each level of a categorical column is a group, also when the levels have an order (such as age brackets).
 
 | Metric | What it measures | Read it as |
 | --- | --- | --- |

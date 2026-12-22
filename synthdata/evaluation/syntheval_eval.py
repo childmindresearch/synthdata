@@ -198,7 +198,11 @@ def binarize_protected(
     ``protected_bins`` is cut into those bins (upper edge included, as in log
     disparity), kept as a feature, and gets one indicator per bin with enough
     rows. A numeric column with more than two values and no bins has no
-    groups, so it is left out of these metrics with a warning. Groups come
+    groups, and neither has a column whose every group is under
+    ``min_group_share``; both are left out with a warning. ``cat_cols`` must
+    therefore list every categorical column, the ordinal ones included: they
+    are stored as integer codes, so one that is not listed reads as a numeric
+    column without bins. Groups come
     from ``real`` and are applied to every frame in ``frames`` (synthetic,
     holdout; None entries pass through).
 
@@ -212,7 +216,8 @@ def binarize_protected(
     groups: dict = {}
     binned: dict = {}
     drop: list = []
-    skipped: list = []
+    unbinned: list = []
+    all_small: list = []
 
     def _bin(frame, column):
         edges = protected_bins[column]
@@ -232,7 +237,7 @@ def binarize_protected(
                 groups[name] = (column, group)
                 binned[name] = column
             if not kept:
-                skipped.append(column)
+                all_small.append(column)
             continue
         values = real[column].dropna()
         if values.nunique() <= 2:
@@ -242,15 +247,22 @@ def binarize_protected(
             kept = [g for g, share in shares.items() if share >= min_group_share]
             for group in kept:
                 groups[f"{column}_is_{_group_label(group)}"] = (column, group)
-            if kept:
-                drop.append(column)
+            (drop if kept else all_small).append(column)
         else:
-            skipped.append(column)
-    if skipped:
+            unbinned.append(column)
+    skipped = unbinned + all_small
+    if unbinned:
         logger.warning(
             "[syntheval] fairness metrics leave out numeric protected column(s) %s: "
             "they have no groups; set their bin edges in data.protected_bins",
-            skipped,
+            unbinned,
+        )
+    if all_small:
+        logger.warning(
+            "[syntheval] fairness metrics leave out protected column(s) %s: no group holds "
+            "%.0f%% of the rows; merge the sparse ones",
+            all_small,
+            100 * min_group_share,
         )
 
     if not groups:

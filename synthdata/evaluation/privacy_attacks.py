@@ -316,7 +316,7 @@ def protected_group_masks(
     train: pd.DataFrame,
     holdout: pd.DataFrame,
     protected_columns: list,
-    nominal: list,
+    categorical: list,
     protected_bins: dict | None = None,
 ) -> dict:
     """``{(column, group): (train_mask, holdout_mask)}`` for every protected group.
@@ -326,6 +326,10 @@ def protected_group_masks(
     category or ``protected_bins`` bin holding at least 5% of the training
     rows, including the values of a two-valued column. A numeric column with more
     values and no bins has no groups and is left out.
+
+    ``categorical`` must list the ordinal columns as well as the nominal ones
+    (``Dataset.categorical_columns``). It only decides the groups; the
+    classifiers and distances still read an ordinal column as ordered.
     """
     from synthdata.evaluation.syntheval_eval import (
         PROTECTED_MIN_GROUP_SHARE,
@@ -336,7 +340,7 @@ def protected_group_masks(
     if not protected_columns:
         return {}
     _, (train_bin, hold_bin), protected, _, groups = binarize_protected(
-        train, [train, holdout], protected_columns, list(nominal), protected_bins
+        train, [train, holdout], protected_columns, list(categorical), protected_bins
     )
     masks = {}
     for name, (column, group) in groups.items():
@@ -354,6 +358,38 @@ def protected_group_masks(
                 (holdout[column] == value).to_numpy(),
             )
     return masks
+
+
+def uncovered_protected_columns(dataset, unit: str) -> dict:
+    """Protected columns that no score of these two metrics is computed for.
+
+    ``{"fairness_gaps": [...], "subgroup_privacy": [...]}``. A column is
+    covered by the holdout fairness gaps when one of its groups can be scored
+    (:func:`synthdata.evaluation.fairness_gaps.is_scorable`), and by the
+    subgroup privacy gap when two of its groups have
+    :data:`SUBGROUP_MIN_PATIENTS` patients in train and in test. Both depend
+    on the real rows only, so the answer is the same for every model.
+    """
+    from synthdata.evaluation.fairness_gaps import is_scorable
+
+    train, holdout = dataset.train_imputed_df, dataset.test_imputed_df
+    protected = list(dataset.protected_columns or [])
+    masks = protected_group_masks(
+        train, holdout, protected, dataset.categorical_columns, dataset.protected_bins
+    )
+    train_ids = _patient_ids(dataset, unit, train.index).to_numpy()
+    holdout_ids = _patient_ids(dataset, unit, holdout.index).to_numpy()
+    scored = set()
+    attacked = dict.fromkeys(protected, 0)
+    for (column, _), (in_train, in_hold) in masks.items():
+        if is_scorable(in_hold):
+            scored.add(column)
+        patients = min(len(pd.unique(train_ids[in_train])), len(pd.unique(holdout_ids[in_hold])))
+        attacked[column] += patients >= SUBGROUP_MIN_PATIENTS
+    return {
+        "fairness_gaps": [c for c in protected if c not in scored],
+        "subgroup_privacy": [c for c in protected if attacked[c] < 2],
+    }
 
 
 def subgroup_privacy_scores(
@@ -765,7 +801,7 @@ def run_privacy_attack_evaluation(
             train,
             holdout,
             list(dataset.protected_columns or []),
-            categorical,
+            dataset.categorical_columns,
             dataset.protected_bins,
         )
         if run_distances
