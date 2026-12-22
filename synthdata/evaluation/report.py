@@ -410,8 +410,10 @@ _HOW_TO_READ = "How to read this"
 
 
 def _fold_if_long(title: str, lines: list) -> list[str]:
-    """Fold a block that holds a table; a one-line note stays in view."""
-    return _fold(title, lines) if len(lines) > 1 else list(lines)
+    """Fold a block that holds a table or a figure. A note that one was not
+    computed or not rendered stays in view."""
+    shows = any(line.lstrip().startswith(("|", "![")) or "](" in line for line in lines)
+    return _fold(title, lines) if shows else list(lines)
 
 
 def _key_columns(table: pd.DataFrame, wanted: tuple) -> pd.DataFrame | None:
@@ -679,7 +681,8 @@ def _glance_section(cfg, dataset, combined, extras, model_names, experiment, pat
             + ". See the end of [Ranking](#2-ranking)."
         )
     lines += [*_fold("Run details: dataset, seeds, rows and models", meta), ""]
-    lines += [f"- {m[2:]}" for m in meta if m.startswith("- **Scored but not ranked**")]
+    unranked_note = [m for m in meta if m.startswith("- **Scored but not ranked**")]
+    lines += [*unranked_note, ""] if unranked_note else []
 
     best, tied = _recommendation(summary)
     if best is None:
@@ -765,8 +768,9 @@ def _glance_section(cfg, dataset, combined, extras, model_names, experiment, pat
             f"**Output checks**: {len(checks) - len(warned)} passed, {len(warned)} "
             "warning(s) (`checks.csv`).",
         ]
-    if cautions:
-        lines += ["", "**Read with care**", "", *_caution_lines(cautions, checks)]
+    warnings = _caution_lines(cautions, checks)
+    if warnings:
+        lines += ["", "**Read with care**", "", *warnings]
     return "\n".join(lines)
 
 
@@ -929,7 +933,7 @@ def _noise_note(kept: pd.DataFrame) -> list:
             + ", ".join(f"`{m}`" for m in untested)
             + " is the same number in every bootstrap draw (no noise model of its own and one "
             "seed replicate per baseline), so its scale was accepted on the order of the two "
-            "baselines alone, however small their gap. Compare the anchors in the file below "
+            "baselines alone, however small their gap. Compare the anchors in `primary_metrics.csv` "
             "before relying on its anchored score.",
         ]
     return lines
@@ -1845,8 +1849,9 @@ def _fairness_section(combined, extras, paths: _Paths, links: _Links, min_cell: 
     lines = [
         "## 6. Fairness",
         "",
-        "Does the synthetic data treat protected groups as the real data does? Lower is better "
-        "for every number below. The first table is the one that counts in the ranking.",
+        "Does the synthetic data treat protected groups as the real data does? For every gap "
+        "and disparity below, lower is better. By default the ranking reads one of them, "
+        "`demographic_parity_gap_error` in the first table.",
         "",
     ]
     how = [
@@ -2054,7 +2059,8 @@ def _data_section(cfg, paths: _Paths, links: _Links) -> str:
             "train rows)._"
         ),
     ]
-    lines[start:] = _fold("Show the imputation figures and reports", lines[start:])
+    if links.plots(paths.dataset_plots / "imputation"):
+        lines[start:] = _fold("Show the imputation figures and reports", lines[start:])
     lines += ["", "### Hyperparameter search", ""]
     lines.append(
         f"Best parameters per model: {links.maybe(paths.generation / 'hpo_best_params.json')}"

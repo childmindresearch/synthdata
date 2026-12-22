@@ -730,9 +730,15 @@ def test_check_warnings_are_grouped_and_their_values_kept(make_config, make_data
             "detail": ["", ""],
         }
     )
-    text = build_evaluation_report(
-        make_config(), make_dataset(), _combined_table(), {"checks": checks}
-    )
+    # Two seeds, so no other warning: the checks alone must open "Read with care".
+    combined = _combined_table()
+    combined = pd.concat([combined, combined.set_axis([f"{m}__rep2" for m in combined.index])])
+    from synthdata.evaluation.combine import summarize_replicates
+
+    extras = {"checks": checks, "ranking_summary": summarize_replicates(combined)}
+    text = build_evaluation_report(make_config(), make_dataset(), combined, extras)
+    assert "Single seed" not in text
+    assert "**Read with care**" in text
     glance = _section(text, "1. At a glance")
     assert "- Check `columns_match` warns on `model_a`, `model_b`." in glance
     assert "`columns_match` on `model_b`: 4 (limit 0)." in glance
