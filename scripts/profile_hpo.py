@@ -301,6 +301,10 @@ def main() -> None:
     finally:
         if sampler is not None:
             sampler.terminate()
+            # Collect its exit status, or it stays behind as a zombie. Not forever:
+            # nvidia-smi can hang in a stalled driver.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                sampler.wait(timeout=10)
     logger.info("Done in %.1f h. Send back: %s", (time.time() - started) / 3600, out)
 
 

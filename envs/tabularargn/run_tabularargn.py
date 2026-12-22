@@ -2,7 +2,8 @@
 
 Runs inside envs/tabularargn (its own environment, see pyproject.toml); called
 by synthdata.generation.tabularargn_backend, which writes the inputs and
-reads the output. It imports nothing from synthdata.
+reads the output. From synthdata it loads one file, ``helper_processes.py``,
+which needs only the standard library.
 
     python run_tabularargn.py --train train.parquet --spec spec.json --out synthetic.parquet
 
@@ -15,10 +16,30 @@ quota).
 """
 
 import argparse
+import importlib.util
 import json
+from pathlib import Path
 
 import pandas as pd
 from mostlyai.engine import TabularARGN
+
+
+def stop_helpers_at_exit() -> None:
+    """Leave no helper process behind (joblib and multiprocessing start one each).
+
+    Loaded by path: the synthdata package itself needs packages this
+    environment does not have. An environment kept outside the repository
+    (``generation.tabularargn.env_dir``) does not find the file and goes on
+    without the cleanup, which must never stop a fit.
+    """
+    path = Path(__file__).resolve().parents[2] / "synthdata" / "helper_processes.py"
+    if not path.is_file():
+        return
+    module_spec = importlib.util.spec_from_file_location("helper_processes", path)
+    assert module_spec is not None and module_spec.loader is not None  # a .py file has both
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    module.register()
 
 
 def main() -> None:
@@ -27,6 +48,7 @@ def main() -> None:
     parser.add_argument("--spec", required=True)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
+    stop_helpers_at_exit()
 
     with open(args.spec, encoding="utf-8") as fh:
         spec = json.load(fh)
