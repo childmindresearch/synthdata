@@ -18,6 +18,7 @@ from synthdata.evaluation.privacy_attacks import (
     domias_scores,
     holdout_distance_scores,
     protected_group_masks,
+    run_privacy_attack_evaluation,
     subgroup_privacy_scores,
     summarize_anonymeter,
 )
@@ -384,6 +385,35 @@ class TestSubgroupPrivacy:
         in_train, in_hold = masks[("sex", "1")]
         assert (train["sex"].to_numpy()[in_train] == 1).all()
         assert in_hold.sum() == (holdout["sex"] == 1).sum()
+
+    def test_an_ordinal_column_gets_one_group_per_level(self, make_dataset):
+        from synthdata.config import PrivacyAttacksConfig
+
+        rng = np.random.default_rng(0)
+        df = pd.DataFrame(
+            {
+                "x": rng.normal(size=400),
+                "bracket": rng.integers(0, 3, 400),
+                "target": rng.integers(0, 2, 400),
+            }
+        )
+        dataset = make_dataset(df=df, ordinal_columns=["bracket"], protected_columns=["bracket"])
+        dataset.train_imputed_df, dataset.test_imputed_df = dataset.train_df, dataset.test_df
+        result = run_privacy_attack_evaluation(
+            {"copy": dataset.train_df},
+            dataset,
+            PrivacyAttacksConfig(),
+            run_anonymeter=False,
+            run_distances=True,
+            seed=0,
+        )
+        groups = result["subgroups"]
+        assert set(zip(groups["column"], groups["group"], strict=True)) == {
+            ("bracket", "0"),
+            ("bracket", "1"),
+            ("bracket", "2"),
+        }
+        assert (groups["distance_mia_auc"] == 1.0).all()
 
     def test_a_copy_of_one_group_opens_a_gap(self, splits):
         train, holdout = splits

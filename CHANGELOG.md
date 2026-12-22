@@ -4,6 +4,19 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.53.0 (2026-12-22)
+
+Ordinal protected columns, such as age brackets, now count in the fairness score. **Results change only for a dataset with a protected column that has an `ordinal_order` in the variable schema, more than two levels and no `data.protected_bins` entry.** For such a dataset, evaluate the experiment again to get the corrected fairness scores and ranks; the synthetic data does not change, so no new experiment id is needed. Do not compare its fairness scores or overall ranks with those of earlier versions. Everything else gives the same numbers, and the golden references do not need re-recording: the fixture's protected columns are a nominal one and a binned one.
+
+### Fixed
+
+- **The holdout fairness gaps and the per-group privacy scores left out ordinal protected columns.** Only nominal columns were passed on as having groups, so an ordinal column, stored as integer codes, was taken for a numeric column without bins. `demographic_parity_gap_error` is a primary metric, so the fairness score and the overall ranking ignored the column, and only a log line said so. Each level with at least 5% of the train rows is now a group, as it already was in SynthEval's own gap metrics. The classifiers still read the column as ordered. `fairness_gaps_by_group.csv`, `privacy_subgroups.csv` and `privacy_subgroups_detail.csv` gain the rows of these groups, named by the column's codes (the `ordinal_order` counted from 0).
+- A config that worked around this with `data.protected_bins` on the codes keeps its groups and its scores.
+
+### Added
+
+- **A protected column that cannot be used is a warning in the report.** Two new rows in `checks.csv`, listed under "Read with care", name the protected columns that have no scored group: `fairness_gaps_cover_protected_columns` and `subgroup_privacy_covers_protected_columns`. They appear only as warnings, for example when every level of a column holds under 5% of the rows, or when one of the two values of a yes/no column does (no per-group privacy gap then). With `--strict-checks`, such a run now ends with an error, as for any warning.
+
 ## 0.52.5 (2026-12-22)
 
 For people working on the code with Claude Code. Nothing in the pipeline changes: no config key, output file, metric value or rank moves, and no new experiment id or golden re-record is needed.

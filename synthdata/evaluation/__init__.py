@@ -574,6 +574,9 @@ def run_evaluation(
             seed=cfg.seed,
             baselines=list(eval_cfg.baselines),
             sizes=dataset_sizes,
+            uncovered_protected=custom_eval.find_uncovered_protected_columns(
+                dataset, eval_cfg.custom, eval_cfg.privacy_attacks
+            ),
         )
         if eval_cfg.dependency_rules:
             from synthdata.dependencies import evaluate_rules

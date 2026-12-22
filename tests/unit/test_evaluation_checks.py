@@ -213,3 +213,20 @@ def test_a_type_no_evaluator_scored_has_no_baseline_check():
     rows = pd.DataFrame(_baseline_checks(combined, ["train_copy", "marginals"]))
     assert "train_copy_has_the_lowest_privacy" not in set(rows["check"])
     assert (rows["status"] == "pass").all()
+
+
+def test_a_protected_column_no_metric_covers_is_a_named_warning(dataset):
+    table = run_output_checks(
+        dataset,
+        {},
+        pd.DataFrame(),
+        True,
+        uncovered_protected={"fairness_gaps": ["bracket"], "subgroup_privacy": ["bracket"]},
+    )
+    for check in (
+        "fairness_gaps_cover_protected_columns",
+        "subgroup_privacy_covers_protected_columns",
+    ):
+        assert _status(table, check, "every dataset") == "warn"
+    assert table["detail"].str.contains("bracket").all()
+    assert run_output_checks(dataset, {}, pd.DataFrame(), True, uncovered_protected={}).empty

@@ -21,6 +21,8 @@ import numpy as np
 import pandas as pd
 
 from synthdata.evaluation.baselines import is_baseline
+from synthdata.evaluation.fairness_gaps import MIN_GROUP_ROWS
+from synthdata.evaluation.privacy_attacks import SUBGROUP_MIN_PATIENTS
 from synthdata.evaluation.sizes import unranked_models
 from synthdata.utils import get_logger, split_replicate_name
 
@@ -423,6 +425,48 @@ def _real_reference_size_check(sizes: pd.DataFrame | None, train: pd.DataFrame |
     ]
 
 
+#: What a protected column needs to be covered by each metric.
+_COVERAGE_NEEDS = {
+    "fairness_gaps": (
+        "fairness_gaps_cover_protected_columns",
+        "the holdout fairness gaps (a primary fairness metric)",
+        f"one group with at least 5% of the train rows and {MIN_GROUP_ROWS} holdout rows, "
+        f"and {MIN_GROUP_ROWS} holdout rows outside it",
+    ),
+    "subgroup_privacy": (
+        "subgroup_privacy_covers_protected_columns",
+        "the privacy gaps between protected groups",
+        f"two groups with at least 5% of the train rows and {SUBGROUP_MIN_PATIENTS} patients "
+        "in train and in test",
+    ),
+}
+
+
+def _protected_column_checks(uncovered: dict | None) -> list:
+    """One warning per metric that has no score for some protected column.
+
+    Without it the metric averages over the columns that are left, and
+    nothing in the results says that one is missing. No row otherwise.
+    """
+    rows = []
+    for metric, columns in (uncovered or {}).items():
+        check, name, needs = _COVERAGE_NEEDS[metric]
+        rows.append(
+            _row(
+                check,
+                "every dataset",
+                False,
+                len(columns),
+                0,
+                f"{name} leave out {columns}: each needs {needs}. If such a "
+                "column has several sparse groups, merge them (data.protected_bins for a numeric "
+                "or ordinal column, the source table for a nominal one); one with a single large "
+                "group cannot be covered by this metric",
+            )
+        )
+    return rows
+
+
 def run_output_checks(
     dataset,
     synthetic_datasets: dict[str, pd.DataFrame],
@@ -432,6 +476,7 @@ def run_output_checks(
     seed: int = 0,
     baselines: list | None = None,
     sizes: pd.DataFrame | None = None,
+    uncovered_protected: dict | None = None,
 ) -> pd.DataFrame:
     """Run every check; return one row per (check, model).
 
@@ -439,6 +484,8 @@ def run_output_checks(
     ``sizes`` (see :func:`_size_checks`) the row-count rows.
     ``baselines`` (``evaluation.baselines``) lets a baseline check that
     cannot run be reported instead of skipped (:func:`_baseline_checks`).
+    ``uncovered_protected`` (``custom_eval.find_uncovered_protected_columns``)
+    adds the :func:`_protected_column_checks` rows.
     """
     train, holdout = dataset.train_imputed_df, dataset.test_imputed_df
     rows = []
@@ -474,6 +521,7 @@ def run_output_checks(
             rows.append(_row("data_checks_ran", name, False, np.nan, np.nan, str(exc)))
     rows += _size_checks(sizes)
     rows += _real_reference_size_check(sizes, train)
+    rows += _protected_column_checks(uncovered_protected)
     if not combined.empty:
         rows += _baseline_checks(combined, baselines)
     table = pd.DataFrame(rows, columns=COLUMNS)

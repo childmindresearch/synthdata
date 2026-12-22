@@ -37,6 +37,7 @@ from synthdata.evaluation.privacy_attacks import (
     HOLDOUT_DISTANCE_NAME,
     protected_group_masks,
     run_privacy_attack_evaluation,
+    uncovered_protected_columns,
 )
 from synthdata.evaluation.sizes import size_matched_real_rows
 from synthdata.evaluation.tstr import TSTRScores, _label_codes, target_classes, tstr_scores
@@ -524,7 +525,9 @@ def run_fairness_gap_evaluation(
             train_df,
             test_df,
             list(dataset.protected_columns),
-            list(dataset.nominal_columns),
+            # Ordinal columns too: their levels are groups. The classifiers
+            # below still get the nominal ones only and read ordinals as ordered.
+            dataset.categorical_columns,
             dataset.protected_bins,
         ).items()
     }
@@ -561,6 +564,35 @@ def run_fairness_gap_evaluation(
         label="fairness gaps",
     )
     return run.results
+
+
+def find_uncovered_protected_columns(dataset: Dataset, selection_cfg, attacks_cfg) -> dict:
+    """``{metric: [protected columns it has no score for]}`` for the selected ones of
+    the fairness gaps and the subgroup privacy gap (see
+    :func:`synthdata.evaluation.privacy_attacks.uncovered_protected_columns`).
+
+    A metric that is not selected, or that this dataset cannot have at all
+    (no test split, a continuous target), is not listed.
+    """
+    if (
+        not dataset.protected_columns
+        or dataset.test_imputed_df is None
+        or dataset.test_imputed_df.empty
+    ):
+        return {}
+    applies = {
+        "fairness_gaps": _selected(selection_cfg, FAIRNESS_GAPS_NAME)
+        and dataset.target_is_categorical,
+        "subgroup_privacy": _selected(selection_cfg, HOLDOUT_DISTANCE_NAME),
+    }
+    if not any(applies.values()):
+        return {}
+    try:
+        found = uncovered_protected_columns(dataset, attacks_cfg.unit)
+    except Exception as exc:  # noqa: BLE001 -- a check must never stop the evaluation
+        logger.warning("[custom] could not check the protected columns' groups: %s", exc)
+        return {}
+    return {metric: columns for metric, columns in found.items() if applies[metric] and columns}
 
 
 def build_tstr_table(tstr_result: dict) -> pd.DataFrame:

@@ -301,6 +301,8 @@ A column can be both a quasi-identifier and protected, or sensitive and protecte
 
 A numeric protected column, such as age or birth year, has no groups of its own: give it bin edges in `protected_bins`, for example `protected_bins: {age: [0, 18, 30, 45, 60, 200]}`. Each bin includes its upper edge (the first bin also its lower edge), so these edges give the groups 0-18, 19-30, 31-45, 46-60 and 61-200; a value outside every bin belongs to no group. The fairness gap metrics and log disparity both use these bins. A numeric protected column with more than two values and no bins stops the run when the data is loaded, with a message naming the column, so a long run does not finish without its fairness metrics. Give it bins, declare it categorical in the variable schema if its values are already groups, or remove it from `protected_columns`.
 
+A categorical protected column needs no bins, whether or not it has an `ordinal_order`: each level holding at least 5% of the train rows is a group. To merge levels of an ordinal column, such as sparse age brackets, give `protected_bins` edges on its codes, which count the `ordinal_order` from 0: `{age_bracket: [0, 2, 4, 9]}` gives the groups 0-2, 3-4 and 5-9. In the output files an ordinal column's groups are named by these codes. A protected column whose groups are all too small to score is a warning in the report (see [Output checks](#output-checks)).
+
 Only Anonymeter reads the quasi-identifiers. synthcity and SynthEval have no quasi-identifier setting: their attribute attacks assume the attacker knows every other column and have no holdout control, so treat them as a worst-case screen and Anonymeter inference as the evidence for your declared threat model. The full table is in [verification.md, Column roles](verification.md#column-roles).
 
 ### The patient-level split
@@ -716,6 +718,8 @@ Every evaluation also checks that its output looks the way it must, and writes t
 | `class_shares_match_train` | A class's share differs from train by more than 2 points (only with `generation.match_class_prior`). |
 | `screen_missing_classes`, `screen_category_coverage`, `screen_protected_coverage`, `screen_protected_share_gap`, `screen_dcr_closer_to_train` | The final dataset fails the HPO screen of that name (`generation.hpo.constraints`), measured with train as the fitted data and the holdout as the unseen rows. Reported whether or not the search enforced the screens. |
 | `rows_match_reference` | A dataset was supplied with another number of rows than the reference (`generation.n_samples`): it was scored on a subsample, or its size-dependent metrics are not comparable (see [Dataset size](#dataset-size)). Also when the train-copy baseline is smaller than the reference. |
+| `fairness_gaps_cover_protected_columns` | The holdout fairness gaps have no score for some protected column, so the fairness score says nothing about it. A column needs one group with at least 5% of the train rows and 30 holdout rows, and 30 holdout rows outside that group. The row appears only as a warning. |
+| `subgroup_privacy_covers_protected_columns` | The same for the privacy gap between groups: a column needs two groups with at least 5% of the train rows and 10 patients in train and in test. |
 | `train_copy_has_the_lowest_privacy` | Some model scores lower on privacy than the copy of the real rows. |
 | `train_copy_beats_marginals_on_fidelity`, `..._on_utility`, `..._on_tstr` | The copy of the real rows does not beat independently sampled columns on fidelity, utility or holdout TSTR. |
 

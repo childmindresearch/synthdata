@@ -100,6 +100,12 @@ def balanced_accuracy_interval(
     return float(low), float(high)
 
 
+def is_scorable(mask: np.ndarray) -> bool:
+    """Whether a group and everyone else both have ``MIN_GROUP_ROWS`` scored rows."""
+    mask = np.asarray(mask, dtype=bool)
+    return bool(min(mask.sum(), (~mask).sum()) >= MIN_GROUP_ROWS)
+
+
 def group_gaps(y_true: np.ndarray, y_pred: np.ndarray, masks: dict, n_classes: int) -> pd.DataFrame:
     """Signed gaps (group minus rest) per class one-vs-rest and protected group.
 
@@ -117,7 +123,7 @@ def group_gaps(y_true: np.ndarray, y_pred: np.ndarray, masks: dict, n_classes: i
     rows = []
     for (column, group), mask in masks.items():
         mask = np.asarray(mask, dtype=bool)
-        if mask.sum() < MIN_GROUP_ROWS or (~mask).sum() < MIN_GROUP_ROWS:
+        if not is_scorable(mask):
             continue
         for cls in range(n_classes):
             truth = (y_true == cls).astype(int)

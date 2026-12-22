@@ -147,3 +147,131 @@ def test_the_real_trained_classifier_gets_as_many_rows_as_the_synthetic_one(
         )
     assert [len(f) for f in seen] == [140, len(train), len(train), len(train)]
     assert set(seen[0].index) < set(train.index)
+
+
+class TestOrdinalProtectedColumn:
+    """An ordinal protected column is stored as integer codes; its levels are groups."""
+
+    BRACKETS = 4
+
+    @pytest.fixture
+    def dataset(self, make_dataset):
+        rng = np.random.default_rng(0)
+        n = 1200
+        df = pd.DataFrame(
+            {
+                "x": rng.normal(size=n),
+                "bracket": rng.integers(0, self.BRACKETS, n),
+                "sex": rng.integers(0, 2, n),
+            }
+        )
+        logit = 2 * df["x"] + 1.2 * (df["bracket"] - 1.5)
+        df["target"] = (rng.random(n) < 1 / (1 + np.exp(-logit))).astype(int)
+        dataset = make_dataset(
+            df=df,
+            nominal_columns=["sex"],
+            ordinal_columns=["bracket"],
+            protected_columns=["sex", "bracket"],
+        )
+        dataset.train_imputed_df, dataset.test_imputed_df = dataset.train_df, dataset.test_df
+        return dataset
+
+    @staticmethod
+    def _gaps(dataset, synthetic=None):
+        from synthdata.config import FrameworkSelectionConfig
+        from synthdata.evaluation import custom_eval
+
+        synthetic = dataset.train_imputed_df if synthetic is None else synthetic
+        return custom_eval.run_fairness_gap_evaluation(
+            {"m": synthetic}, dataset, FrameworkSelectionConfig(), 0
+        )["m"]
+
+    def test_every_level_is_a_group(self, dataset):
+        gaps = self._gaps(dataset).gaps
+        groups = set(zip(gaps["column"], gaps["group"], strict=True))
+        assert groups == {("sex", "0"), ("sex", "1")} | {
+            ("bracket", str(level)) for level in range(self.BRACKETS)
+        }
+
+    def test_gaps_equal_those_of_a_column_binned_level_by_level(self, dataset):
+        # The workaround before the fix: one bin per code. Same groups, same scores.
+        by_level = self._gaps(dataset)
+        dataset.protected_bins = {"bracket": [-0.5, 0.5, 1.5, 2.5, 3.5]}
+        binned = self._gaps(dataset)
+        assert len(binned.gaps) == len(by_level.gaps)
+        assert binned.errors == pytest.approx(by_level.errors)
+
+    def test_erasing_the_disparity_between_levels_raises_the_error(self, dataset):
+        train = dataset.train_imputed_df
+        erased = train.assign(
+            bracket=np.random.default_rng(1).permutation(train["bracket"].to_numpy())
+        )
+        kept = self._gaps(dataset).errors["demographic_parity_gap_error"]
+        assert self._gaps(dataset, erased).errors["demographic_parity_gap_error"] > kept + 0.05
+
+    def test_the_classifier_still_reads_the_column_as_ordered(self, dataset, monkeypatch):
+        from synthdata.evaluation import custom_eval
+
+        seen = []
+        real_fit = custom_eval.real_holdout_predictions
+
+        def record(fit_df, test_df, target, nominal_columns, *args, **kwargs):
+            seen.append(list(nominal_columns))
+            return real_fit(fit_df, test_df, target, nominal_columns, *args, **kwargs)
+
+        monkeypatch.setattr(custom_eval, "real_holdout_predictions", record)
+        self._gaps(dataset)
+        assert seen == [["sex"]]
+
+
+class TestUncoveredProtectedColumns:
+    @staticmethod
+    def _find(make_dataset, n=1000, selection=None, **columns):
+        from synthdata.config import FrameworkSelectionConfig, PrivacyAttacksConfig
+        from synthdata.evaluation import custom_eval
+
+        df = pd.DataFrame({"x": np.arange(n) % 7, **columns, "target": np.arange(n) % 2})
+        dataset = make_dataset(
+            df=df, nominal_columns=list(columns), protected_columns=list(columns)
+        )
+        dataset.train_imputed_df, dataset.test_imputed_df = dataset.train_df, dataset.test_df
+        return custom_eval.find_uncovered_protected_columns(
+            dataset, selection or FrameworkSelectionConfig(), PrivacyAttacksConfig()
+        )
+
+    def test_a_usable_column_is_not_listed(self, make_dataset):
+        assert self._find(make_dataset, site=np.arange(1000) // 5 % 3) == {}
+
+    def test_columns_without_usable_groups_are_listed(self, make_dataset):
+        found = self._find(
+            make_dataset,
+            site=np.arange(1000) // 5 % 3,
+            many=np.arange(1000) % 40,  # every level holds 2.5% of the rows
+            constant=np.zeros(1000, dtype=int),  # one group and nobody to compare it with
+        )
+        assert found == {
+            "fairness_gaps": ["many", "constant"],
+            "subgroup_privacy": ["many", "constant"],
+        }
+
+    def test_the_two_metrics_have_their_own_minimum(self, make_dataset):
+        # 60 holdout rows in three groups of about 20: enough patients for an
+        # AUC (10), too few rows for a gap (30).
+        found = self._find(make_dataset, n=200, site=np.arange(200) // 5 % 3)
+        assert found == {"fairness_gaps": ["site"]}
+
+    def test_an_unselected_metric_is_not_reported(self, make_dataset):
+        from synthdata.config import FrameworkSelectionConfig
+
+        found = self._find(
+            make_dataset,
+            selection=FrameworkSelectionConfig(metrics=["fairness_gaps"]),
+            many=np.arange(1000) % 40,
+        )
+        assert found == {"fairness_gaps": ["many"]}
+
+    def test_a_lopsided_two_valued_column_has_a_fairness_gap_but_no_privacy_gap(self, make_dataset):
+        # 4% of the rows: too few for a group of its own, enough (over 30
+        # holdout rows) to be the rest the other value is compared with.
+        found = self._find(make_dataset, n=4000, flag=(np.arange(4000) // 7 % 25 == 0).astype(int))
+        assert found == {"subgroup_privacy": ["flag"]}
