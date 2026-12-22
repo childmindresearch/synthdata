@@ -22,6 +22,7 @@ import atexit
 import contextlib
 import os
 import sys
+import threading
 import time
 
 #: Modules that hold a ``_resource_tracker``. loky's is in a copy inside joblib.
@@ -35,6 +36,22 @@ _TRACKER_MODULES = (
 #: shares its pipe is gone, normally within milliseconds; a worker that is
 #: still running must not hold up the end of this process.
 STOP_TIMEOUT_SECONDS = 5.0
+
+#: Name multiprocessing gives the background thread of a queue (loky's too).
+_QUEUE_THREAD_NAME = "QueueFeederThread"
+
+
+def _join_queue_threads(timeout: float) -> None:
+    """Wait for the background threads of closed queues to end.
+
+    As its last act such a thread may release a semaphore and report that to
+    the tracker. If the tracker were already gone, the report would start a new
+    one. Python does not wait for these threads itself, as they are daemons.
+    """
+    deadline = time.monotonic() + timeout
+    for thread in threading.enumerate():
+        if thread.name == _QUEUE_THREAD_NAME:
+            thread.join(max(0.0, deadline - time.monotonic()))
 
 
 def _stop_tracker(tracker, timeout: float) -> bool:
@@ -68,6 +85,8 @@ def stop_resource_trackers(timeout: float = STOP_TIMEOUT_SECONDS) -> None:
     if (util := sys.modules.get("multiprocessing.util")) is not None:
         with contextlib.suppress(Exception):
             util._exit_function()
+    with contextlib.suppress(Exception):
+        _join_queue_threads(timeout)
     for name in _TRACKER_MODULES:
         tracker = getattr(sys.modules.get(name), "_resource_tracker", None)
         with contextlib.suppress(Exception):  # never turn a finished run into a failed one
