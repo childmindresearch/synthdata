@@ -6,7 +6,7 @@ Each entry says what a user sees change, which config keys or output files are n
 
 ## 0.55.0 (2026-12-22)
 
-`report.md` is easier to digest. No metric, score, rank, config key or output file changes, so no new experiment id or golden re-record is needed. Run `synthdata-plot` on a finished run to rewrite its report; the earlier one moves to `superseded/`.
+`report.md` and the README are easier to digest. No metric, score, rank, config key or output file changes, so no new experiment id or golden re-record is needed. Run `synthdata-plot` on a finished run to rewrite its report; the earlier one moves to `superseded/`.
 
 ### Changed
 
@@ -15,6 +15,9 @@ Each entry says what a user sees change, which config keys or output files are n
 - "At a glance" compares the recommended model, the models tied with it and the two baselines in one table, and groups the output-check warnings by check. Run details are collapsed.
 - The holdout TSTR table shows the main scores first; per-class scores, TSTS and the transfer gap are one click away.
 
+- **The README is reorganized to be easier to scan.** It opens with a diagram and a table of where to find things, and uses short sections and tables in place of long paragraphs. Details of each stage are linked in the user manual. The notes on older and exploratory code moved to `docs/legacy.md`.
+- **The README summarizes the privacy attacks**, and the metrics guide has a new section on how each Anonymeter attack works: what it assumes, when it succeeds and how the risk is computed against the holdout.
+
 ### Added
 
 - The privacy section explains what each Anonymeter attack assumes, does and counts as success.
@@ -22,6 +25,9 @@ Each entry says what a user sees change, which config keys or output files are n
 ## 0.54.0 (2026-12-22)
 
 The plots are easier to read, and a new figure shows which features predictive models rely on. No metric value changes. No score or rank changes either, unless `evaluation.primary_metrics` lists one of the `priv_loss_*` metrics, which no shipped config does (see Fixed). A new experiment id or golden re-record is not needed. To redraw the plots of a finished run, run `synthdata-plot` on it; the earlier figures move to `superseded/`. Run `uv sync` first: there is one new dependency, `adjustText`, which keeps the model names on a plot from covering each other.
+
+- **The README is reorganized to be easier to scan.** It opens with a diagram and a table of where to find things, and uses short sections and tables in place of long paragraphs. Details of each stage are linked in the user manual. The notes on older and exploratory code moved to `docs/legacy.md`.
+- **The README summarizes the privacy attacks**, and the metrics guide has a new section on how each Anonymeter attack works: what it assumes, when it succeeds and how the risk is computed against the holdout.
 
 ### Added
 
@@ -54,6 +60,10 @@ A finished run no longer leaves defunct ("zombie") processes behind in a contain
 - `scripts/profile_hpo.py` waits for the `nvidia-smi` it stops, which had left one zombie per run.
 
 Two cases still need an init process in the container (`docker run --init` or `podman run --init`): a run started with `--detach` leaves one entry, its own, and a process that is killed cannot clean up. A TabularARGN environment kept outside the repository (`generation.tabularargn.env_dir`) also goes without the cleanup. The user manual's troubleshooting table says so.
+
+### Fixed
+
+- The user manual and the metrics guide now describe Anonymeter's risk as measured against the attack on the holdout, and the manual says that linkability links the quasi-identifiers to every other column, as the code does.
 
 ## 0.53.0 (2026-12-22)
 
