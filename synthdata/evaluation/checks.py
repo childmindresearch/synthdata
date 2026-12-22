@@ -57,8 +57,17 @@ def _row_hashes(frame: pd.DataFrame, columns: list) -> pd.Series:
 
 
 def _dataset_checks(
-    name, synthetic, train, holdout, dataset, match_class_prior, learned=None
+    name,
+    synthetic,
+    train,
+    holdout,
+    dataset,
+    match_class_prior,
+    learned=None,
+    learned_failure=None,
 ) -> list:
+    from synthdata.generation.dp_backend import is_dp_model
+
     rows = []
     columns = list(train.columns)
     missing = [c for c in columns if c not in synthetic.columns]
@@ -136,6 +145,21 @@ def _dataset_checks(
     )
 
     if match_class_prior and dataset.target_is_categorical:
+        if learned_failure is not None and is_dp_model(split_replicate_name(name)[0]):
+            # Not compared with the train split instead: that would warn about
+            # a model that learned its rows well (docs/verification.md, "mst, aim").
+            rows.append(
+                _row(
+                    "class_shares_match_train",
+                    name,
+                    False,
+                    np.nan,
+                    MAX_CLASS_SHARE_GAP,
+                    "check could not run: the class shares of the rows the model learns from "
+                    f"could not be worked out ({learned_failure}; see the log)",
+                )
+            )
+            return rows
         target = dataset.target_column
         expected = train[target].value_counts(normalize=True)
         detail = "largest gap between a class's train and synthetic share"
@@ -498,6 +522,7 @@ def run_output_checks(
     sizes: pd.DataFrame | None = None,
     uncovered_protected: dict | None = None,
     learned_population=None,
+    learned_population_failure: str | None = None,
 ) -> pd.DataFrame:
     """Run every check; return one row per (check, model).
 
@@ -510,6 +535,8 @@ def run_output_checks(
     ``learned_population`` (``dp_backend.learned_population``) gives the class
     shares the DP models are compared with when they learn from a bounded
     number of rows per patient; every other model is compared with train.
+    ``learned_population_failure`` says why it could not be worked out: each
+    DP dataset then gets a ``warn`` row instead of a comparison.
     """
     train, holdout = dataset.train_imputed_df, dataset.test_imputed_df
     rows = []
@@ -538,7 +565,14 @@ def run_output_checks(
             continue
         try:
             rows += _dataset_checks(
-                name, synthetic, train, holdout, dataset, match_class_prior, learned_population
+                name,
+                synthetic,
+                train,
+                holdout,
+                dataset,
+                match_class_prior,
+                learned_population,
+                learned_population_failure,
             )
             if screen_fn is not None:
                 rows += _screen_rows(name, synthetic, screen_fn)

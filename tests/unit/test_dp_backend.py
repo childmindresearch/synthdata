@@ -408,3 +408,28 @@ def test_learned_population_follows_the_record_not_an_edited_config(clinic):
     assert again.max_rows_per_patient == 1
     assert again.rows_used == generated.rows_used
     assert sorted(again.models) == sorted(names)
+
+
+def test_a_failure_to_work_out_the_learned_population_is_returned_not_raised(clinic, caplog):
+    """Here on an unreadable record; the stages' own reads of that file still stop on it."""
+    cfg, dataset = clinic
+    folder = Path(cfg.generation.output_dir)
+    folder.mkdir(parents=True)
+    (folder / record.RECORD_FILE).write_text("{ cut off")
+    with pytest.raises(ValueError):
+        dp_backend.learned_population(cfg, dataset)
+
+    with caplog.at_level("WARNING"):
+        learned, failure = dp_backend.learned_population_or_failure(cfg, dataset)
+
+    assert learned is None
+    assert failure == "JSONDecodeError"
+    assert "could not work out which rows" in caplog.text
+
+
+def test_dp_models_are_known_by_name(clinic):
+    dp = clinic[0].generation.dp
+    dp.mechanisms, dp.epsilons = ["mst", "aim"], [0.5, 1.0, 10.0, 1e-5]
+    assert all(dp_backend.is_dp_model(name) for name in dp.model_names())
+    for other in ("ctgan", "ctgan_hpo", "aim", "my_mst_eps1", "baseline_marginals"):
+        assert not dp_backend.is_dp_model(other)

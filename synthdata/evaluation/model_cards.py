@@ -198,10 +198,18 @@ def _details(
             "not checked.",
         ]
     else:
-        from synthdata.generation.dp_backend import learned_population
+        from synthdata.generation.dp_backend import is_dp_model, learned_population_or_failure
 
         bound = ""
-        learned = learned_population(cfg, dataset)
+        learned = failure = None
+        if is_dp_model(model):
+            learned, failure = learned_population_or_failure(cfg, dataset)
+        if failure is not None:
+            bound = (
+                " Whether only some of each patient's rows were used "
+                "(`generation.dp.max_rows_per_patient`) could not be worked out "
+                f"({failure}; see the log)."
+            )
         if learned is not None and model in learned.models:
             bound = (
                 f" At most {learned.max_rows_per_patient} row(s) per patient were used, so "

@@ -88,6 +88,20 @@ def test_card_of_a_dp_model_says_which_rows_it_learned_from(mocker):
     assert "per patient" not in trained_on("ctgan", 4000)
 
 
+def test_card_of_a_dp_model_says_when_its_rows_are_unknown(mocker):
+    mocker.patch(
+        "synthdata.generation.dp_backend.learned_population", side_effect=KeyError("patient 17")
+    )
+    models = ["mst_eps1", "ctgan"]
+    dataset = SimpleNamespace(
+        name="toy", version="1", target_column="y", train_df=pd.DataFrame({"a": range(10)})
+    )
+    card, other = (build_model_card(m, Config(), dataset, _combined(models), {}) for m in models)
+    assert "could not be worked out (KeyError; see the log)" in card
+    assert "patient 17" not in card
+    assert "could not be worked out" not in other
+
+
 def test_card_says_when_the_search_found_no_passing_trial():
     models = ["ctgan_hpo__rep1", "baseline_marginals", "baseline_train_copy"]
     dataset = SimpleNamespace(name="toy", version=None, target_column="y", train_df=pd.DataFrame())

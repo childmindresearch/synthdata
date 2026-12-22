@@ -102,6 +102,35 @@ class TestBuildEvaluationReport:
             assert ("uses the shares these models learn from" in section) is held
             assert ("those of the rows it learns from" in section) is held
 
+    def test_the_report_says_when_the_dp_models_rows_are_unknown(
+        self, make_config, make_dataset, mocker
+    ):
+        mocker.patch(
+            "synthdata.generation.dp_backend.learned_population",
+            side_effect=KeyError("patient 17"),
+        )
+        cfg, dataset, table = make_config(), make_dataset(), _combined_table()
+        # No DP model was scored: the failure concerns nothing in this report.
+        assert "could not be worked out" not in build_evaluation_report(cfg, dataset, table, {})
+
+        table.index = ["mst_eps1__rep2", "ctgan"]
+        text = build_evaluation_report(cfg, dataset, table, {})
+        note = next(line for line in text.splitlines() if "could not be worked out" in line)
+        assert note in _section(text, "3. Fidelity")
+        assert "`mst_eps1` may have used only some" in note
+        assert "KeyError" in note and "ctgan" not in note
+        # The report can be shared; an error's text can quote a patient.
+        assert "patient 17" not in text
+
+        columns = ["check", "model", "status", "value", "limit", "detail"]
+        rows = [
+            ["class_shares_match_train", "mst_eps1__rep2", "warn", float("nan"), 0.02, "no"],
+            ["class_shares_match_train", "ctgan", "warn", 0.1, 0.02, "gap"],
+        ]
+        checks = pd.DataFrame(rows, columns=columns)
+        text = build_evaluation_report(cfg, dataset, table, {"checks": checks})
+        assert "class shares of `mst_eps1__rep2` were not compared" in text
+
     def test_the_report_does_not_show_how_few_rows_the_dp_models_left_out(self):
         from synthdata.evaluation.report import _learned_population_lines
         from synthdata.generation.dp_backend import LearnedPopulation

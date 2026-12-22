@@ -38,6 +38,7 @@ count; it is an evaluation input and is not released.
 
 import dataclasses
 import hashlib
+import re
 from pathlib import Path
 
 import numpy as np
@@ -180,6 +181,36 @@ def learned_population(cfg, dataset: Dataset) -> LearnedPopulation | None:
         class_shares=shares,
         class_share_gap=gap,
     )
+
+
+def is_dp_model(name: str) -> bool:
+    """Whether a model's name is one ``generation.dp`` gives (``config.model_names``).
+
+    For when neither the generation record nor the config can be relied on.
+    """
+    return re.match(r"(mst|aim)_eps\d", name) is not None
+
+
+def learned_population_or_failure(
+    cfg, dataset: Dataset
+) -> tuple[LearnedPopulation | None, str | None]:
+    """:func:`learned_population`, or None and what went wrong; it never raises.
+
+    For the evaluation's checks, report and model cards, which must not stop
+    on it. A caller that gets a failure says so for the DP models
+    (:func:`is_dp_model`) instead of treating them like the others. The
+    failure is only the error's type: those files can be shared, and an
+    error's text can quote a patient identifier. The log has the text.
+    """
+    try:
+        return learned_population(cfg, dataset), None
+    except Exception as exc:  # noqa: BLE001 -- a check or a note must never stop the evaluation
+        logger.warning(
+            "[dp] could not work out which rows the differentially private models learn from: %s: %s",
+            type(exc).__name__,
+            exc,
+        )
+        return None, type(exc).__name__
 
 
 def domain_path(cfg) -> str | None:

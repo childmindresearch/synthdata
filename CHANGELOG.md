@@ -10,7 +10,7 @@ The class-share check no longer warns about differentially private models for le
 
 ### Fixed
 
-- **`class_shares_match_train` compared MST and AIM with the wrong class shares.** They learn from at most `generation.dp.max_rows_per_patient` rows of each patient, so patients with many rows count for less and the class shares differ from the train split's. The check compared them with the train split all the same and warned about nearly every one of these datasets. It now compares them with the expected class shares of the rows they learn from; the `detail` column says so. A model that misses those shares by more than 2 points still warns. All other models are compared with the train split as before.
+- **`class_shares_match_train` compared MST and AIM with the wrong class shares.** They learn from at most `generation.dp.max_rows_per_patient` rows of each patient, so patients with many rows count for less and the class shares differ from the train split's. The check compared them with the train split all the same and warned about nearly every one of these datasets. It now compares them with the expected class shares of the rows they learn from; the `detail` column says so. A model that misses those shares by more than 2 points still warns. If the shares cannot be worked out, the evaluation goes on: these datasets get a warning that the check could not run, and the report and the model cards say so. All other models are compared with the train split as before.
 
 ### Added
 

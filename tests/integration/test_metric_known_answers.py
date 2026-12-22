@@ -285,3 +285,22 @@ def test_without_equalising_the_larger_dataset_scores_on_its_size(oversize_runs,
     assert table.set_index("model").loc["whole_train", "rows_scored"] == train_size
     checks = extras["checks"].set_index(["check", "model"])["status"]
     assert checks[("rows_match_reference", "whole_train")] == "warn"
+
+
+@after_run("imputed")
+def dp_rows_unknown(run) -> dict:
+    return run_planted_case(run, "dp_rows_unknown")
+
+
+def test_an_evaluation_finishes_when_the_dp_models_rows_are_unknown(dp_rows_unknown):
+    """A check or a note that fails is reported; it never stops the evaluation."""
+    checks = dp_rows_unknown["checks"]
+    rows = checks[checks["check"] == "class_shares_match_train"].set_index("model")
+    assert rows.loc["mst_eps1", "status"] == "warn"
+    assert "check could not run" in rows.loc["mst_eps1", "detail"]
+    # The same rows under another name are compared with the train split.
+    assert pd.notna(rows.loc["copy", "value"])
+    for page in ("report", "card"):
+        assert "could not be worked out" in dp_rows_unknown[page], page
+        assert "patient 17" not in dp_rows_unknown[page], page
+    assert not checks["detail"].astype(str).str.contains("patient 17").any()
