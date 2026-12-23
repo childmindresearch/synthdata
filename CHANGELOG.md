@@ -4,6 +4,14 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.59.2 (2026-12-23)
+
+A clear message for an imputer that cannot run. No result, config key or output file changes, and no new experiment id or golden re-record is needed.
+
+### Fixed
+
+- **`imputation.method: tabimpute` now says that it does not work**, instead of failing with a missing-module error during imputation. The latest `tabimpute` (0.0.4) needs `tabpfn` 6.0.0, and the TabPFN generators need a newer version. `synthdata-run` stops before it starts when the impute stage is selected, and `synthdata-impute` stops with the same message; use `miceforest`, the default. Configs that name `tabimpute` still load, so finished experiments stay readable, and `--stages generate evaluate` still continues one from its imputed data. The manual, the shipped configs and docs/verification.md say so too.
+
 ## 0.59.1 (2026-12-23)
 
 Rare cases around the training limit of 0.57.0, and DDPM on the CPU of a machine with a GPU. No metric value, score, rank or config key changes, and no new experiment id or golden re-record is needed.

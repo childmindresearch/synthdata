@@ -412,7 +412,8 @@ class ImputationConfig:
     #: "missforest" (iterative random-forest imputation; fills conditional
     #: means, which shrink toward the middle and the mode), "simple"
     #: (median for continuous columns, most frequent value for categorical
-    #: ones; fast, used by CI), "tabimpute" (TabPFN-based) or "refidiff"
+    #: ones; fast, used by CI), "tabimpute" (TabPFN-based; does not work with
+    #: the installed TabPFN version, so a run with it stops) or "refidiff"
     #: (predictive+diffusion hybrid -- see synthdata/imputation/refidiff_backend.py).
     #: Every method is fitted twice: on train minus tuning for HPO, then on
     #: all of train for the final models and the holdout.

@@ -339,7 +339,7 @@ Most generators cannot handle missing values, so `synthdata-impute` fills them. 
 | `miceforest` (default) | MICE with LightGBM forests and predictive mean matching (the `miceforest` library): each gap gets a real observed value from a row whose prediction is close | Most datasets |
 | `missforest` | Iterative random-forest imputation (scikit-learn `IterativeImputer`), as in Stekhoven and Bühlmann | Comparison with older runs |
 | `simple` | Median for continuous columns, most frequent value for categorical ones | Quick tests, CI |
-| `tabimpute` | TabPFN-based imputation | Experimental |
+| `tabimpute` | TabPFN-based imputation (the `tabimpute` library) | Not usable at present: it needs `tabpfn` 6.0.0, and the TabPFN generators need a newer version. A run with it stops with a message that says so |
 | `refidiff` | Predictive plus diffusion hybrid; needs `uv sync --extra refidiff` | Experimental |
 
 Why `miceforest` is the default: MissForest fills each gap with the forests' average prediction. Averages shrink toward the middle, so continuous columns get a narrow spike, ordinal columns lose their extremes, and a categorical column whose other columns say little about it gets its most common class in every gap. Generators then learn those artifacts. `miceforest` predicts in the same way but copies the value from one of the `mean_match_candidates` observed rows with the closest prediction, so filled values are real values and keep the observed spread and category shares. Each filled cell is less likely to be exactly right, which is the price of a realistic distribution. No imputer can recover values that are missing for a reason the other columns don't show.

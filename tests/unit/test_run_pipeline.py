@@ -174,6 +174,31 @@ def test_a_broken_generator_environment_stops_before_any_stage(tmp_path, monkeyp
     assert exit_info.value.code == 0
 
 
+def test_an_imputer_that_cannot_run_stops_before_any_stage(tmp_path, monkeypatch):
+    from synthdata.imputation import tabimpute_backend
+
+    config = tmp_path / "cfg.yaml"
+    config.write_text("data: {source: uci, uci_id: 46}\nimputation: {method: tabimpute}\n")
+    monkeypatch.chdir(tmp_path)
+    started = []
+    monkeypatch.setattr(run_pipeline, "run_stages", lambda args, *a, **k: started.append(args) or 0)
+    monkeypatch.setattr(run_pipeline, "run_preflight", lambda cfg: None)
+    monkeypatch.setattr(tabimpute_backend, "incompatibility", lambda: "tabimpute: no")
+
+    with pytest.raises(SystemExit, match="synthdata-run: tabimpute: no"):
+        run_pipeline.main(["--config", str(config)])
+    assert started == [] and not (tmp_path / "output").exists()
+    # Finished imputed data can still be used.
+    with pytest.raises(SystemExit) as exit_info:
+        run_pipeline.main(["--config", str(config), "--stages", "generate", "evaluate"])
+    assert exit_info.value.code == 0 and len(started) == 1
+    # So can the method, once it works with the installed TabPFN.
+    monkeypatch.setattr(tabimpute_backend, "incompatibility", lambda: None)
+    with pytest.raises(SystemExit) as exit_info:
+        run_pipeline.main(["--config", str(config)])
+    assert exit_info.value.code == 0 and len(started) == 2
+
+
 def test_a_config_with_no_generator_stops_before_any_stage(tmp_path, monkeypatch):
     config = tmp_path / "cfg.yaml"
     config.write_text(

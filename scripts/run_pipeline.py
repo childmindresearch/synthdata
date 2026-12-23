@@ -342,6 +342,11 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(run_stages(args, Path(args.log_file), echo=False))
 
     cfg = load_config(args.config)  # fail fast on a bad config, before detaching
+    if "impute" in args.stages and cfg.imputation.enabled and cfg.imputation.method == "tabimpute":
+        from synthdata.imputation.tabimpute_backend import incompatibility
+
+        if problem := incompatibility():
+            sys.exit(f"synthdata-run: {problem}")
     if "generate" in args.stages and not cfg.generation.enabled_generators():
         # Stop before imputation runs, not after it with an empty experiment.
         sys.exit("synthdata-run: " + NO_GENERATOR_MESSAGE.format(path=args.config))
