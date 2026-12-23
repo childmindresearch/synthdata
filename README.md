@@ -92,7 +92,7 @@ target,categorical,
 
 ## Reproducibility
 
-Outputs are organized by dataset version and experiment identifier (for example, `data_v_1.2/exp_v_0.4/`). Random seeds are fixed, so a configuration reproduces its results on the same machine; the differentially private generators are the exception, as their noise is unseeded. Assign a new experiment identifier to new work, and retain `manifest.json` and the configuration snapshot with any reported result. Reruns move replaced files to `superseded/` rather than deleting them. See [experiments, caching and reproducibility](docs/user-manual.md#11-experiments-caching-and-reproducibility).
+Outputs are organized by dataset version and experiment identifier (for example, `data_v_1.2/exp_v_0.4/`). Random seeds are fixed, so a configuration reproduces its results on the same machine; the exceptions are the differentially private generators, whose noise is unseeded, and CDTD on a GPU. Assign a new experiment identifier to new work, and retain `manifest.json` and the configuration snapshot with any reported result. Reruns move replaced files to `superseded/` rather than deleting them. See [experiments, caching and reproducibility](docs/user-manual.md#11-experiments-caching-and-reproducibility).
 
 ## References
 
