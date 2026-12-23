@@ -11,6 +11,7 @@ A clear message for an imputer that cannot run. No result, config key or output 
 ### Fixed
 
 - **`imputation.method: tabimpute` now says that it does not work**, instead of failing with a missing-module error during imputation. The latest `tabimpute` (0.0.4) needs `tabpfn` 6.0.0, and the TabPFN generators need a newer version. `synthdata-run` stops before it starts when the impute stage is selected, and `synthdata-impute` stops with the same message; use `miceforest`, the default. Configs that name `tabimpute` still load, so finished experiments stay readable, and `--stages generate evaluate` still continues one from its imputed data. The manual, the shipped configs and docs/verification.md say so too.
+- **The documentation said that CDTD repeats exactly with one seed. That holds on the CPU, not on a GPU**: two GPU fits with the same seed give similar datasets with different rows (docs/verification.md has the measurements and the cause). Nothing in the model changed.
 
 ## 0.59.1 (2026-12-23)
 
