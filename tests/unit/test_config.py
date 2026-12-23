@@ -764,7 +764,7 @@ def test_enabled_generators_lists_the_families_that_will_run():
     gen = GenerationConfig()
     assert "synthcity" in gen.enabled_generators()
     gen.synthcity.names = []  # enabled but with nothing to train
-    gen.tabpfn.enabled = gen.tabpfgen.enabled = False
+    gen.tabpfn.enabled = False
     gen.tabularargn.enabled = gen.cdtd.enabled = False
     assert gen.enabled_generators() == []
     gen.cdtd.enabled = True

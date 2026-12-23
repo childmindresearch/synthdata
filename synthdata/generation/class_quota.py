@@ -39,7 +39,7 @@ MAX_ROUNDS = 10
 MAX_BATCH_FACTOR = 10
 #: A later batch asks for this many times the rows expected to fill the
 #: scarcest short class, so one top-up batch usually suffices. Backends that
-#: refit per batch (TabPFN, TabPFGen) pay mostly per batch, not per row.
+#: refit per batch (TabPFN) pay mostly per batch, not per row.
 TOP_UP_MARGIN = 1.5
 #: A short class expected to reach less than this share of its remaining
 #: need in all the batches left (at its observed rate, each batch at the size

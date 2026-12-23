@@ -20,7 +20,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from synthdata.config import GenerationConfig
 from synthdata.generation import class_quota, sidecar
+from synthdata.generation.generator import Generator, RunContext, SidecarEnv
 
 RUNNER = "run_tabularargn.py"
 
@@ -123,3 +125,33 @@ def generate_tabularargn(
     )
     df.attrs["class_sampling"] = report
     return df
+
+
+class TabularARGNGenerator(Generator):
+    """TabularARGN on the imputed train split, in its own environment; no search."""
+
+    section = "tabularargn"
+
+    def environment(self, gen_cfg: GenerationConfig) -> SidecarEnv:
+        return SidecarEnv(self.section, gen_cfg.tabularargn.env_dir)
+
+    def run(self, ctx: RunContext) -> None:
+        config, dataset = ctx.gen_cfg.tabularargn, ctx.dataset
+        train = ctx.train_imputed
+        ctx.build(
+            self.section,
+            lambda seed, count: generate_tabularargn(
+                train,
+                dataset.all_categorical_columns,
+                dataset.target_column,
+                dataset.target_is_categorical,
+                count,
+                seed,
+                ctx.device,
+                config.env_dir,
+                params=config.params,
+                sample_params=config.sample_params,
+                class_prior=ctx.class_prior,
+                scratch_dir=ctx.scratch_dir,
+            ),
+        )

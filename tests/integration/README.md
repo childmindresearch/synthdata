@@ -36,7 +36,7 @@ Only the `baseline` run uses the fixture's two worker processes, which covers th
 | `test_metric_known_answers.py` | `integration` | Planted "copy of train" and "column-shuffled" datasets are scored in the right order; SynthEval role metrics are skipped when no sensitive or protected columns are declared |
 | `test_files_stay_inside.py` | `integration` | No process of a run creates a file outside the run's folder, not even one it removes again, except listed ones without data. Every process is audited by `write_audit/sitecustomize.py`, which `stage_env` in `conftest.py` puts on `PYTHONPATH`. The audit sees what goes through Python; to look for files opened inside a C or C++ library, run a stage under `strace -f -e trace=openat,creat,mkdir,rename` on Linux. The sidecar tests make the same check for TabularARGN and CDTD |
 | `test_golden_metrics.py` | `integration`, `regression` | Every raw metric of the `baseline` run against `fixtures/golden/baseline_run_<platform>_<device>.csv`, within tolerances (tight for the baselines, loose for trained generators). Torch training differs between CPU and CUDA and between operating systems, so each platform keeps its own reference; without one the test is skipped. Linux with CUDA is the canonical reference, Linux CPU a secondary one for machines without a GPU. Opt-in: run it after a dependency or submodule bump; when a change is intended, rewrite the reference with `SYNTHDATA_UPDATE_GOLDEN=1` and commit it |
-| `test_full_generators.py` | `integration`, `slow` | Every SynthCity model and TabPFN, with HPO (GPU recommended; TabPFGen, off in every config, is not run): every generator ran; a dataset left short by a class the model never made, and a search without a passing trial, are recorded where the manual says (`class_sampling.csv`, `checks.csv`, `dataset_sizes.csv`, the report) instead of failing the test; every scored dataset has the metric families of `test_pipeline_end_to_end.py`, ranks, a model card, and its rows in the per-dataset, ranking-agreement and feature-importance tables |
+| `test_full_generators.py` | `integration`, `slow` | Every SynthCity model and TabPFN, with HPO (GPU recommended): every generator ran; a dataset left short by a class the model never made, and a search without a passing trial, are recorded where the manual says (`class_sampling.csv`, `checks.csv`, `dataset_sizes.csv`, the report) instead of failing the test; every scored dataset has the metric families of `test_pipeline_end_to_end.py`, ranks, a model card, and its rows in the per-dataset, ranking-agreement and feature-importance tables |
 | `test_sidecar_generators.py` | `integration`, `slow` | TabularARGN and CDTD (on by default, each in its own environment) in one run: class quotas, evaluation and ranking; CDTD's wrapper against the authors' notebook recipe. Skipped without the environments, failed instead with `SYNTHDATA_REQUIRE_SIDECARS=1` |
 
 On a 4-core machine the non-slow suite takes about 11 minutes in one go. CI runs it as two jobs side by side (`.github/workflows/ci.yml`): `test_archived_outputs.py`, `test_layout_migration.py` and `test_metric_known_answers.py` in one, every other file in the other, about 8 minutes each on a 4-core runner, plus install. The longest chain of stages of one run sets that time, not the number of cores.
@@ -50,8 +50,8 @@ uv run --with catboost==1.2.10 pytest tests/integration -m "integration and not 
 # Golden run (opt-in): did a dependency bump move any metric?
 uv run --with catboost==1.2.10 pytest tests/integration -m regression
 
-# Full-generator run on a GPU machine (needs the tabpfn extra and a TabPFN token in .env):
-uv sync --extra tabpfn
+# Full-generator run on a GPU machine (needs a TabPFN token in .env):
+uv sync
 uv run --with catboost==1.2.10 pytest tests/integration -m slow
 ```
 

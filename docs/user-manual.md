@@ -35,11 +35,12 @@ You give SynthData a real tabular dataset (for example, one row per hospital vis
 
 It then ranks the models and writes one page, `report.md`, with the recommendation and all the evidence behind it.
 
-The pipeline runs as four commands, in this order:
+The pipeline runs as four commands, `synthdata-impute`, `-generate`, `-evaluate` and `-plot`, with two more around them:
 
 | Command | What it does | Main outputs |
 | --- | --- | --- |
 | `synthdata-impute` | Loads the data, splits it by patient into train, tuning and holdout, fills missing values | Split CSVs under `data_dir`, each imputation run in its own subfolder, validation and drift reports under `output/<name>/data_v_<version>/dataset/reports/` |
+| `synthdata-setup` | Optional: installs what the chosen models need ahead of a run, and lists the models | Environments under `envs/`, TabPFN's weights |
 | `synthdata-generate` | Tunes and trains each generator, writes synthetic datasets | One CSV per model in the experiment's `generation/` folder, the copies to share in `released/` |
 | `synthdata-evaluate` | Scores every synthetic dataset on the holdout, ranks them | `combined_evaluation.csv`, `report.md` |
 | `synthdata-plot` | Draws every figure and rewrites `report.md` with them embedded | PNG/HTML figures in the experiment's `plots/` folder |
@@ -55,10 +56,11 @@ You need [uv](https://docs.astral.sh/uv/) (the Python package manager this proje
 git clone https://github.com/childmindresearch/synthdata.git
 cd synthdata
 git submodule update --init --recursive   # our pinned forks of synthcity and SynthEval, and CDTD
-uv sync --extra tabpfn
+uv sync
 ```
 
-- `--extra tabpfn` installs the TabPFN generators. They run locally, but the model weights download only after your Prior Labs account has accepted the weights' license, so create a file named `.env` in the repository root containing `TABPFN_TOKEN=<your API key>` (see [TabPFN model license](#tabpfn-model-license)). If you do not have a key, set `generation.tabpfn.enabled: false` and skip the extra.
+- That is the whole installation. A generator whose libraries conflict with the main environment has one of its own, which is installed the first time a run needs it. To have the downloads done ahead of a run, use `uv run synthdata-setup --config path/to/config.yaml` ([Setting models up](#setting-models-up)).
+- The TabPFN generators run locally, but their model weights download only after your Prior Labs account has accepted the weights' license, so create a file named `.env` in the repository root containing `TABPFN_TOKEN=<your API key>` (see [TabPFN model license](#tabpfn-model-license)). If you do not have a key, leave `tabpfn` out of `generation.models`.
 - On Linux x86-64, PyTorch is installed with CUDA 12.8 support, so an NVIDIA GPU is used automatically. `device: auto` picks the GPU when there is one.
 - Run every command from the repository root. Relative paths in the config are resolved from the folder you run the command in.
 - If you will commit to the repository, run `uv run pre-commit install` once. Besides formatting, it refuses to commit any data file (CSV, Parquet, Excel and similar) outside the test fixture and `configs/schemas/`, so patient data cannot reach git by accident. CI runs the same check.
@@ -67,7 +69,7 @@ uv sync --extra tabpfn
 
 The `tabpfn` Python package and the TabPFN model weights are licensed separately. The weights come under a Prior Labs non-commercial license per model version, which you accept once per account on the Licenses tab at [ux.priorlabs.ai](https://ux.priorlabs.ai); your API key from the same site goes in `TABPFN_TOKEN`. The pipeline loads the version set in `generation.tabpfn.model_version` (default `v3.5`). TabPFN-3 License v1.0 (24 March 2026) and TabPFN-3.5 License v1.0 (9 September 2026) have the same terms. This summary is not legal advice; the license text governs.
 
-Who it affects: anyone who runs `tabpfn_*` or `tabpfgen_*` generators, or uses their outputs. The terms cover outputs, so they apply to every synthetic table those generators write, including the labels TabPFN assigns.
+Who it affects: anyone who runs the `tabpfn_*` generators, or uses their outputs. The terms cover outputs, so they apply to every synthetic table those generators write, including the labels TabPFN assigns.
 
 | Term | What it means here |
 | --- | --- |
@@ -140,7 +142,7 @@ The settings you will most often change, by section:
 | `imputation.method` | How missing values are filled | `miceforest`, `missforest`, `simple` |
 | `generation.n_samples` | Synthetic rows per model | `null` (the real train size) |
 | `generation.n_replicates` | Times each model is retrained with a new seed | `1`, or `3` for confidence intervals |
-| `generation.synthcity.names` | Which synthcity generators run | `[ctgan, tvae, arf]` |
+| `generation.models` | Which models run | `[ctgan, tvae, arf, tabpfn, cdtd]`; `synthdata-setup --list` shows all |
 | `generation.hpo.*` | Hyperparameter search budgets | see [section 7](#7-stage-3-generation-and-hyperparameter-search) |
 | `compute.workers`, `compute.cores_per_worker` | How many models generation and evaluation process at once, and the CPU threads each gets | `auto`, `4`; see [Using the machine's cores](#using-the-machines-cores) |
 | `evaluation.baselines` | Reference rows scored next to the models | `[train_copy, marginals]` |
@@ -238,7 +240,7 @@ compute:
   memory_reserve_gib: 16   # RAM kept free for everything else
   memory_per_worker_gib: 14  # RAM one model needs; leave out to estimate from the column count
   fits_per_gpu: auto       # each fit on the least busy GPU, no limit; a number caps fits per GPU
-  sync_envs: true          # synthdata-run installs TabularARGN's and CDTD's environments first
+  sync_envs: true          # install what the enabled models lack before generation
 ```
 
 With `workers: auto`, the count is the CPU cores divided by `cores_per_worker`, then lowered to fit free memory, `max_workers` and the number of models. A 24-core machine with 125 GB runs 6 models at once. Each model sets its own seeds, so the results are the same as running one model at a time with the same `cores_per_worker`; the integration tests check this byte for byte. Changing `cores_per_worker` can change results in the last digits on the CPU, because the order of floating-point sums depends on the thread count, so keep it fixed across runs you compare.
@@ -461,54 +463,71 @@ output/<name>/data_v_<version>/dataset/reports/
 | `pategan` | GAN with differential privacy | Off by default: its output currently collapses (one value per column, or blank columns) |
 | `ddpm` | Diffusion model (TabDDPM) | Off by default: on wide data it learns the columns independently. Use CDTD as the diffusion model instead |
 | `arf` | Adversarial random forests | CPU only |
-| TabPFN `standard` | Foundation model | Generates features, then assigns labels from TabPFN's predicted class probabilities |
-| TabPFN `custom` | Foundation model | Generates features and target jointly |
-| TabPFGen | Energy-based sampling | Off by default: its output is near-copies of training rows (see [verification](verification.md)) |
+| `tabpfn`, variant `standard` | Foundation model | Generates features, then assigns labels from TabPFN's predicted class probabilities |
+| `tabpfn`, variant `custom` | Foundation model | Generates features and target jointly |
 | `tabularargn` | Autoregressive network (MOSTLY AI's TabularARGN) | On by default; among the strongest models on the simulated clinical data. Runs in its own environment; no HPO (see below) |
 | `cdtd` | Diffusion model (CDTD) | On by default; among the strongest models on the simulated clinical data. Runs in its own environment; no HPO (see below) |
-| `mst_eps<e>`, `aim_eps<e>` | Noisy marginals with a graphical model (MST, AIM), with a differential privacy guarantee | Off by default; need the public domain in the variable schema. Run in their own environment; no HPO (see [below](#differentially-private-generators-aim-and-mst)) |
+| `mst`, `aim` | Noisy marginals with a graphical model (MST, AIM), with a differential privacy guarantee | Off by default; need the public domain in the variable schema. Run in their own environment; no HPO (see [below](#differentially-private-generators-aim-and-mst)) |
 
-Synthcity models are chosen with `generation.synthcity.names`. TabPFN runs when `generation.tabpfn.enabled` is true; `variants` picks `standard` and/or `custom`, and `data_variants` picks whether it learns from the `raw` data (TabPFN handles missing values itself) or the `imputed` data. Outputs are named by the data they learned from: `tabpfn_custom_raw` (with its missing values) and `tabpfn_custom_imputed`. `model_version` picks the TabPFN weights (default `v3.5`, which did slightly better than `v3` on Hepatitis and runs faster). Each version works only after you accept its non-commercial license on ux.priorlabs.ai with the account behind your `TABPFN_TOKEN`.
-
-TabularARGN ([MOSTLY AI 2025](https://arxiv.org/abs/2501.12012)) comes from MOSTLY AI's `mostlyai-engine` package. That package pins its own PyTorch version and an old `psutil`, which clash with this project's, so it is installed into a separate environment and the pipeline runs it as a subprocess:
-
-```bash
-uv sync --project envs/tabularargn     # optional: synthdata-run does this for you (below)
-```
-
-It is on by default (`generation.tabularargn.enabled: true`; set it to `false` to leave it out). It learns from the imputed data, like the synthcity models, and is fitted once per replicate (output `tabularargn.csv`). It has no hyperparameter search: the library stops training early on its own validation split. `generation.tabularargn.params` passes arguments to `TabularARGN()` (for example `model: MOSTLY_AI/Large`, `max_epochs`, or `max_training_time` in minutes), and `sample_params` passes arguments to its `sample()`. For a categorical target, the class quotas are given to the model as fixed target values, so each class gets exactly its share. Its value protection is off by default (`params: {value_protection: false}`): in mostlyai-engine 2.7.3 (the release tested before 2.6.2 was pinned), turning it on can still write a `_RARE_` token, which is not a value of the column, even with `rare_category_replacement_method: sample`, and the run then stops. `env_dir` points to the environment if you keep it elsewhere.
-
-CDTD ([Mueller, Gruber & Fok, ICLR 2025](https://arxiv.org/abs/2312.10431)) is a diffusion model built for tables with many categorical columns. Its code is the authors' `cdtd_simple`, pinned as the submodule `submodules/cdtd_simple` (fetched by `git submodule update --init`). It needs Python 3.13 and a newer PyTorch than this project, so it too has its own environment:
-
-```bash
-uv sync --project envs/cdtd            # optional: downloads Python 3.13 and its own PyTorch
-```
-
-Both generators run as a separate process, which reads the training rows from a file. That copy is written to `scratch/` under the dataset's data folder (next to the splits, not in the system temp folder) and removed when the fit ends, so the data folder must be writable. The files that the generator's own libraries write go to the same place (see [Where temporary files go](#where-temporary-files-go)). The Desbordante step of `synthdata-profile` and `synthdata-dependencies` does the same. A run that is killed outright cannot remove it, so the next fit removes what dead runs on the same machine left there and logs a warning; a leftover from another machine is reported and left for you to remove.
-
-You do not have to run these yourself. Whenever the generate stage is selected, `synthdata-run` checks every enabled generator that has its own environment before any stage starts, and stops at once with the reason if one fails:
-
-1. The source it needs is checked out (CDTD's `submodules/cdtd_simple`; if it is empty, the message gives the `git submodule update --init` command).
-2. `uv sync --frozen --project <env>` installs the environment exactly as its lock file says. The first time this downloads its Python and PyTorch (several GB); after that it changes nothing, and the whole check takes about 10 seconds per environment, most of it the PyTorch import.
-3. The environment's own Python imports PyTorch, and `synthdata-run` prints whether it sees CUDA (before the log file starts, and before `--detach` moves the run to the background), for example `synthdata-run: cdtd: envs/cdtd ready, torch 2.14.1+cu130, CUDA available (1 GPU)`. A CPU-only PyTorch is reported but does not stop the run.
-
-Set `compute.sync_envs: false` to skip step 2, for example on a machine without internet whose environments are already installed; steps 1 and 3 still run. `synthdata-generate` on its own does not run these checks. Both models are on by default, so before running `synthdata-generate` on its own, install the two environments with the commands above, or set `enabled: false` for the ones you leave out.
-
-It is on by default (`generation.cdtd.enabled: true`, output `cdtd.csv`). It learns from the imputed data and has no hyperparameter search. `fit_params` sets the training length (`num_steps_train`, default 30000 steps of 4096 rows, the authors' default), `params` the network, and `sample_params` the sampling steps (`num_steps`, default 200). CDTD cannot be told which class to generate, so for class quotas one fit draws `pool_factor` (default 3) times the rows needed and fills each class from that pool; a class the model makes too rarely stays short and is listed in `diagnostics/class_sampling.csv`.
-
-### Differentially private generators (AIM and MST)
-
-MST ([McKenna, Miklau & Sheldon 2021](https://arxiv.org/abs/2108.04978)) and AIM ([McKenna, Mullins, Sheldon & Miklau 2022](https://arxiv.org/abs/2201.12677)) are the only generators here that come with a formal privacy guarantee, (epsilon, delta) differential privacy: whatever a patient's rows hold, the chance of any output changes by at most a factor of e^epsilon (plus delta) when that patient is taken out. They count how often values, and pairs of values, occur, add noise to the counts, and fit a model to the noisy counts. The code is the [OpenDP Library](https://docs.opendp.org)'s, in its own environment:
-
-```bash
-uv sync --project envs/opendp          # optional: synthdata-run does this for you
-```
+List the models to run under `generation.models`; models you leave out are off:
 
 ```yaml
 generation:
+  models: [ctgan, tvae, arf, tabpfn, tabularargn, cdtd]
+  tabpfn:
+    data_variants: [raw]      # a model's own settings stay in its section
+```
+
+Without `generation.models`, each section's own switch decides, as before version 0.58.0: `enabled` (on by default for `synthcity`, `tabpfn`, `tabularargn` and `cdtd`), `synthcity.names` and `dp.mechanisms`. Setting both stops the run at start-up, so the two can never disagree. A synthcity plugin that is not in the table can only be run through `synthcity.names`.
+
+For TabPFN, `variants` picks `standard` and/or `custom`, and `data_variants` picks whether it learns from the `raw` data (TabPFN handles missing values itself) or the `imputed` data. Outputs are named by the data they learned from: `tabpfn_custom_raw` (with its missing values) and `tabpfn_custom_imputed`. `model_version` picks the TabPFN weights (default `v3.5`, which did slightly better than `v3` on Hepatitis and runs faster). Each version works only after you accept its non-commercial license on ux.priorlabs.ai with the account behind your `TABPFN_TOKEN`.
+
+TabularARGN ([MOSTLY AI 2025](https://arxiv.org/abs/2501.12012)) comes from MOSTLY AI's `mostlyai-engine` package. That package pins its own PyTorch version and an old `psutil`, which clash with this project's, so it is installed into a separate environment (`envs/tabularargn`) and the pipeline runs it as a subprocess. It learns from the imputed data, like the synthcity models, and is fitted once per replicate (output `tabularargn.csv`). It has no hyperparameter search: the library stops training early on its own validation split. `generation.tabularargn.params` passes arguments to `TabularARGN()` (for example `model: MOSTLY_AI/Large`, `max_epochs`, or `max_training_time` in minutes), and `sample_params` passes arguments to its `sample()`. For a categorical target, the class quotas are given to the model as fixed target values, so each class gets exactly its share. Its value protection is off by default (`params: {value_protection: false}`): in mostlyai-engine 2.7.3 (the release tested before 2.6.2 was pinned), turning it on can still write a `_RARE_` token, which is not a value of the column, even with `rare_category_replacement_method: sample`, and the run then stops. `env_dir` points to the environment if you keep it elsewhere.
+
+CDTD ([Mueller, Gruber & Fok, ICLR 2025](https://arxiv.org/abs/2312.10431)) is a diffusion model built for tables with many categorical columns. Its code is the authors' `cdtd_simple`, pinned as the submodule `submodules/cdtd_simple`, and it needs Python 3.13 and a newer PyTorch than this project, so it too has its own environment (`envs/cdtd`). It learns from the imputed data and has no hyperparameter search (output `cdtd.csv`). `fit_params` sets the training length (`num_steps_train`, default 30000 steps of 4096 rows, the authors' default), `params` the network, and `sample_params` the sampling steps (`num_steps`, default 200). CDTD cannot be told which class to generate, so for class quotas one fit draws `pool_factor` (default 3) times the rows needed and fills each class from that pool; a class the model makes too rarely stays short and is listed in `diagnostics/class_sampling.csv`.
+
+Generators with their own environment run as a separate process, which reads the training rows from a file. That copy is written to `scratch/` under the dataset's data folder (next to the splits, not in the system temp folder) and removed when the fit ends, so the data folder must be writable. The files that the generator's own libraries write go to the same place (see [Where temporary files go](#where-temporary-files-go)). The Desbordante step of `synthdata-profile` and `synthdata-dependencies` does the same. A run that is killed outright cannot remove it, so the next fit removes what dead runs on the same machine left there and logs a warning; a leftover from another machine is reported and left for you to remove.
+
+### Setting models up
+
+You do not have to install anything per model. Before they start any work, `synthdata-run` (when the generate stage is selected) and `synthdata-generate` go through the enabled models and get each one ready:
+
+1. The source a model needs is checked out (CDTD's `submodules/cdtd_simple`).
+2. Its environment is installed exactly as its lock file says, with the download progress on screen. The first time this takes several GB per environment; after that nothing is installed, no internet access is needed, and the check takes about 10 seconds per environment, most of it the PyTorch import.
+3. The environment's own Python imports PyTorch, and the command prints whether it sees CUDA, for example `synthdata-run: cdtd: envs/cdtd ready, torch 2.14.1+cu130, CUDA available (1 GPU)`. A CPU-only PyTorch is reported but does not stop the run.
+4. TabPFN has its weights, or a `TABPFN_TOKEN` to download them with.
+
+If something is missing that the command cannot fix, it stops before any model is trained and lists every problem at once, each with what to do. It never skips a model silently.
+
+To do this ahead of a run, use `synthdata-setup`. It also downloads TabPFN's weights:
+
+```bash
+uv run synthdata-setup --list                         # the models, their environments, and which are tuned
+uv run synthdata-setup --config path/to/config.yaml   # the models a config turns on
+uv run synthdata-setup --models tabpfn cdtd           # these models
+uv run synthdata-setup --all --check                  # report what is missing, install nothing
+```
+
+On a cluster whose compute nodes have no internet access, run it once on the login node; the jobs then find everything in place if they use the same repository folder and home folder. `compute.sync_envs: false` keeps a run from installing anything; the checks still run.
+
+### Adding a generator
+
+A generator is one backend file and a few declarations. Nothing in the pipeline, the setup check, the generation record, the dashboard or the figures names a model.
+
+1. **Choose the environment.** If the library's dependencies resolve in the main environment without changing a locked version, add them to `dependencies` in `pyproject.toml`. If not, give it a uv project of its own: `envs/<name>/pyproject.toml`, its `uv.lock`, and a runner script that reads `--train`, `--spec` and writes `--out` (copy `envs/cdtd`).
+2. **Add its settings** as a dataclass in `synthdata/config.py` with an `enabled` field, a field of `GenerationConfig`, an entry in `_NESTED_DATACLASSES` and `_GENERATOR_SECTIONS`, and its name in `GENERATOR_MODELS`.
+3. **Write the backend**, `synthdata/generation/<name>_backend.py`, with a subclass of `Generator` (`synthdata/generation/generator.py`). The simplest one sets `section` and defines `run`, which calls `ctx.build(name, fn)`; `fn(seed, count)` returns the synthetic rows. Caching, replicates, class quotas, number formats, archiving and failure handling come with `ctx.build`. A generator with its own environment also returns it from `environment` and calls `sidecar.run_in_env` with `ctx.scratch_dir`. `cdtd_backend.py` is a complete example.
+4. **List it** in `synthdata/generation/registry.py`. `tests/unit/test_generator_registry.py` then checks it like every other generator.
+5. **Document it**: its row in the table above and in [verification](verification.md), and a test against the library's own behavior.
+
+### Differentially private generators (AIM and MST)
+
+MST ([McKenna, Miklau & Sheldon 2021](https://arxiv.org/abs/2108.04978)) and AIM ([McKenna, Mullins, Sheldon & Miklau 2022](https://arxiv.org/abs/2201.12677)) are the only generators here that come with a formal privacy guarantee, (epsilon, delta) differential privacy: whatever a patient's rows hold, the chance of any output changes by at most a factor of e^epsilon (plus delta) when that patient is taken out. They count how often values, and pairs of values, occur, add noise to the counts, and fit a model to the noisy counts. The code is the [OpenDP Library](https://docs.opendp.org)'s, in its own environment (`envs/opendp`):
+
+```yaml
+generation:
+  models: [mst, aim]           # next to any others
   dp:
-    enabled: true
-    mechanisms: [mst, aim]
     epsilons: [1.0, 5.0]       # one dataset per mechanism and epsilon: mst_eps1, mst_eps5, aim_eps1, aim_eps5
     delta: 1.0e-9
     privacy_unit: patient      # or row
@@ -533,13 +552,13 @@ What epsilon to choose is a policy question, not a technical one; values from 1 
 ### Rows, class balance and replicates
 
 - `generation.n_samples` is the number of synthetic rows per model. `null` (the default) draws as many rows as the model was fitted on: the train rows for the final models, the search-train rows for HPO candidates. This is the usual convention (synthpop does the same): it keeps TSTR comparable with the real-data ceiling (the `baseline_train_copy` row), and rows beyond the real count carry no new signal from the real data but give a model that memorized records more chances to emit them. An integer fixes the count instead, for example to cap a slow generator such as TabPFN on a large dataset; `baseline_train_copy` then holds that many random train rows, so the gap between a model and that ceiling is not a sample-size effect.
-- `generation.match_class_prior: true` gives every synthetic dataset the class shares of the real train data. Each class gets its share of `n_samples` rows (with 2500 rows and shares 70/20/10%, that is 1750/500/250). DDPM is given those labels and generates them directly. Every other model is sampled again until each class has its rows, at most 10 batches in all. Each later batch asks for about 1.5 times the rows the shortest class is expected to need, not a full `n_samples`. A class the model makes so rarely that the batches left could not fill a tenth of what it lacks no longer sizes the batches, and when every short class is like that, sampling stops and the log gives each class's rate. TabPFN gets only its first batch: it refits for every batch, hours each on wide data, so a short class stays short and its dataset can have fewer rows. TabPFGen refits for every batch too, so one extra batch costs it a full run. Rows are never repeated to fill a class. A class still short after the last batch stays short, so the dataset can have fewer than `n_samples` rows. `diagnostics/class_sampling.csv` in the generation folder lists, per model and class, the rows wanted (`quota`), the rows kept (`filled`), the class share of the model's first batch (`raw_share`) and the batches drawn. A `raw_share` far from the train share means the model gets the class balance wrong on its own. Without this setting, a generator that produces too many minority-class rows can look better on macro-F1 without being more faithful.
+- `generation.match_class_prior: true` gives every synthetic dataset the class shares of the real train data. Each class gets its share of `n_samples` rows (with 2500 rows and shares 70/20/10%, that is 1750/500/250). DDPM is given those labels and generates them directly. Every other model is sampled again until each class has its rows, at most 10 batches in all. Each later batch asks for about 1.5 times the rows the shortest class is expected to need, not a full `n_samples`. A class the model makes so rarely that the batches left could not fill a tenth of what it lacks no longer sizes the batches, and when every short class is like that, sampling stops and the log gives each class's rate. TabPFN gets only its first batch: it refits for every batch, hours each on wide data, so a short class stays short and its dataset can have fewer rows. Rows are never repeated to fill a class. A class still short after the last batch stays short, so the dataset can have fewer than `n_samples` rows. `diagnostics/class_sampling.csv` in the generation folder lists, per model and class, the rows wanted (`quota`), the rows kept (`filled`), the class share of the model's first batch (`raw_share`) and the batches drawn. A `raw_share` far from the train share means the model gets the class balance wrong on its own. Without this setting, a generator that produces too many minority-class rows can look better on macro-F1 without being more faithful.
 - Every numeric (non-categorical) column of every synthetic dataset is given the format of the train column, as SDV does by default: values are clipped to the train minimum and maximum, then rounded to the fewest decimal places that hold every train value (whole numbers for counts). Without it, ARF wrote decimals into whole-number counts in about 95% of rows. A column whose train values need more than 15 significant digits is clipped but not rounded. There is no option to turn this off; categorical columns are not touched.
 - `generation.n_replicates` retrains every model that many times with seeds `seed`, `seed+1`, and so on. Replicates are saved as `<model>__rep1`, `<model>__rep2`, and so on (even a single one carries `__rep1`). With 2 or more, the report gives every score a 95% confidence interval and says which models cannot be told apart from the best. HPO runs only once per model.
 
 ### Training models in parallel
 
-All models are trained side by side, each in its own process that runs the model's whole chain: the untuned fit, its hyperparameter search, the tuned fit and every replicate. Each TabPFN variant (for example `tabpfn_standard_raw`), each TabPFGen variant, TabularARGN and CDTD is a process of its own too. The top-level `compute` section sets how many run at once (see [Using the machine's cores](#using-the-machines-cores)). TabPFN starts first (its fits grow with the square of the column count), then the models with the longest search budget, so the stage takes about as long as the slowest model rather than the sum of all of them. TabPFN picks its GPU itself and does not wait for a GPU slot, so on a small GPU keep an eye on its memory next to the synthcity fits. GPU memory per model varies widely: on the simulated clinical dataset, six models sharing one 48 GB GPU held between 1 and 21 GB each, so check `nvidia-smi` or the resource log ([Long runs and remote machines](#long-runs-and-remote-machines)) on a smaller GPU. If one model fails, the others still finish and are cached, and rerunning with the same experiment id redoes only the failed one. Within a model, HPO trials still run one at a time, because running them in parallel would make the search depend on timing.
+All models are trained side by side, each in its own process that runs the model's whole chain: the untuned fit, its hyperparameter search, the tuned fit and every replicate. Each TabPFN variant (for example `tabpfn_standard_raw`), TabularARGN and CDTD is a process of its own too. The top-level `compute` section sets how many run at once (see [Using the machine's cores](#using-the-machines-cores)). TabPFN starts first (its fits grow with the square of the column count), then the models with the longest search budget, so the stage takes about as long as the slowest model rather than the sum of all of them. TabPFN picks its GPU itself and does not wait for a GPU slot, so on a small GPU keep an eye on its memory next to the synthcity fits. GPU memory per model varies widely: on the simulated clinical dataset, six models sharing one 48 GB GPU held between 1 and 21 GB each, so check `nvidia-smi` or the resource log ([Long runs and remote machines](#long-runs-and-remote-machines)) on a smaller GPU. If one model fails, the others still finish and are cached, and rerunning with the same experiment id redoes only the failed one. Within a model, HPO trials still run one at a time, because running them in parallel would make the search depend on timing.
 
 #### How the GPUs are shared (auto mode)
 
@@ -1108,11 +1127,11 @@ All training runs locally: the pipeline downloads the TabPFN weights and, for `d
 | `... cannot be both a quasi-identifier ... and sensitive` | Put the column in only one of those lists. |
 | `data.protected_columns lists numeric column(s) ... with no bin edges` | Add bin edges for each named column to `data.protected_bins` (see [section 5](#5-stage-1-load-and-split-the-data)), declare it categorical in the variable schema if its values are groups, or remove it from `data.protected_columns`. |
 | `data split fractions ... must each be a multiple of 1/k` | Use shares like 0.6/0.2/0.2 or 0.5/0.2/0.3. |
-| `synthdata-run: cdtd: ...` or `tabularargn: ...` before any stage starts | The generator's own environment failed its check ([Generators](#generators)). An empty `submodules/cdtd_simple`: run the `git submodule update --init` command in the message. `uv sync --frozen ... failed`: no internet (set `compute.sync_envs: false` if the environment is already installed) or a package index that cannot be reached. `cannot import torch`: the environment is broken; delete `envs/<name>/.venv` and run again. |
+| `... generators are not ready` before any stage starts | A model lacks something the command could not fetch; each line says what and how to fix it ([Setting models up](#setting-models-up)). `uv sync ... failed`: no internet access or a package index that cannot be reached; run `synthdata-setup` from a machine that has access and shares the folder. `cannot import its packages`: the environment is broken; delete `envs/<name>/.venv` and run again. |
 | `generation.hpo.enabled needs a tuning split` | Set `data.tuning_fraction` above 0, or turn HPO off. |
 | Stratified split error about NaN in the target | Set `data.drop_rows_missing_target: true`. |
 | `No imputed data found. Run synthdata-impute ... first.` | Run stage 2 first, with the same config and `data.version`. |
-| TabPFN authentication errors | Add `TABPFN_TOKEN` to `.env` in the repository root, or set `generation.tabpfn.enabled: false`. |
+| TabPFN authentication errors | Add `TABPFN_TOKEN` to `.env` in the repository root, or leave `tabpfn` out of `generation.models`. |
 | `TabPFNLicenseError: ... one-time license acceptance` | Your key is fine but your account has not accepted the license for the weights in `generation.tabpfn.model_version`. Accept it on the Licenses tab at ux.priorlabs.ai ([TabPFN model license](#tabpfn-model-license)), or switch to a version you have accepted. |
 | Float overflow or NaN errors in TabPFN or imputation | A column has sentinel codes (999) or corrupt extremes. List it in `data.outlier_columns` with `outlier_zscore_threshold`. |
 | `tabularargn` fails with "The NVIDIA driver on your system is too old" | Its environment has a PyTorch build for a newer CUDA than the driver supports. Since v0.34.0 Linux x86_64 takes the CUDA 12.8 build (driver for CUDA 12.8 or newer); run `uv sync --project envs/tabularargn` again after updating the repository. |

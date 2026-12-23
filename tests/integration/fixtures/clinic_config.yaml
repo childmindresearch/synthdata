@@ -80,8 +80,6 @@ generation:
 
   tabpfn:
     enabled: false
-  tabpfgen:
-    enabled: false
   # On by default, but they need their own environments; the slow tier runs
   # them (test_sidecar_generators.py).
   tabularargn:

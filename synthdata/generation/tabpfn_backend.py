@@ -4,18 +4,23 @@ Both variants use TabPFN's unsupervised-experiment API (``tabpfn_extensions``).
 TabPFN's foundation model handles missing values natively, so the caller may
 pass either the original (pre-imputation) train split or the imputed one --
 see ``generation.tabpfn.data_variants`` in the pipeline config, which drives
-:func:`synthdata.generation.pipeline.run_generation`.
+:class:`TabPFNGenerator`.
 """
+
+from collections.abc import Callable
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
 
+from synthdata.config import Config, GenerationConfig
 from synthdata.data import (
     decode_label_encoded_columns,
     in_reference_order,
     label_encode_non_numeric_columns,
 )
+from synthdata.generation.generator import Generator, RunContext
 from synthdata.utils import get_logger
 
 logger = get_logger(__name__)
@@ -185,7 +190,7 @@ def set_model_version(version: str) -> None:
         raise ValueError(
             f"generation.tabpfn.model_version={version!r} is not available in the "
             f"installed tabpfn {package_version('tabpfn')} (it knows: {known}). "
-            "If the environment is older than uv.lock, run `uv sync --extra tabpfn`; "
+            "If the environment is older than uv.lock, run `uv sync`; "
             "otherwise pick one of the listed versions."
         ) from None
     settings.tabpfn.model_version = model_version
@@ -384,3 +389,124 @@ def generate_tabpfn_custom(
     synthetic_encoded = pd.DataFrame(synthetic_values, columns=attribute_names)
     synthetic_data = decode_label_encoded_columns(synthetic_encoded, category_maps)
     return synthetic_data, experiment
+
+
+#: Name suffix of each TabPFN data variant (``generation.tabpfn.data_variants``):
+#: "raw" fits on the train split with its missing values, which TabPFN handles
+#: natively; "imputed" on the imputed split every other model uses.
+DATA_SUFFIX = {"raw": "_raw", "imputed": "_imputed"}
+
+#: Where a token comes from; shown when there is none.
+TOKEN_HELP = (
+    "accept the license of the weights on https://ux.priorlabs.ai, copy the API key and put "
+    "TABPFN_TOKEN=<key> in a .env file at the repository root"
+)
+
+
+def missing_weights(version: str) -> dict[Path, str]:
+    """The weight files of ``version`` that are not downloaded yet, with the model that reads them.
+
+    From v3.5 on the classifier and the regressor share one file.
+    """
+    from tabpfn.model_loading import resolve_model_path
+
+    paths = {
+        resolve_model_path(None, which, version)[0][0]: which
+        for which in ("classifier", "regressor")
+    }
+    return {path: which for path, which in paths.items() if not path.exists()}
+
+
+class TabPFNGenerator(Generator):
+    """TabPFN's variants on the split before and/or after imputation; no search."""
+
+    section = "tabpfn"
+    # Its fits grow with the square of the column count (about 6 h per
+    # replicate on the 9,000-row simulated clinical data).
+    slow = True
+
+    def enabled(self, gen_cfg: GenerationConfig) -> bool:
+        return gen_cfg.tabpfn.enabled and bool(gen_cfg.tabpfn.data_variants)
+
+    def units(self, gen_cfg: GenerationConfig) -> list[str]:
+        return [
+            f"tabpfn_{variant}{DATA_SUFFIX[data]}"
+            for data in gen_cfg.tabpfn.data_variants
+            for variant in gen_cfg.tabpfn.variants
+        ]
+
+    def restrict(self, gen_cfg: GenerationConfig, unit: str) -> None:
+        variant, data = unit.removeprefix("tabpfn_").rsplit("_", 1)
+        gen_cfg.tabpfn.variants, gen_cfg.tabpfn.data_variants = [variant], [data]
+
+    def needs_imputed(self, gen_cfg: GenerationConfig) -> bool:
+        return "imputed" in gen_cfg.tabpfn.data_variants
+
+    def record_settings(self, cfg: Config, unit: str) -> dict:
+        return {"family": self.section, "model_version": cfg.generation.tabpfn.model_version}
+
+    def setup_problem(self, gen_cfg: GenerationConfig) -> str | None:
+        try:
+            from tabpfn.browser_auth import get_cached_token
+            from tabpfn_extensions import unsupervised  # noqa: F401 - only that it imports
+        except ImportError as exc:
+            return f"tabpfn: its packages cannot be imported ({exc}); run `uv sync`"
+        version = gen_cfg.tabpfn.model_version
+        try:
+            missing = missing_weights(version)
+        except ValueError:
+            missing = {}  # an unknown version: set_model_version names the known ones
+        # "v2" has no license to accept; downloaded weights need no token.
+        if missing and version != "v2" and get_cached_token() is None:
+            return f"tabpfn: no TABPFN_TOKEN to download the {version} weights with; {TOKEN_HELP}"
+        return None
+
+    def download(self, gen_cfg: GenerationConfig, log: Callable[[str], None]) -> None:
+        from tabpfn.constants import ModelVersion
+        from tabpfn.model_loading import download_model
+
+        version = gen_cfg.tabpfn.model_version
+        for path, which in missing_weights(version).items():
+            log(f"tabpfn: downloading the {version} weights to {path}")
+            result = download_model(path, version=ModelVersion(version), which=which)
+            if result != "ok":
+                raise RuntimeError(f"{version} weights: {result[-1]}")
+
+    def run(self, ctx: RunContext) -> None:
+        config, dataset = ctx.gen_cfg.tabpfn, ctx.dataset
+        set_model_version(config.model_version)
+        validate_tabpfn_target(dataset.target_column, dataset.target_is_categorical)
+        for data in config.data_variants:
+            train = ctx.train_imputed if data == "imputed" else dataset.train_df
+            shared = {
+                "target_is_categorical": dataset.target_is_categorical,
+                "variable_schema_fingerprint": dataset.variable_schema_fingerprint,
+            }
+            # top_up=False: every further batch would be a whole new fit.
+            if "standard" in config.variants:
+                ctx.build(
+                    f"tabpfn_standard{DATA_SUFFIX[data]}",
+                    lambda seed, count, train=train, shared=shared: generate_tabpfn_standard(
+                        train,
+                        dataset.feature_columns,
+                        dataset.categorical_columns,
+                        dataset.target_column,
+                        count,
+                        seed=seed,
+                        **shared,
+                    ),
+                    top_up=False,
+                )
+            if "custom" in config.variants:
+                ctx.build(
+                    f"tabpfn_custom{DATA_SUFFIX[data]}",
+                    lambda seed, count, train=train, shared=shared: generate_tabpfn_custom(
+                        train,
+                        dataset.categorical_columns,
+                        dataset.target_column,
+                        count,
+                        seed=seed,
+                        **shared,
+                    ),
+                    top_up=False,
+                )

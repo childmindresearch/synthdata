@@ -181,7 +181,6 @@ def test_a_config_with_no_generator_stops_before_any_stage(tmp_path, monkeypatch
         "generation:\n"
         "  synthcity: {enabled: false}\n"
         "  tabpfn: {enabled: false}\n"
-        "  tabpfgen: {enabled: false}\n"
         "  tabularargn: {enabled: false}\n"
         "  cdtd: {enabled: false}\n"
     )

@@ -37,10 +37,10 @@ flowchart LR
 git clone https://github.com/childmindresearch/synthdata.git
 cd synthdata
 git submodule update --init --recursive
-uv sync --extra tabpfn
+uv sync
 ```
 
-The `tabpfn` extra adds the TabPFN and TabPFGen generators. TabPFN needs a `TABPFN_TOKEN` in a `.env` file at the repository root. Add `--extra refidiff` only if you set `imputation.method: refidiff`.
+List the models to run under `generation.models` in the config (`uv run synthdata-setup --list` shows them). Models whose libraries conflict with the main environment get one of their own, installed on first use. TabPFN needs a `TABPFN_TOKEN` in a `.env` file at the repository root. Add `--extra refidiff` only if you set `imputation.method: refidiff`.
 
 > [!IMPORTANT]
 > The TabPFN model weights are for **non-commercial use only, and so are their outputs**. Read the [TabPFN model license](docs/user-manual.md#tabpfn-model-license) before sharing data they generated.
@@ -171,7 +171,7 @@ Results are scientific artifacts.
 ## Development
 
 ```bash
-uv sync --group dev --extra tabpfn
+uv sync --group dev
 uv run pre-commit install   # once: formatting, and refuses to commit data files
 uv run pytest -m "not integration"
 uv run --with catboost==1.2.10 pytest tests/integration -m "integration and not slow and not regression"

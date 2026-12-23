@@ -25,10 +25,11 @@ resumes: finished models, HPO trials and evaluation checkpoints are reused.
 The generate stage stops instead when the data or the settings they depend on
 changed since (``synthdata.generation.record``).
 
-When the generate stage is selected, every enabled generator with its own
-environment (TabularARGN, CDTD) is checked first (``compute.sync_envs``, see
-``synthdata.generation.env_preflight``): its submodule, ``uv sync --frozen``
-and a torch import, so a broken environment stops the run in seconds.
+When the generate stage is selected, every enabled model is checked first and
+the environment of a model that has its own is installed if it is missing
+(``compute.sync_envs``, see ``synthdata.generation.env_preflight``), so a
+model that cannot run stops the run before any work. ``synthdata-setup`` does
+the same ahead of a run.
 
 Only one run at a time may use an output root: a second ``synthdata-run``
 on the same ``<output root>`` stops at once, since both would write the same

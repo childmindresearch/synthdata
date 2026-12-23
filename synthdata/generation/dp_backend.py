@@ -44,8 +44,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from synthdata.data import Dataset
+from synthdata.config import Config, GenerationConfig
+from synthdata.data import Dataset, file_fingerprint
 from synthdata.generation import dp_domain, sidecar
+from synthdata.generation.generator import PATH_KEYS, Generator, RunContext, SidecarEnv
 from synthdata.utils import get_logger
 
 logger = get_logger(__name__)
@@ -405,3 +407,98 @@ def generate_dp(
         "notes": guarantee_notes(cfg, dataset),
     }
     return scored, release, report
+
+
+#: The environment check of ``envs/opendp``, which has no torch: OpenDP's AIM
+#: and MST run on JAX, on the CPU.
+OPENDP_PROBE = (
+    "import json, importlib.metadata as m, jax, mbi, opendp; "
+    "print(json.dumps({'torch': 'none (opendp ' + m.version('opendp') + ', jax ' "
+    "+ jax.__version__ + ')', 'cuda': False, 'devices': 0}))"
+)
+
+#: ``generation.dp`` keys the record leaves out: the lists only decide which
+#: units there are (a unit's name holds its own mechanism and epsilon), and
+#: the arguments and the domain file are recorded in another form.
+_NOT_RECORDED = ("mechanisms", "epsilons", "mst_params", "aim_params", "domain_path")
+
+
+class DPGenerator(Generator):
+    """AIM and MST on the split before imputation, in their own environment.
+
+    No search and no class quotas: both would read the real rows outside the
+    mechanism's budget.
+    """
+
+    section = "dp"
+
+    def enabled(self, gen_cfg: GenerationConfig) -> bool:
+        return gen_cfg.dp.enabled and bool(gen_cfg.dp.mechanisms)
+
+    def _by_unit(self, gen_cfg: GenerationConfig) -> dict[str, tuple[str, float]]:
+        """The mechanism and epsilon of every unit, by name."""
+        pairs = [(m, e) for m in gen_cfg.dp.mechanisms for e in gen_cfg.dp.epsilons]
+        return dict(zip(gen_cfg.dp.model_names(), pairs, strict=True))
+
+    def units(self, gen_cfg: GenerationConfig) -> list[str]:
+        return gen_cfg.dp.model_names()
+
+    def restrict(self, gen_cfg: GenerationConfig, unit: str) -> None:
+        mechanism, epsilon = self._by_unit(gen_cfg)[unit]
+        gen_cfg.dp.mechanisms, gen_cfg.dp.epsilons = [mechanism], [epsilon]
+
+    def needs_imputed(self, gen_cfg: GenerationConfig) -> bool:
+        return False
+
+    def environment(self, gen_cfg: GenerationConfig) -> SidecarEnv:
+        return SidecarEnv(self.section, gen_cfg.dp.env_dir, probe=OPENDP_PROBE)
+
+    def record_settings(self, cfg: Config, unit: str) -> dict:
+        dp = cfg.generation.dp
+        skipped = (*PATH_KEYS, *_NOT_RECORDED)
+        settings = {k: v for k, v in dataclasses.asdict(dp).items() if k not in skipped}
+        model = {"family": self.section, "unit": unit} | settings
+        # The arguments the unit's own mechanism runs with, defaults included.
+        model["params"] = dp.params_for(unit.split("_eps")[0])
+        # A domain file of its own is not part of the schema's fingerprint:
+        # its content, not its path, decides whether a cached set still holds.
+        if dp.domain == "schema" and dp.domain_path:
+            model["domain_file"] = file_fingerprint(dp.domain_path)
+        return model
+
+    def prepare(self, cfg: Config, dataset: Dataset) -> None:
+        # An incomplete public domain stops the run here, before any model is
+        # fitted, not hours later as one skipped model. Reads no data.
+        build_domain(cfg, dataset)
+
+    def run(self, ctx: RunContext) -> None:
+        dp = ctx.gen_cfg.dp
+        n_fitted = max(len(ctx.dataset.train_df), 1)
+        if dp.delta > 1 / n_fitted**2:
+            logger.warning(
+                "[dp] generation.dp.delta %g is above 1 / (train rows squared) = %.2g; NIST SP "
+                "800-226 asks for a delta well below that",
+                dp.delta,
+                1 / n_fitted**2,
+            )
+        if ctx.gen_cfg.n_replicates > 1:
+            logger.warning(
+                "[dp] each of the %d replicates is a new fit of the mechanism on the same rows; "
+                "releasing more than one adds their epsilons",
+                ctx.gen_cfg.n_replicates,
+            )
+        for name, (mechanism, epsilon) in self._by_unit(ctx.gen_cfg).items():
+
+            def build(seed, count, mechanism=mechanism, epsilon=epsilon):
+                scored, release, report = generate_dp(
+                    ctx.cfg,
+                    ctx.dataset,
+                    mechanism,
+                    epsilon,
+                    count,
+                    seed,
+                    scratch_dir=ctx.scratch_dir,
+                )
+                return scored, {"release": release, "report": report}
+
+            ctx.build(name, build, private=True)

@@ -17,10 +17,8 @@ cd "$(dirname "$0")/.."
 echo "== $(date -Is) scheduled tests on $(git rev-parse --short HEAD)"
 
 git submodule update --init --recursive || exit 1
-uv sync --frozen --group dev --extra tabpfn || exit 1
-uv sync --frozen --project envs/tabularargn || exit 1
-uv sync --frozen --project envs/cdtd || exit 1
-uv sync --frozen --project envs/opendp || exit 1
+uv sync --frozen --group dev || exit 1
+uv run synthdata-setup --models tabularargn cdtd mst aim || exit 1
 
 status=0
 SYNTHDATA_REQUIRE_SIDECARS=1 uv run --with catboost==1.2.10 \

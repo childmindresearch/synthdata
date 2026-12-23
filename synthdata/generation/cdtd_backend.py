@@ -17,7 +17,9 @@ from pathlib import Path
 
 import pandas as pd
 
+from synthdata.config import GenerationConfig
 from synthdata.generation import class_quota, sidecar
+from synthdata.generation.generator import Generator, RunContext, SidecarEnv
 
 RUNNER = "run_cdtd.py"
 
@@ -109,3 +111,35 @@ def generate_cdtd(
     )
     df.attrs["class_sampling"] = report
     return df
+
+
+class CDTDGenerator(Generator):
+    """CDTD on the imputed train split, in its own environment; no search."""
+
+    section = "cdtd"
+
+    def environment(self, gen_cfg: GenerationConfig) -> SidecarEnv:
+        return SidecarEnv(self.section, gen_cfg.cdtd.env_dir, [gen_cfg.cdtd.source_dir])
+
+    def run(self, ctx: RunContext) -> None:
+        config, dataset = ctx.gen_cfg.cdtd, ctx.dataset
+        train = ctx.train_imputed
+        ctx.build(
+            self.section,
+            lambda seed, count: generate_cdtd(
+                train,
+                dataset.all_categorical_columns,
+                dataset.target_column,
+                dataset.target_is_categorical,
+                count,
+                seed,
+                config.env_dir,
+                config.source_dir,
+                params=config.params,
+                fit_params=config.fit_params,
+                sample_params=config.sample_params,
+                class_prior=ctx.class_prior,
+                pool_factor=config.pool_factor,
+                scratch_dir=ctx.scratch_dir,
+            ),
+        )
