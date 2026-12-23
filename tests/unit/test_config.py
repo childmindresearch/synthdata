@@ -793,3 +793,42 @@ def test_disclosure_min_cell_count_defaults_to_five_and_is_validated(tmp_path):
         cfg.disclosure.min_cell_count = bad
         with pytest.raises(ValueError, match=r"disclosure\.min_cell_count"):
             _validate(cfg)
+
+
+#: The least a config needs to load.
+DATA = "data: {source: csv, path: x.csv, target_column: y}\n"
+
+
+def test_a_removed_synthcity_model_is_refused_with_the_reason(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(DATA + "generation:\n  synthcity:\n    names: [ctgan, bayesian_network]\n")
+    with pytest.raises(ValueError, match="'bayesian_network' was removed .*take it out"):
+        load_config(path)
+
+
+@pytest.mark.parametrize(
+    ("hpo", "message"),
+    [
+        # A typo would otherwise leave the model on the library's own range.
+        ("epoch_ranges: {ctgn: [25, 150, 25]}", "ctgn"),
+        ("epoch_ranges: {cdtd: [25, 150, 25]}", "generation.cdtd.fit_params"),
+        ("epoch_ranges: {ctgan: [25, 150, 25]}\n    final_n_iter_override: 200", "limit"),
+    ],
+)
+def test_no_setting_can_contradict_the_training_limit(tmp_path, hpo, message):
+    path = tmp_path / "config.yaml"
+    path.write_text(DATA + f"generation:\n  synthcity:\n    names: [ctgan]\n  hpo:\n    {hpo}\n")
+    with pytest.raises(ValueError, match=message):
+        load_config(path)
+
+
+def test_the_override_may_go_up_to_the_limit_and_is_free_without_one(tmp_path):
+    path = tmp_path / "config.yaml"
+    text = (
+        DATA
+        + "generation:\n  synthcity:\n    names: [ctgan, arf]\n  hpo:\n    final_n_iter_override: "
+    )
+    path.write_text(text + "150\n    epoch_ranges: {ctgan: [25, 150, 25], arf: [1, 5, 1]}\n")
+    assert load_config(path).generation.hpo.final_n_iter_override == 150
+    path.write_text(text + "2000\n")
+    assert load_config(path).generation.hpo.final_n_iter_override == 2000

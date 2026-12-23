@@ -146,7 +146,7 @@ def test_the_planted_dependence_is_found(planted_run):
 #: Both mechanisms on the fixture, next to one ordinary generator.
 OVERRIDES = {
     "generation": {
-        "synthcity": {"names": ["bayesian_network"]},
+        "synthcity": {"names": ["arf"]},
         "hpo": {"enabled": False},
         "dp": {"enabled": True, "mechanisms": ["mst", "aim"], "epsilons": [1.0]},
     },
@@ -160,7 +160,7 @@ def dp_run(tmp_path_factory):
 
 def test_scored_sets_look_like_every_other_models(dp_run):
     made = dp_run.synthetic()
-    reference = made["bayesian_network__rep1"]
+    reference = made["arf__rep1"]
     for name in ("mst_eps1__rep1", "aim_eps1__rep1"):
         frame = made[name]
         assert list(frame.columns) == list(reference.columns)

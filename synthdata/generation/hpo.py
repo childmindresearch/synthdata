@@ -1385,8 +1385,15 @@ def _copy_trials(source: optuna.Study, target: optuna.Study, objective: str) -> 
         )
 
 
-def warm_start_params(hpo_cfg: HPOConfig, study_name: str) -> list[dict]:
-    """Params of the top feasible trials of ``study_name`` in ``hpo.warm_start.storage``."""
+def warm_start_params(
+    hpo_cfg: HPOConfig, study_name: str, max_length: dict[str, int] | None = None
+) -> list[dict]:
+    """Params of the top feasible trials of ``study_name`` in ``hpo.warm_start.storage``.
+
+    ``max_length`` (``{parameter: top}``) lowers a longer training length to
+    this run's limit: Optuna runs an enqueued value as it is, also when it is
+    outside the searched range.
+    """
     cfg = hpo_cfg.warm_start or {}
     storage = cfg.get("storage")
     if not storage:
@@ -1403,7 +1410,11 @@ def warm_start_params(hpo_cfg: HPOConfig, study_name: str) -> list[dict]:
         key=lambda t: t.user_attrs[metric],
         reverse=True,
     )
-    return [dict(t.params) for t in ranked[: int(cfg.get("top_k", 3))]]
+    limits = max_length or {}
+    return [
+        {k: min(v, limits[k]) if k in limits else v for k, v in t.params.items()}
+        for t in ranked[: int(cfg.get("top_k", 3))]
+    ]
 
 
 def _refit_top_k(
@@ -1513,6 +1524,7 @@ def run_study(
     default_params: dict | None = None,
     headroom: dict | None = None,
     fingerprint: str | None = None,
+    max_length: dict[str, int] | None = None,
 ) -> dict:
     """Run (or resume, via SQLite storage) an Optuna study; return best params.
 
@@ -1529,7 +1541,8 @@ def run_study(
     trial budget. ``drop_keys`` are removed from the returned best-params dict.
 
     The first trials are ``default_params`` (with ``hpo.enqueue_defaults``)
-    and the ``hpo.warm_start`` configs. With ``objective: auto``, the
+    and the ``hpo.warm_start`` configs, their training length at most
+    ``max_length`` (see :func:`warm_start_params`). With ``objective: auto``, the
     ``n_startup_trials`` random start-up trials run in a ``<study>_probe``
     study, :func:`choose_objective` picks the objective from them and
     ``headroom`` (the eval function's ``headroom``), and they are copied into
@@ -1612,7 +1625,7 @@ def run_study(
     initial = []
     if hpo_cfg.enqueue_defaults and default_params:
         initial.append(dict(default_params))
-    initial += warm_start_params(hpo_cfg, study_name)
+    initial += warm_start_params(hpo_cfg, study_name, max_length)
 
     def enqueue(s: optuna.Study) -> None:
         for params in initial:

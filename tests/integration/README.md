@@ -18,13 +18,13 @@ Only the `baseline` run uses the fixture's two worker processes, which covers th
 
 | Run | Stages | Used by |
 | --- | --- | --- |
-| `baseline` | the pipeline defaults where CI can run them: impute (miceforest), generate (Bayesian network, CTGAN, both with HPO, class quotas), evaluate (holdout TSTR with kappa, fairness gaps), plot | `test_pipeline_end_to_end.py`, reproducibility and canary comparisons |
+| `baseline` | the pipeline defaults where CI can run them: impute (miceforest), generate (ARF, CTGAN, both with HPO, class quotas), evaluate (holdout TSTR with kappa, fairness gaps), plot | `test_pipeline_end_to_end.py`, reproducibility and canary comparisons |
 | `rerun` | the same config again, no plots | same-seed reproducibility and cache reuse |
 | `holdout_canary` | impute and generate on a copy whose held-out rows were shifted | test rows never reach imputation, HPO or generation |
 | `indicator_only` | median/mode imputation, mostly-missing columns kept as indicators, ARF with HPO | CART fill of recorded rows, ARF's fixed `delta` |
 | `cart_canary` | `indicator_only` on shifted held-out rows | test rows never reach the CART fill or ARF |
-| `archive` | one Bayesian network without a search, two seed replicates, with plots; the test then generates and evaluates the same experiment again with one replicate | `test_archived_outputs.py` |
-| `legacy` | one Bayesian network without a search, one replicate, with plots; the test moves its outputs into the layout from before 0.46.0, evaluates and plots again there, then runs `synthdata-migrate-layout` | `test_layout_migration.py` |
+| `archive` | one ARF without a search, two seed replicates, with plots; the test then generates and evaluates the same experiment again with one replicate | `test_archived_outputs.py` |
+| `legacy` | one ARF without a search, one replicate, with plots; the test moves its outputs into the layout from before 0.46.0, evaluates and plots again there, then runs `synthdata-migrate-layout` | `test_layout_migration.py` |
 | `imputed` | imputation only, with MissForest | `test_metric_known_answers.py`, which scores the planted datasets of `planted.py` on its imputed splits; MissForest's fill |
 
 | File | Marker | What it checks |

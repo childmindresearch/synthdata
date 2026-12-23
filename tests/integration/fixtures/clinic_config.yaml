@@ -76,7 +76,7 @@ generation:
 
   synthcity:
     enabled: true
-    names: [bayesian_network, ctgan]
+    names: [arf, ctgan]
 
   tabpfn:
     enabled: false

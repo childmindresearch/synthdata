@@ -112,9 +112,7 @@ def migration(run):
 def test_an_experiment_of_the_earlier_layout_ran_where_it_was(migration):
     _, _, before, _, _ = migration
     assert "evaluation/data_v_fixture-1/exp_v_legacy/report.md" in before
-    assert (
-        "synthetic_data/data_v_fixture-1/exp_v_legacy/released/bayesian_network__rep1.csv" in before
-    )
+    assert "synthetic_data/data_v_fixture-1/exp_v_legacy/released/arf__rep1.csv" in before
     # The second evaluation there archived the first, one folder in each stage tree.
     archived = [path for path in before if f"/{SUPERSEDED_DIRNAME}/" in path]
     assert any(path.endswith("/report.md") and path.startswith("evaluation/") for path in archived)
@@ -210,7 +208,7 @@ def test_archives_of_the_stage_trees_are_merged_into_the_experiments(migration):
     for name in (
         "report.md",
         "evaluation/ranking_summary.csv",
-        "evaluation/model_cards/bayesian_network.md",
+        "evaluation/model_cards/arf.md",
         "plots/evaluation/utility_vs_privacy.png",
         "cache/evaluation/syntheval_benchmark",
         "README.evaluation.txt",

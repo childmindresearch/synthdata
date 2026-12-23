@@ -120,14 +120,14 @@ def test_the_earlier_evaluation_is_archived_whole(rerun):
     earlier = pd.read_csv(
         archive / "evaluation" / "combined_evaluation.csv", header=[0, 1, 2], index_col=0
     )
-    assert "bayesian_network__rep2" in earlier.index
-    assert "bayesian_network__rep2" not in run.combined().index
+    assert "arf__rep2" in earlier.index
+    assert "arf__rep2" not in run.combined().index
     # Each file under the path it had in the experiment folder, byte for byte.
     for name in (
         "report.md",
         "evaluation/ranking_summary.csv",
         "evaluation/checks.csv",
-        "evaluation/model_cards/bayesian_network.md",
+        "evaluation/model_cards/arf.md",
         "plots/evaluation/utility_vs_privacy.png",
     ):
         assert (archive / name).is_file(), name
@@ -167,19 +167,19 @@ def test_links_of_the_current_and_the_archived_report_resolve(rerun):
     # What the earlier evaluation itself wrote is in the archive, links included.
     for target in ("evaluation/ranking_summary.csv", "plots/evaluation/utility_vs_privacy.png"):
         assert target in _links(archived) and (archived.parent / target).is_file(), target
-    card = archived.parent / "evaluation" / "model_cards" / "bayesian_network.md"
+    card = archived.parent / "evaluation" / "model_cards" / "arf.md"
     assert [(card.parent / t).resolve() for t in _links(card)] == [archived.resolve()]
 
 
 def test_the_folders_in_use_hold_the_current_run_only(rerun):
     run, _, _, _ = rerun
-    assert sorted(p.name for p in run.released_dir.glob("*.csv")) == ["bayesian_network__rep1.csv"]
+    assert sorted(p.name for p in run.released_dir.glob("*.csv")) == ["arf__rep1.csv"]
     kept = list((run.experiment_root / SUPERSEDED_DIRNAME).glob("*/released/*.csv"))
-    assert [p.name for p in kept] == ["bayesian_network__rep2.csv"]
+    assert [p.name for p in kept] == ["arf__rep2.csv"]
     # The scored set of the dropped replicate stays as recorded cache, unread.
-    assert (run.generation_dir / "bayesian_network__rep2.csv").is_file()
+    assert (run.generation_dir / "arf__rep2.csv").is_file()
     report = run.report_path.read_text()
-    assert "bayesian_network__rep2" not in report.split("## 8. File index")[0]
+    assert "arf__rep2" not in report.split("## 8. File index")[0]
     index = report.split("## 8. File index")[1]
     assert "Not this run's results" in index
     assert f"{SUPERSEDED_DIRNAME}/ (evaluation, synthetic data, plots)" in index

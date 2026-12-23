@@ -249,7 +249,7 @@ ARCHIVE = {
     "experiment": {"id": "archive"},
     "generation": {
         "n_replicates": 2,
-        "synthcity": {"names": ["bayesian_network"]},
+        "synthcity": {"names": ["arf"]},
         "hpo": {"enabled": False},
     },
 }
@@ -259,7 +259,7 @@ LEGACY = {
     "experiment": {"id": "legacy"},
     "generation": {
         "n_replicates": 1,
-        "synthcity": {"names": ["bayesian_network"]},
+        "synthcity": {"names": ["arf"]},
         "hpo": {"enabled": False},
     },
 }
