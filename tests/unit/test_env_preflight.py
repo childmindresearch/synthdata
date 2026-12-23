@@ -223,14 +223,22 @@ class TestTabPFNSetup:
 
     def test_a_missing_token_is_a_problem_only_while_weights_are_missing(self, tabpfn, monkeypatch):
         gen = Config().generation
-        assert "TABPFN_TOKEN" in tabpfn.setup_problem(gen)
+        assert "TABPFN_TOKEN" in tabpfn.setup_problem(gen, may_download=True)
         monkeypatch.setenv("TABPFN_TOKEN", "x")
-        assert tabpfn.setup_problem(gen) is None
+        assert tabpfn.setup_problem(gen, may_download=True) is None
+        # With nothing to be downloaded, a token alone is not enough.
+        assert "not downloaded" in tabpfn.setup_problem(gen, may_download=False)
         monkeypatch.delenv("TABPFN_TOKEN")
         for path in missing_weights(gen.tabpfn.model_version):
             path.write_text("")
         # A machine without internet access that has the weights can run.
-        assert tabpfn.setup_problem(gen) is None
+        assert tabpfn.setup_problem(gen, may_download=True) is None
+        assert tabpfn.setup_problem(gen, may_download=False) is None
+
+    def test_an_unknown_version_is_a_problem_before_the_run(self, tabpfn):
+        gen = Config().generation
+        gen.tabpfn.model_version = "v4"
+        assert "it knows: v2" in tabpfn.setup_problem(gen, may_download=True)
 
     def test_setup_downloads_only_the_missing_weights(self, tabpfn, monkeypatch):
         from tabpfn import model_loading

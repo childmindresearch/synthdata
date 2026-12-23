@@ -5,6 +5,8 @@ them without a new test.
 """
 
 import copy
+import dataclasses
+import json
 from pathlib import Path
 
 import pytest
@@ -103,6 +105,14 @@ class TestModelList:
         assert gen.models is None
         assert generation_units(gen) == ["tvae", "tabularargn"]
 
+    def test_a_config_snapshot_loads_as_the_config_it_was_made_from(self, tmp_path):
+        # The snapshot holds the list and the switches the list set.
+        gen = self._load(tmp_path, "  models: [cdtd, mst]\n")
+        raw = {"data": {"source": "uci", "uci_id": 46}, "generation": dataclasses.asdict(gen)}
+        path = tmp_path / "config_snapshot.json"
+        path.write_text(json.dumps(raw))
+        assert load_config(path).generation == gen
+
     def test_an_empty_list_turns_everything_off(self, tmp_path):
         assert self._load(tmp_path, "  models: []\n").enabled_generators() == []
 
@@ -146,8 +156,8 @@ class TestSetupCommand:
 
         calls = []
 
-        def check(gen, *, sync, download, log):
-            calls.append((generation_units(gen), sync, download))
+        def check(gen, *, sync, log):
+            calls.append((generation_units(gen), sync))
             return ["ready"]
 
         monkeypatch.setattr(setup_generators, "check_generators", check)
@@ -158,7 +168,7 @@ class TestSetupCommand:
 
         main(["--models", "cdtd", "arf"])
         main(["--models", "cdtd", "--check"])
-        assert checked == [(["arf", "cdtd"], True, True), (["cdtd"], False, False)]
+        assert checked == [(["arf", "cdtd"], True), (["cdtd"], False)]
 
     def test_all_covers_every_model(self, checked):
         from scripts.setup_generators import main

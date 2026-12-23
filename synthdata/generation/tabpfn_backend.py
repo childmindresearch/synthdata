@@ -175,6 +175,21 @@ def _patch_regression_prediction_device():
     cls._synthdata_cpu_prediction_patched = True  # ty: ignore[missing-attribute]  # our marker
 
 
+def _unknown_version(version: str) -> str:
+    """What to do about a ``model_version`` the installed tabpfn does not have."""
+    from importlib.metadata import version as package_version
+
+    from tabpfn.constants import ModelVersion
+
+    known = ", ".join(v.value for v in ModelVersion)
+    return (
+        f"generation.tabpfn.model_version={version!r} is not available in the "
+        f"installed tabpfn {package_version('tabpfn')} (it knows: {known}). "
+        "If the environment is older than uv.lock, run `uv sync`; "
+        "otherwise pick one of the listed versions."
+    )
+
+
 def set_model_version(version: str) -> None:
     """Make every TabPFN model created afterwards in this process load the
     given weights (``tabpfn.constants.ModelVersion`` value, e.g. ``"v3"``)."""
@@ -184,15 +199,7 @@ def set_model_version(version: str) -> None:
     try:
         model_version = ModelVersion(version)
     except ValueError:
-        from importlib.metadata import version as package_version
-
-        known = ", ".join(v.value for v in ModelVersion)
-        raise ValueError(
-            f"generation.tabpfn.model_version={version!r} is not available in the "
-            f"installed tabpfn {package_version('tabpfn')} (it knows: {known}). "
-            "If the environment is older than uv.lock, run `uv sync`; "
-            "otherwise pick one of the listed versions."
-        ) from None
+        raise ValueError(_unknown_version(version)) from None
     settings.tabpfn.model_version = model_version
     logger.info("[tabpfn] using model weights %s", version)
 
@@ -445,7 +452,7 @@ class TabPFNGenerator(Generator):
     def record_settings(self, cfg: Config, unit: str) -> dict:
         return {"family": self.section, "model_version": cfg.generation.tabpfn.model_version}
 
-    def setup_problem(self, gen_cfg: GenerationConfig) -> str | None:
+    def setup_problem(self, gen_cfg: GenerationConfig, may_download: bool) -> str | None:
         try:
             from tabpfn.browser_auth import get_cached_token
             from tabpfn_extensions import unsupervised  # noqa: F401 - only that it imports
@@ -455,7 +462,12 @@ class TabPFNGenerator(Generator):
         try:
             missing = missing_weights(version)
         except ValueError:
-            missing = {}  # an unknown version: set_model_version names the known ones
+            return f"tabpfn: {_unknown_version(version)}"
+        if missing and not may_download:
+            return (
+                f"tabpfn: the {version} weights are not downloaded; run synthdata-setup where "
+                "there is internet access"
+            )
         # "v2" has no license to accept; downloaded weights need no token.
         if missing and version != "v2" and get_cached_token() is None:
             return f"tabpfn: no TABPFN_TOKEN to download the {version} weights with; {TOKEN_HELP}"

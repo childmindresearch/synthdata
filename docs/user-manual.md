@@ -478,7 +478,7 @@ generation:
     data_variants: [raw]      # a model's own settings stay in its section
 ```
 
-Without `generation.models`, each section's own switch decides, as before version 0.58.0: `enabled` (on by default for `synthcity`, `tabpfn`, `tabularargn` and `cdtd`), `synthcity.names` and `dp.mechanisms`. Setting both stops the run at start-up, so the two can never disagree. A synthcity plugin that is not in the table can only be run through `synthcity.names`.
+Without `generation.models`, each section's own switch decides, as before version 0.58.0: `enabled` (on by default for `synthcity`, `tabpfn`, `tabularargn` and `cdtd`), `synthcity.names` and `dp.mechanisms`. A config where the list and a switch disagree stops at start-up. A synthcity plugin that is not in the table can only be run through `synthcity.names`.
 
 For TabPFN, `variants` picks `standard` and/or `custom`, and `data_variants` picks whether it learns from the `raw` data (TabPFN handles missing values itself) or the `imputed` data. Outputs are named by the data they learned from: `tabpfn_custom_raw` (with its missing values) and `tabpfn_custom_imputed`. `model_version` picks the TabPFN weights (default `v3.5`, which did slightly better than `v3` on Hepatitis and runs faster). Each version works only after you accept its non-commercial license on ux.priorlabs.ai with the account behind your `TABPFN_TOKEN`.
 
@@ -495,11 +495,11 @@ You do not have to install anything per model. Before they start any work, `synt
 1. The source a model needs is checked out (CDTD's `submodules/cdtd_simple`).
 2. Its environment is installed exactly as its lock file says, with the download progress on screen. The first time this takes several GB per environment; after that nothing is installed, no internet access is needed, and the check takes about 10 seconds per environment, most of it the PyTorch import.
 3. The environment's own Python imports PyTorch, and the command prints whether it sees CUDA, for example `synthdata-run: cdtd: envs/cdtd ready, torch 2.14.1+cu130, CUDA available (1 GPU)`. A CPU-only PyTorch is reported but does not stop the run.
-4. TabPFN has its weights, or a `TABPFN_TOKEN` to download them with.
+4. TabPFN's weights are downloaded, which needs a `TABPFN_TOKEN` the first time.
 
 If something is missing that the command cannot fix, it stops before any model is trained and lists every problem at once, each with what to do. It never skips a model silently.
 
-To do this ahead of a run, use `synthdata-setup`. It also downloads TabPFN's weights:
+To do this ahead of a run, use `synthdata-setup`:
 
 ```bash
 uv run synthdata-setup --list                         # the models, their environments, and which are tuned
@@ -508,7 +508,7 @@ uv run synthdata-setup --models tabpfn cdtd           # these models
 uv run synthdata-setup --all --check                  # report what is missing, install nothing
 ```
 
-On a cluster whose compute nodes have no internet access, run it once on the login node; the jobs then find everything in place if they use the same repository folder and home folder. `compute.sync_envs: false` keeps a run from installing anything; the checks still run.
+On a cluster whose compute nodes have no internet access, run it once on the login node; the jobs then find everything in place if they use the same repository folder and home folder. `compute.sync_envs: false` keeps a run from installing or downloading anything; the checks still run, and what is missing stops the run.
 
 ### Adding a generator
 

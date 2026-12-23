@@ -181,12 +181,16 @@ class Generator:
         """The separate environment the models run in; None for the main one."""
         return None
 
-    def setup_problem(self, gen_cfg: GenerationConfig) -> str | None:
-        """Anything else that would stop a fit (a missing token), checked before a run."""
+    def setup_problem(self, gen_cfg: GenerationConfig, may_download: bool) -> str | None:
+        """Anything else that would stop a fit (a missing token), checked before a run.
+
+        ``may_download`` says whether :meth:`download` runs next; without it,
+        files still to be downloaded are a problem too.
+        """
         return None
 
     def download(self, gen_cfg: GenerationConfig, log: Callable[[str], None]) -> None:
-        """Fetch files the first fit would download (``synthdata-setup`` only)."""
+        """Fetch files the first fit would download, such as pretrained weights."""
 
     def prepare(self, cfg: Config, dataset: Dataset) -> None:
         """Checks against the loaded dataset, before any model is fitted. Raises to stop the run."""

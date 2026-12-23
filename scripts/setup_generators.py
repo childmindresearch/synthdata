@@ -70,7 +70,6 @@ def main(argv: list[str] | None = None) -> None:
         ready = check_generators(
             generation,
             sync=not args.check,
-            download=not args.check,
             log=lambda line: print(line, flush=True),
         )
     except EnvPreflightError as exc:

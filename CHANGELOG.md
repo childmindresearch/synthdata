@@ -10,14 +10,15 @@ Models are chosen in one list and set themselves up. Results do not change: ever
 
 ### Added
 
-- **`generation.models`**: one list of the models to run, for example `[ctgan, arf, tabpfn, cdtd, mst]`. It replaces the on/off switches spread over the sections (`enabled`, `synthcity.names`, `dp.mechanisms`), which still work when the list is not set; setting both stops the run at start-up. A misspelt name is met with the closest match. The shipped configs use the list.
+- **`generation.models`**: one list of the models to run, for example `[ctgan, arf, tabpfn, cdtd, mst]`. It replaces the on/off switches spread over the sections (`enabled`, `synthcity.names`, `dp.mechanisms`), which still work when the list is not set; a config where the two disagree stops at start-up. A misspelt name is met with the closest match. The shipped configs use the list.
 - **`synthdata-setup`** installs what models need ahead of a run (`--config`, `--models` or `--all`): submodules, separate environments and TabPFN's weights. `--check` only reports, and `--list` shows every model. Run it once on a machine with internet access when the machine that trains has none.
 - The manual describes how to add a generator (section 7).
 
 ### Changed
 
 - **Plain `uv sync` installs everything the main environment needs**, TabPFN included. `--extra tabpfn` still works and adds nothing.
-- `synthdata-generate` now makes the same checks as `synthdata-run`, so it no longer fails hours in on a missing environment. Both fetch an empty submodule themselves, show the download progress of a first install, need no internet access once the environments are in place, notice a missing `TABPFN_TOKEN` before the run starts, and list every problem at once instead of stopping at the first.
+- `synthdata-generate` now makes the same checks as `synthdata-run`, so it no longer fails hours in on a missing environment. Both fetch an empty submodule themselves, show the download progress of a first install, need no internet access once the environments are in place, download TabPFN's weights before the run starts, so a missing `TABPFN_TOKEN` or license shows at once, and list every problem at once instead of stopping at the first.
+- `compute.sync_envs: false` also stops TabPFN's weights from being downloaded during a run; get them with `synthdata-setup`.
 - Inside the code, every generator implements one interface (`synthdata/generation/generator.py`) and is listed in one place (`registry.py`). The pipeline, setup check, generation record, dashboard and figures no longer name single models.
 
 ### Removed

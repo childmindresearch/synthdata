@@ -970,8 +970,8 @@ class GenerationConfig:
     #: "rtvae", "adsgan", "pategan", "ddpm", "arf", "tabpfn", "tabularargn",
     #: "cdtd", "mst" and "aim" (``synthdata-setup --list`` describes them).
     #: Models left out are off. The sections below keep each model's own
-    #: settings; with this list set, they may not switch models on or off
-    #: themselves (``enabled``, ``synthcity.names``, ``dp.mechanisms``). None
+    #: settings; with this list set, they may not say otherwise which
+    #: models run (``enabled``, ``synthcity.names``, ``dp.mechanisms``). None
     #: (the default) leaves the choice to those keys.
     models: list | None = None
     #: Synthetic rows produced per model (fewer if ``match_class_prior`` leaves
@@ -1117,18 +1117,21 @@ def _apply_model_list(generation: GenerationConfig, raw: dict) -> None:
     """Apply ``generation.models`` of a config file whose ``generation`` section is ``raw``."""
     if generation.models is None:
         return
+    select_models(generation, generation.models)
+    # The same choice said twice is fine: an experiment's config snapshot holds
+    # the list and the switches it set.
     clashes = [
         f"generation.{section}.{key}"
         for section in _GENERATOR_SECTIONS
         for key in ("enabled", _MODEL_LISTS.get(section))
         if key in (raw.get(section) or {})
+        and raw[section][key] != getattr(getattr(generation, section), key)
     ]
     if clashes:
         raise ValueError(
-            f"generation.models already says which models run; remove {', '.join(clashes)} "
+            f"generation.models says otherwise which models run; remove {', '.join(clashes)} "
             "(or generation.models)"
         )
-    select_models(generation, generation.models)
 
 
 #: Shown when no generator is enabled, so the run stops before any work.
@@ -1306,10 +1309,10 @@ class ComputeConfig:
     #: Before generation, ``synthdata-run`` and ``synthdata-generate`` check
     #: that every enabled model can run, and install what is missing: the
     #: separate environment of a model that has one (TabularARGN, CDTD, MST and
-    #: AIM) and its submodule. A problem stops the run at once. An environment
+    #: AIM) and its submodule, and TabPFN's weights. A problem stops the run at once. An environment
     #: that is already in place needs no internet access; ``synthdata-setup``
-    #: installs them ahead of a run. False never installs anything; the checks
-    #: still run.
+    #: installs them ahead of a run. False never installs or downloads
+    #: anything; the checks still run.
     sync_envs: bool = True
 
 

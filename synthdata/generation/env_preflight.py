@@ -12,12 +12,13 @@ and, for each,
    with uv's progress on screen, unless it already matches, which needs no
    internet access;
 3. imports torch in the environment's own Python, to report whether it sees CUDA;
-4. asks the generator what else is missing, such as a token.
+4. asks the generator what else is missing, such as a token, and downloads
+   the files its first fit would need, such as TabPFN's weights.
 
 Every problem is collected and reported at once, so a run with many models
 does not stop at one missing piece after another. ``synthdata-run`` and
 ``synthdata-generate`` do this by themselves; ``synthdata-setup`` does it ahead
-of a run. ``compute.sync_envs: false`` leaves out the installing in 1 and 2.
+of a run. ``compute.sync_envs: false`` leaves out the fetching in 1, 2 and 4.
 """
 
 import json
@@ -131,7 +132,6 @@ def _check_one(
     generator: Generator,
     gen_cfg: GenerationConfig,
     sync: bool,
-    download: bool,
     log: Callable[[str], None],
 ) -> str:
     env = generator.environment(gen_cfg)
@@ -140,10 +140,10 @@ def _check_one(
         if env is None
         else check_env(env, sync=sync, log=log)
     )
-    problem = generator.setup_problem(gen_cfg)
+    problem = generator.setup_problem(gen_cfg, may_download=sync)
     if problem:
         raise EnvPreflightError(problem)
-    if download:
+    if sync:
         try:
             generator.download(gen_cfg, log)
         except (RuntimeError, OSError) as exc:
@@ -155,19 +155,18 @@ def check_generators(
     gen_cfg: GenerationConfig,
     *,
     sync: bool = True,
-    download: bool = False,
     log: Callable[[str], None] = print,
 ) -> list[str]:
     """Check every enabled generator of ``gen_cfg`` and install what it lacks.
 
-    ``download`` also fetches files a model would otherwise download during
-    its first fit. Returns one status line per generator, or raises one
+    With ``sync`` off nothing is installed or downloaded, and what is missing
+    is a problem. Returns one status line per generator, or raises one
     :class:`EnvPreflightError` that names every problem.
     """
     statuses, problems = [], []
     for generator in enabled_generators(gen_cfg):
         try:
-            status = _check_one(generator, gen_cfg, sync, download, log)
+            status = _check_one(generator, gen_cfg, sync, log)
         except EnvPreflightError as exc:
             problems.append(str(exc))
             continue
