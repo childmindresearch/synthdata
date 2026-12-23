@@ -88,7 +88,8 @@ Privacy numbers are evidence from specific attacks, not guarantees. Compare ever
 | --- | --- | --- |
 | `anonymeter_singling_out_risk` | Can an attacker write a rule (for example "born 1950, female, region 4") that matches exactly one real training patient, using only the synthetic data? | 0 = no better against training patients than against unseen ones; 1 = always succeeds. Lower is better. A lower bound: even a copy of train scores low here (see the user manual). |
 | `anonymeter_linkability_risk` (primary) | Given two partial records of the same person (some columns each), can the attacker link them through the synthetic data? | 0 to 1, lower is better. Catches copies well. |
-| `anonymeter_inference_risk` (primary) | Knowing a person's quasi-identifiers, can the attacker guess their sensitive columns better than from unseen real rows? Worst sensitive column. | 0 to 1, lower is better. |
+| `anonymeter_inference_full_record_risk` (primary) | Knowing everything about a person except one sensitive column, can the attacker guess that column more often for training patients than for unseen ones? Worst sensitive column. | 0 to 1, lower is better. A worst case: few real attackers know a whole record. A copy of train scores near 1. |
+| `anonymeter_inference_risk` | The same, for an attacker who knows only the quasi-identifiers. | 0 to 1, lower is better. With coarse quasi-identifiers (many people share the same values) it reads near 0 even for a copy of train, so a low value alone is not evidence of safety: compare with `baseline_train_copy`. |
 | `dcr_closer_to_train_share` | For each synthetic row, is its nearest training row closer than its nearest unseen (test) row? Share of rows where it is. | 0.5 is ideal: synthetic rows are as close to unseen people as to training ones. Above 0.5 means they hug the training rows. |
 | `distance_mia_auc` (primary) | A membership attack that guesses "was this person in training?" from their distance to the synthetic data. | 0.5 is ideal (a coin flip). Higher means membership leaks. |
 | `domias_mia_auc` | DOMIAS, a second membership attack: it guesses "was this person in training?" from whether the synthetic data is denser around them than real data from the same population is. | 0.5 is ideal (a coin flip). Higher means membership leaks. It catches the same copies as `distance_mia_auc` by a different route, so the two should agree; read a disagreement as a reason to look closer. |
@@ -108,14 +109,16 @@ risk = (success on training patients - success on unseen patients) / (1 - succes
 | --- | --- | --- | --- | --- |
 | **Singling out** (`anonymeter_singling_out_risk`) | Only the synthetic data | Finds rules over 3 columns that match exactly one synthetic row, such as "this age, this sex and this test result" | The rule also matches exactly one real person | No (diagnostic) |
 | **Linkability** (`anonymeter_linkability_risk`) | Two separate files about the same people: their quasi-identifiers in one, all their other columns in the other | For each half of a person's record, looks up the 10 nearest synthetic rows | The two lists share a row, so the halves can be joined | Yes |
-| **Inference** (`anonymeter_inference_risk`) | A person's quasi-identifiers | Finds the nearest synthetic row and copies its sensitive value | The guess is right: the same category, or a number within 5% | Yes (the worst sensitive column) |
+| **Inference** (`anonymeter_inference_risk`) | A person's quasi-identifiers | Finds the nearest synthetic row and copies its sensitive value | The guess is right: the same category, or a number within 5% | No (diagnostic) |
+| **Inference, whole record** (`anonymeter_inference_full_record_risk`) | Everything about a person except one sensitive column | The same | The same | Yes (the worst sensitive column) |
 
 How to read them:
 
-- **Quasi-identifiers** (facts an attacker could plausibly know) and **sensitive columns** (the secrets) are whatever you declare in the config. Linkability needs quasi-identifiers, and inference needs both; without them those attacks are skipped. The numbers in the table (3 columns, 10 rows) are defaults.
+- **Quasi-identifiers** (facts an attacker could plausibly know) and **sensitive columns** (the secrets) are whatever you declare in the config. Linkability needs quasi-identifiers, whole-record inference needs sensitive columns, and inference needs both; without them those attacks are skipped. The numbers in the table (3 columns, 10 rows) are defaults.
+- **Why there are two inference attacks.** The first is the attacker you declared. When many people share the same quasi-identifiers, that attacker cannot tell whose row they found, so even a copy of the training rows scores near 0 and a low value is not evidence of safety. The second finds a copied row whatever the quasi-identifiers are, so it can rank models. It is a worst case: few real attackers know a whole record.
 - **A low singling-out risk is weak evidence.** Even a straight copy of the training rows scores low, because the attack only targets a sample of training patients as large as the holdout.
 - By default every row counts as one individual. Set `evaluation.privacy_attacks.unit: patient` to count each patient once.
-- `privacy_attacks.csv` gives each attack's confidence interval, success rates, and whether Anonymeter considered the result reliable.
+- `privacy_attacks.csv` gives each attack's confidence interval, success rates, and whether the result is reliable: false means the attack did no better than guessing, which is common for a sensitive column where nearly everyone has the same value.
 
 ### SynthEval
 

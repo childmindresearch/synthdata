@@ -84,7 +84,7 @@ target,categorical,
 | --- | --- |
 | **Fidelity** | Deviation of column associations from those of the holdout set (`corr_mat_diff_holdout`) |
 | **Utility** | Macro-averaged AUPRC on the holdout set of a classifier trained on synthetic data (`tstr_macro_auprc`) |
-| **Privacy** | Distance-based membership inference (`distance_mia_auc`); linkability and attribute-inference risk under [Anonymeter](docs/metrics-guide.md#how-the-anonymeter-attacks-work) |
+| **Privacy** | Distance-based membership inference (`distance_mia_auc`); linkability risk and whole-record attribute-inference risk (a worst-case attacker) under [Anonymeter](docs/metrics-guide.md#how-the-anonymeter-attacks-work) |
 | **Fairness** | Change, relative to real data, in the between-group differences in prediction rates (`demographic_parity_gap_error`) |
 
 > [!CAUTION]

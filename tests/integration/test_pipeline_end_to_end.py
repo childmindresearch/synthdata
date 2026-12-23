@@ -380,6 +380,7 @@ BOUNDED_METRICS = {
     ("custom", "privacy", "anonymeter_singling_out_risk"): (0, 1),
     ("custom", "privacy", "anonymeter_linkability_risk"): (0, 1),
     ("custom", "privacy", "anonymeter_inference_risk"): (0, 1),
+    ("custom", "privacy", "anonymeter_inference_full_record_risk"): (0, 1),
     ("custom", "privacy", "dcr_closer_to_train_share"): (0, 1),
     ("custom", "privacy", "distance_mia_auc"): (0, 1),
     ("custom", "privacy", "domias_mia_auc"): (0, 1),
@@ -694,7 +695,13 @@ def test_privacy_attacks_table_has_every_attack_with_an_interval(pipeline_run):
     assert set(table["model"]) == set(DATASETS + [f"{b}__rep1" for b in BASELINES])
     sensitive = pipeline_run.cfg.data.sensitive_columns
     for model, rows in table.groupby("model"):
-        assert set(rows["attack"]) == {"singling_out", "linkability", "inference"}, model
+        # inference_full_record was added on purpose in 0.58.0 (docs/verification.md).
+        assert set(rows["attack"]) == {
+            "singling_out",
+            "linkability",
+            "inference",
+            "inference_full_record",
+        }, model
         assert set(rows.loc[rows["attack"] == "inference", "secret"]) == set(sensitive), model
         assert (rows["ci_low"] <= rows["risk"]).all() and (rows["risk"] <= rows["ci_high"]).all()
 

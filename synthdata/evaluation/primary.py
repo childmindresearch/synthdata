@@ -78,6 +78,7 @@ _REFERENCE_CLIP = {
     "anonymeter_singling_out_risk": (0.0, None),
     "anonymeter_linkability_risk": (0.0, None),
     "anonymeter_inference_risk": (0.0, None),
+    "anonymeter_inference_full_record_risk": (0.0, None),
 }
 
 #: Direction of the default primary metrics (+1 higher is better, -1 lower).
@@ -92,6 +93,7 @@ KNOWN_SIGNS = {
     "anonymeter_singling_out_risk": -1.0,
     "anonymeter_linkability_risk": -1.0,
     "anonymeter_inference_risk": -1.0,
+    "anonymeter_inference_full_record_risk": -1.0,
     "demographic_parity_gap_error": -1.0,
     "equalized_odds_gap_error": -1.0,
     "equal_opportunity_gap_error": -1.0,
@@ -474,6 +476,7 @@ ATTACK_METRICS = (
     "anonymeter_singling_out_risk",
     "anonymeter_linkability_risk",
     "anonymeter_inference_risk",
+    "anonymeter_inference_full_record_risk",
 )
 
 #: ``noise_model`` labels of ``primary_metrics.csv`` (:func:`noise_models`).

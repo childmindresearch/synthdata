@@ -192,7 +192,13 @@ def test_per_dataset_tables_cover_every_generator(full_run):
     assert set(gaps.index) == scored
     assert set(attacks["model"]) == scored
     for model, rows in attacks.groupby("model"):
-        assert set(rows["attack"]) == {"singling_out", "linkability", "inference"}, model
+        # inference_full_record was added on purpose in 0.58.0 (docs/verification.md).
+        assert set(rows["attack"]) == {
+            "singling_out",
+            "linkability",
+            "inference",
+            "inference_full_record",
+        }, model
     primary = pd.read_csv(folder / "primary_metrics.csv")
     kept = primary[primary["dropped"].isna()]
     assert set(PARETO_DIMS) <= set(kept["type"])
