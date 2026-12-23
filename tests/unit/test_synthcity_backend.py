@@ -364,7 +364,7 @@ def test_epoch_range_models_are_the_plugins_with_a_training_length():
     from synthdata.config import EPOCH_RANGE_MODELS
     from synthdata.generation.synthcity_backend import length_param
 
-    assert set(ALL_MODELS) == {m for m in EPOCH_RANGE_MODELS if not m.startswith("tabpfgen")}
+    assert set(ALL_MODELS) == set(EPOCH_RANGE_MODELS)
     assert all(length_param(name) for name in ALL_MODELS)
 
 

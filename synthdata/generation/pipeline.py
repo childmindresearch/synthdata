@@ -1,8 +1,9 @@
-"""Orchestrates synthetic data generation: synthcity, TabPFN, TabPFGen, TabularARGN, CDTD, AIM and MST.
+"""Orchestrates synthetic data generation.
 
-For each enabled model family, generates a default synthetic dataset and,
-if ``generation.hpo.enabled``, an Optuna-tuned ``*_hpo`` variant. Everything is
-cached to CSV under ``generation.output_dir`` (skip regeneration unless
+The models are the generators of :mod:`synthdata.generation.registry`; this
+module does what they share. Each enabled model gets a default synthetic
+dataset and, if it has a search and ``generation.hpo.enabled`` is on, an
+Optuna-tuned ``*_hpo`` variant. Everything is cached to CSV under ``generation.output_dir`` (skip regeneration unless
 ``generation.force_retrain``), and best hyperparameters are cached to a shared
 JSON file (see :class:`synthdata.generation.hpo.BestParamsCache`). The stage
 first checks that what is cached was made from the current data and settings
@@ -12,7 +13,6 @@ first checks that what is cached was made from the current data and settings
 import contextlib
 import copy
 import os
-import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -30,8 +30,13 @@ from synthdata.data import (
 )
 from synthdata.generation import cart_fill, class_quota, numeric_format, record
 from synthdata.generation import hpo as hpo_mod
-from synthdata.generation import synthcity_backend as sc
-from synthdata.generation import tabpfn_backend as tpfn
+from synthdata.generation.generator import RunContext
+from synthdata.generation.registry import (
+    enabled_generators,
+    generation_units,
+    generator_of,
+    restrict_to,
+)
 from synthdata.utils import (
     archive_superseded,
     ensure_dir,
@@ -45,13 +50,6 @@ from synthdata.utils import (
     start_archive_run,
 )
 
-# tabpfgen_backend is imported lazily (see the `gen_cfg.tabpfgen.enabled` branch
-# below) because it does `from tabpfgen import TabPFGen` at module scope (to
-# subclass TabPFGenSGLDLabels), which requires the optional `tabpfn` extra.
-# Keeping it out of this module's top-level imports lets `synthdata.generation`
-# (and anything testing config/caching/other-backend logic) import cleanly with
-# only the base dependencies installed.
-
 logger = get_logger(__name__)
 
 #: Ending of the privacy record written next to a differentially private
@@ -61,18 +59,6 @@ PRIVACY_RECORD_SUFFIX = "_privacy.json"
 #: Models whose generation failed in the latest run, by name, with the error
 #: (in ``generation.output_dir``; not a CSV, so evaluation never reads it).
 FAILURES_FILE = "generation_failures.json"
-
-
-def sidecar_scratch_dir(dataset: Dataset) -> Path:
-    """Where the separate-environment generators get their copy of the train rows.
-
-    Under the dataset's data folder (``<data_dir>/scratch``), which already
-    holds the real rows, rather than the system temp folder (see
-    ``synthdata.generation.sidecar``).
-    """
-    from synthdata.generation import sidecar
-
-    return sidecar.scratch_dir_for(dataset.data_dir)
 
 
 def read_failures(output_dir) -> dict[str, str]:
@@ -96,82 +82,8 @@ def _error_text(exc: BaseException) -> str:
 
 
 def needs_imputed_data(gen_cfg) -> bool:
-    """Whether any configured model actually requires the imputed train split.
-
-    synthcity and TabPFGen always fit on ``train_imputed_df``. TabPFN can fit on
-    either split (see ``TabPFNConfig.data_variants``); it only needs imputed data
-    if "imputed" is one of the requested variants.
-    """
-    return (
-        (gen_cfg.synthcity.enabled and bool(gen_cfg.synthcity.names))
-        or gen_cfg.tabpfgen.enabled
-        or gen_cfg.tabularargn.enabled
-        or gen_cfg.cdtd.enabled
-        or (gen_cfg.tabpfn.enabled and "imputed" in gen_cfg.tabpfn.data_variants)
-    )
-
-
-#: Name suffix of each TabPFN data variant (``generation.tabpfn.data_variants``):
-#: "raw" fits on the train split with its missing values, which TabPFN handles
-#: natively; "imputed" on the imputed split every other model uses.
-TABPFN_DATA_SUFFIX = {"raw": "_raw", "imputed": "_imputed"}
-
-
-def generation_units(gen_cfg) -> list[str]:
-    """The independent pieces of work of a generation run, one process each.
-
-    A unit is one model with everything it trains: its untuned fits, its HPO
-    search and its tuned fits (a synthcity model or a TabPFGen variant), or
-    one TabPFN variant on one data variant. Every unit's seeds are its own,
-    so units give the same datasets in any order or process.
-    """
-    units = list(gen_cfg.synthcity.names) if gen_cfg.synthcity.enabled else []
-    if gen_cfg.tabpfn.enabled:
-        units += [
-            f"tabpfn_{variant}{TABPFN_DATA_SUFFIX[data]}"
-            for data in gen_cfg.tabpfn.data_variants
-            for variant in gen_cfg.tabpfn.variants
-        ]
-    if gen_cfg.tabpfgen.enabled:
-        units += [f"tabpfgen_{variant}" for variant in gen_cfg.tabpfgen.variants]
-    if gen_cfg.tabularargn.enabled:
-        units.append("tabularargn")
-    if gen_cfg.cdtd.enabled:
-        units.append("cdtd")
-    if gen_cfg.dp.enabled:
-        units += gen_cfg.dp.model_names()
-    return units
-
-
-def _only(gen_cfg, unit: str) -> None:
-    """Restrict ``gen_cfg`` (a copy) to the one unit ``unit`` of :func:`generation_units`."""
-    synthcity = unit in gen_cfg.synthcity.names and gen_cfg.synthcity.enabled
-    gen_cfg.synthcity.names = [unit] if synthcity else []
-    gen_cfg.synthcity.enabled = synthcity
-    tabpfn = [
-        (variant, data)
-        for data in gen_cfg.tabpfn.data_variants
-        for variant in gen_cfg.tabpfn.variants
-        if unit == f"tabpfn_{variant}{TABPFN_DATA_SUFFIX[data]}"
-    ]
-    gen_cfg.tabpfn.enabled = gen_cfg.tabpfn.enabled and bool(tabpfn)
-    if tabpfn:
-        gen_cfg.tabpfn.variants, gen_cfg.tabpfn.data_variants = [tabpfn[0][0]], [tabpfn[0][1]]
-    tabpfgen = unit.removeprefix("tabpfgen_") if unit.startswith("tabpfgen_") else None
-    gen_cfg.tabpfgen.enabled = gen_cfg.tabpfgen.enabled and tabpfgen in gen_cfg.tabpfgen.variants
-    if gen_cfg.tabpfgen.enabled:
-        gen_cfg.tabpfgen.variants = [tabpfgen]
-    gen_cfg.tabularargn.enabled = gen_cfg.tabularargn.enabled and unit == "tabularargn"
-    gen_cfg.cdtd.enabled = gen_cfg.cdtd.enabled and unit == "cdtd"
-    dp = [
-        (mechanism, epsilon)
-        for mechanism in gen_cfg.dp.mechanisms
-        for epsilon in gen_cfg.dp.epsilons
-        if type(gen_cfg.dp)(mechanisms=[mechanism], epsilons=[epsilon]).model_names() == [unit]
-    ]
-    gen_cfg.dp.enabled = gen_cfg.dp.enabled and bool(dp)
-    if dp:
-        gen_cfg.dp.mechanisms, gen_cfg.dp.epsilons = [dp[0][0]], [dp[0][1]]
+    """Whether any configured model requires the imputed train split."""
+    return any(g.needs_imputed(gen_cfg) for g in enabled_generators(gen_cfg))
 
 
 def _unit_worker(cfg: Config, dataset: Dataset, unit: str, device: str):
@@ -183,7 +95,7 @@ def _unit_worker(cfg: Config, dataset: Dataset, unit: str, device: str):
     sub = copy.deepcopy(cfg)
     sub.device = device
     sub.compute.workers = 1
-    _only(sub.generation, unit)
+    restrict_to(sub.generation, unit)
     if device.startswith("cuda:"):
         # Backends that pick "cuda" themselves (TabPFN) use the current device.
         import torch
@@ -196,22 +108,14 @@ def _unit_worker(cfg: Config, dataset: Dataset, unit: str, device: str):
     return datasets, generated
 
 
-#: Units without an HPO budget that still take long: TabPFN's fits grow with
-#: the square of the column count (about 6 h per replicate on the 9,000-row
-#: simulated clinical data), so they start first.
-_SLOW_UNITS = ("tabpfn_",)
-
-
 def _unit_priority(gen_cfg, unit: str) -> float:
-    """Seconds of HPO budget (TabPFN first): the units that take longest start first."""
-    if unit.startswith(_SLOW_UNITS):
+    """Seconds of HPO budget: the units that take longest start first (see ``Generator.slow``)."""
+    generator = generator_of(gen_cfg, unit)
+    if generator.slow:
         return float("inf")
-    budget = (
-        hpo_mod.model_budget(gen_cfg.hpo, unit)[1]
-        if gen_cfg.hpo.enabled and unit in gen_cfg.synthcity.names
-        else None
-    )
-    return float(budget or 0)
+    if not gen_cfg.hpo.enabled or not generator.has_search(gen_cfg, unit):
+        return 0.0
+    return float(hpo_mod.model_budget(gen_cfg.hpo, unit)[1] or 0)
 
 
 def _run_unit_workers(cfg: Config, dataset: Dataset, device: str) -> dict:
@@ -284,39 +188,6 @@ def _run_unit_workers(cfg: Config, dataset: Dataset, device: str) -> dict:
     return run.results
 
 
-def _plan_work(name: str, gen_cfg) -> None:
-    """Tell the GPU slots (synthdata.gpu_slots) how much training ``name`` has ahead.
-
-    Untuned and tuned fits at the top of the searched epoch range, trials at
-    its middle; the slots turn this into seconds with the model's speed.
-    """
-    try:
-        bounds = sc.length_range(name, gen_cfg.hpo)
-    except Exception:  # noqa: BLE001 - a plugin that does not load fails in its own fit
-        bounds = None
-    top = float(bounds[1]) if bounds else 1.0
-    middle = (bounds[0] + bounds[1]) / 2 if bounds else 1.0
-    work = gpu_slots.plan(name)
-    work.add(2 * gen_cfg.n_replicates, top)
-    if gen_cfg.hpo.enabled:
-        work.add(hpo_mod.model_budget(gen_cfg.hpo, name)[0], middle)
-
-
-def _untuned_fit_seconds(output_dir, name: str, measured: float) -> float:
-    """Seconds ``name``'s untuned fits took, remembered across resumed runs.
-
-    A resumed run loads the untuned datasets from cache in no time, so the
-    first measurement is kept in ``untuned_fit_seconds.json``.
-    """
-    path = Path(output_dir) / "untuned_fit_seconds.json"
-    with FileLock(f"{path}.lock"):
-        record = load_json(path, {})
-        if measured >= 60 or name not in record:
-            record[name] = round(measured)
-            save_json(path, record)
-        return float(record[name])
-
-
 def run_generation(
     cfg: Config,
     dataset: Dataset,
@@ -349,12 +220,9 @@ def run_generation(
         raise RuntimeError(
             "Dataset must be imputed before generation (run synthdata.imputation.run_imputation first)"
         )
-    if cfg.generation.dp.enabled and not _worker:
-        # An incomplete public domain stops the run here, before any model is
-        # fitted, not hours later as one skipped model. Reads no data.
-        from synthdata.generation import dp_backend
-
-        dp_backend.build_domain(cfg, dataset)
+    if not _worker:
+        for generator in enabled_generators(cfg.generation):
+            generator.prepare(cfg, dataset)
     if cfg.generation.hpo.enabled and dataset.tuning_index.empty:
         raise RuntimeError(
             "generation.hpo.enabled needs a tuning split to score candidates on; set "
@@ -756,407 +624,24 @@ def run_generation(
     def _plot(name, df, extra):
         _plot_generated(plot_callback, experiment, name, df, extra)
 
-    # ------------------------------------------------------------------
-    # synthcity models
-    # ------------------------------------------------------------------
-    if gen_cfg.synthcity.enabled and gen_cfg.synthcity.names:
-        # synthcity's sensitive_features are the secrets its attribute-inference
-        # and l-diversity metrics target; the fairness column is a protected group.
-        fairness_column = dataset.protected_columns[0] if dataset.protected_columns else None
-        train_loader = sc.make_loader(
-            dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df"),
-            dataset.target_column,
-            dataset.sensitive_columns,
-            random_state=seed,
-            fairness_column=fairness_column,
-        )
-        search_loader = (
-            sc.make_loader(
-                dataset.require_imputed(dataset.search_train_imputed_df, "search_train_imputed_df"),
-                dataset.target_column,
-                dataset.sensitive_columns,
-                random_state=seed,
-                fairness_column=fairness_column,
-            )
-            if gen_cfg.hpo.enabled
-            else None
-        )
-
-        for name in gen_cfg.synthcity.names:
-            _plan_work(name, gen_cfg)
-            # The untuned fits take about as long as the tuned ones will (same
-            # training-length cap), so their time is what the search leaves for them.
-            untuned_started = time.monotonic()
-            _cached_or_build(
-                name,
-                lambda seed, count, name=name: sc.fit_generate(
-                    name,
-                    sc.untuned_params(name, gen_cfg.hpo),
-                    train_loader,
-                    count,
-                    seed,
-                    workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
-                    device=device,
-                    classification=dataset.target_is_categorical,
-                    class_prior=class_prior,
-                    discrete_columns=dataset.all_categorical_columns,
-                    kind="untuned",
-                ),
-            )
-
-            untuned_seconds = _untuned_fit_seconds(
-                output_dir, name, time.monotonic() - untuned_started
-            )
-            # A failed search skips the tuned model only; the untuned one is kept.
-            with _skip_on_failure(f"{name}_hpo"):
-                if gen_cfg.hpo.enabled and hpo_mod.model_budget(gen_cfg.hpo, name)[0] > 0:
-                    if not _search_is_cached("synthcity", name):
-                        assert hpo_eval_fn is not None  # synthcity models read imputed data
-                        objective = sc.build_synthcity_objective(
-                            name,
-                            search_loader,
-                            gen_cfg.hpo,
-                            seed,
-                            hpo_eval_fn,
-                            hpo_n_samples,
-                            workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
-                            device=device,
-                            classification=dataset.target_is_categorical,
-                            class_prior=search_prior,
-                            discrete_columns=dataset.all_categorical_columns,
-                        )
-                        params = _run_search(
-                            f"{name}_hpo",
-                            f"hpo_{name}",
-                            objective,
-                            gen_cfg.hpo,
-                            output_dir,
-                            seed,
-                            reserve_seconds=untuned_seconds,
-                            default_params=sc.default_trial_params(name, gen_cfg.hpo),
-                            max_length=sc.max_length(name, gen_cfg.hpo),
-                            headroom=hpo_eval_fn.headroom,
-                        )
-                        best_params.set("synthcity", name, params)
-                    # No feasible trial ({}): fit the untuned model's params, so the
-                    # fallback keeps the capped training length instead of the
-                    # library default (RTVAE diverged at 1000 epochs on LORIS).
-                    tuned = sc.cap_length(
-                        name, dict(best_params.get("synthcity", name)), gen_cfg.hpo
-                    )
-                    params = tuned or sc.untuned_params(name, gen_cfg.hpo)
-
-                    # Decided before the training-length override below: with it
-                    # the fallback would be fitted at another length than the
-                    # untuned model, and evaluation leaves a fallback out by its
-                    # empty best-params entry either way (``untuned_fallbacks``).
-                    if not tuned or params == sc.untuned_params(name, gen_cfg.hpo):
-                        _skip_untuned_repeat(name)
-                        continue
-
-                    override = gen_cfg.hpo.final_n_iter_override
-                    if override and sc.plugin_accepts(name, "n_iter"):
-                        params["n_iter"] = override
-
-                    _cached_or_build(
-                        f"{name}_hpo",
-                        lambda seed, count, name=name, params=params: sc.fit_generate(
-                            name,
-                            params,
-                            train_loader,
-                            count,
-                            seed,
-                            workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
-                            device=device,
-                            classification=dataset.target_is_categorical,
-                            class_prior=class_prior,
-                            discrete_columns=dataset.all_categorical_columns,
-                            kind="tuned",
-                        ),
-                    )
-
-    # ------------------------------------------------------------------
-    # TabPFN models (no HPO; can fit on the original pre-imputation train
-    # split and/or the imputed one -- see gen_cfg.tabpfn.data_variants)
-    # ------------------------------------------------------------------
-    if gen_cfg.tabpfn.enabled or gen_cfg.tabpfgen.enabled:
-        tpfn.set_model_version(gen_cfg.tabpfn.model_version)
-    if gen_cfg.tabpfn.enabled:
-        tpfn.validate_tabpfn_target(dataset.target_column, dataset.target_is_categorical)
-        for data_variant in gen_cfg.tabpfn.data_variants:
-            suffix = TABPFN_DATA_SUFFIX[data_variant]
-            if data_variant == "imputed":
-                train_df_variant = dataset.require_imputed(
-                    dataset.train_imputed_df, "train_imputed_df"
-                )
-            else:
-                train_df_variant = dataset.train_df
-
-            if "standard" in gen_cfg.tabpfn.variants:
-                _cached_or_build(
-                    f"tabpfn_standard{suffix}",
-                    lambda seed, count, train_df_variant=train_df_variant: (
-                        tpfn.generate_tabpfn_standard(
-                            train_df_variant,
-                            dataset.feature_columns,
-                            dataset.categorical_columns,
-                            dataset.target_column,
-                            count,
-                            target_is_categorical=dataset.target_is_categorical,
-                            variable_schema_fingerprint=dataset.variable_schema_fingerprint,
-                            seed=seed,
-                        )
-                    ),
-                    top_up=False,
-                )
-            if "custom" in gen_cfg.tabpfn.variants:
-                _cached_or_build(
-                    f"tabpfn_custom{suffix}",
-                    lambda seed, count, train_df_variant=train_df_variant: (
-                        tpfn.generate_tabpfn_custom(
-                            train_df_variant,
-                            dataset.categorical_columns,
-                            dataset.target_column,
-                            count,
-                            target_is_categorical=dataset.target_is_categorical,
-                            variable_schema_fingerprint=dataset.variable_schema_fingerprint,
-                            seed=seed,
-                        )
-                    ),
-                    top_up=False,
-                )
-
-    # ------------------------------------------------------------------
-    # TabPFGen models (use the imputed train split)
-    # ------------------------------------------------------------------
-    if gen_cfg.tabpfgen.enabled:
-        from synthdata.generation import tabpfgen_backend as tpfgen
-
-        eval_fn = hpo_eval_fn
-
-        if "standard" in gen_cfg.tabpfgen.variants:
-            _cached_or_build(
-                "tabpfgen_standard",
-                lambda seed, count: tpfgen.generate_tabpfgen_standard(
-                    dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df"),
-                    dataset.feature_columns,
-                    dataset.categorical_columns,
-                    dataset.target_column,
-                    count,
-                    tabpfgen_params=tpfgen.capped_params(
-                        gen_cfg.tabpfgen.standard_params, "tabpfgen_standard", gen_cfg.hpo
-                    ),
-                ),
-            )
-
-            if (
-                gen_cfg.hpo.enabled
-                and hpo_mod.model_budget(gen_cfg.hpo, "tabpfgen_standard")[0] > 0
-            ):
-                with _skip_on_failure("tabpfgen_standard_hpo"):
-                    if not _search_is_cached("tabpfgen", "tabpfgen_standard"):
-                        objective = tpfgen.build_tabpfgen_standard_objective(
-                            dataset.require_imputed(
-                                dataset.search_train_imputed_df, "search_train_imputed_df"
-                            ),
-                            dataset.feature_columns,
-                            dataset.categorical_columns,
-                            dataset.target_column,
-                            hpo_n_samples,
-                            tpfgen.sgld_range("tabpfgen_standard", gen_cfg.hpo),
-                            eval_fn,
-                        )
-                        params = _run_search(
-                            "tabpfgen_standard_hpo",
-                            "hpo_tabpfgen_standard",
-                            objective,
-                            gen_cfg.hpo,
-                            output_dir,
-                            seed,
-                            headroom=getattr(eval_fn, "headroom", None),
-                            max_length={
-                                "n_sgld_steps": tpfgen.sgld_range("tabpfgen_standard", gen_cfg.hpo)[
-                                    1
-                                ]
-                            },
-                        )
-                        best_params.set("tabpfgen", "tabpfgen_standard", params)
-                    params = tpfgen.capped_params(
-                        best_params.get("tabpfgen", "tabpfgen_standard"),
-                        "tabpfgen_standard",
-                        gen_cfg.hpo,
-                    )
-
-                    _cached_or_build(
-                        "tabpfgen_standard_hpo",
-                        lambda seed, count, params=params: tpfgen.generate_tabpfgen_standard(
-                            dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df"),
-                            dataset.feature_columns,
-                            dataset.categorical_columns,
-                            dataset.target_column,
-                            count,
-                            tabpfgen_params=params,
-                            relabel_with_classifier=True,
-                        ),
-                    )
-
-        if "custom" in gen_cfg.tabpfgen.variants:
-            _cached_or_build(
-                "tabpfgen_custom",
-                lambda seed, count: tpfgen.generate_tabpfgen_custom(
-                    dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df"),
-                    dataset.feature_columns,
-                    dataset.categorical_columns,
-                    dataset.target_column,
-                    count,
-                    seed=seed,
-                    sgld_params=tpfgen.capped_params(
-                        gen_cfg.tabpfgen.custom_params or tpfgen.CUSTOM_DEFAULTS,
-                        "tabpfgen_custom",
-                        gen_cfg.hpo,
-                    ),
-                ),
-            )
-
-            if gen_cfg.hpo.enabled and hpo_mod.model_budget(gen_cfg.hpo, "tabpfgen_custom")[0] > 0:
-                with _skip_on_failure("tabpfgen_custom_hpo"):
-                    if not _search_is_cached("tabpfgen", "tabpfgen_custom"):
-                        objective = tpfgen.build_tabpfgen_custom_objective(
-                            dataset.require_imputed(
-                                dataset.search_train_imputed_df, "search_train_imputed_df"
-                            ),
-                            dataset.feature_columns,
-                            dataset.categorical_columns,
-                            dataset.target_column,
-                            hpo_n_samples,
-                            tpfgen.sgld_range("tabpfgen_custom", gen_cfg.hpo),
-                            eval_fn,
-                            seed=seed,
-                        )
-                        params = _run_search(
-                            "tabpfgen_custom_hpo",
-                            "hpo_tabpfgen_custom",
-                            objective,
-                            gen_cfg.hpo,
-                            output_dir,
-                            seed,
-                            headroom=getattr(eval_fn, "headroom", None),
-                            max_length={
-                                "n_sgld_steps": tpfgen.sgld_range("tabpfgen_custom", gen_cfg.hpo)[1]
-                            },
-                        )
-                        best_params.set("tabpfgen", "tabpfgen_custom", params)
-                    params = tpfgen.capped_params(
-                        best_params.get("tabpfgen", "tabpfgen_custom") or tpfgen.CUSTOM_DEFAULTS,
-                        "tabpfgen_custom",
-                        gen_cfg.hpo,
-                    )
-
-                    _cached_or_build(
-                        "tabpfgen_custom_hpo",
-                        lambda seed, count, params=params: tpfgen.generate_tabpfgen_custom(
-                            dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df"),
-                            dataset.feature_columns,
-                            dataset.categorical_columns,
-                            dataset.target_column,
-                            count,
-                            seed=seed,
-                            sgld_params=params,
-                        ),
-                    )
-
-    # ------------------------------------------------------------------
-    # TabularARGN (imputed train split; its own environment, no HPO)
-    # ------------------------------------------------------------------
-    if gen_cfg.tabularargn.enabled:
-        from synthdata.generation import tabularargn_backend as argn
-
-        train_imputed = dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df")
-        _cached_or_build(
-            "tabularargn",
-            lambda seed, count: argn.generate_tabularargn(
-                train_imputed,
-                dataset.all_categorical_columns,
-                dataset.target_column,
-                dataset.target_is_categorical,
-                count,
-                seed,
-                device,
-                gen_cfg.tabularargn.env_dir,
-                params=gen_cfg.tabularargn.params,
-                sample_params=gen_cfg.tabularargn.sample_params,
-                class_prior=class_prior,
-                scratch_dir=sidecar_scratch_dir(dataset),
-            ),
-        )
-
-    # ------------------------------------------------------------------
-    # CDTD (imputed train split; its own environment, no HPO)
-    # ------------------------------------------------------------------
-    if gen_cfg.cdtd.enabled:
-        from synthdata.generation import cdtd_backend
-
-        cdtd_cfg = gen_cfg.cdtd
-        train_imputed = dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df")
-        _cached_or_build(
-            "cdtd",
-            lambda seed, count: cdtd_backend.generate_cdtd(
-                train_imputed,
-                dataset.all_categorical_columns,
-                dataset.target_column,
-                dataset.target_is_categorical,
-                count,
-                seed,
-                cdtd_cfg.env_dir,
-                cdtd_cfg.source_dir,
-                params=cdtd_cfg.params,
-                fit_params=cdtd_cfg.fit_params,
-                sample_params=cdtd_cfg.sample_params,
-                class_prior=class_prior,
-                pool_factor=cdtd_cfg.pool_factor,
-                scratch_dir=sidecar_scratch_dir(dataset),
-            ),
-        )
-
-    # ------------------------------------------------------------------
-    # AIM and MST (differentially private; train split before imputation;
-    # their own environment, no HPO, no class quotas)
-    # ------------------------------------------------------------------
-    if gen_cfg.dp.enabled:
-        from synthdata.generation import dp_backend
-
-        dp_cfg = gen_cfg.dp
-        n_fitted = len(dataset.train_df)
-        if dp_cfg.delta > 1 / max(n_fitted, 1) ** 2:
-            logger.warning(
-                "[dp] generation.dp.delta %g is above 1 / (train rows squared) = %.2g; NIST SP "
-                "800-226 asks for a delta well below that",
-                dp_cfg.delta,
-                1 / max(n_fitted, 1) ** 2,
-            )
-        if gen_cfg.n_replicates > 1:
-            logger.warning(
-                "[dp] each of the %d replicates is a new fit of the mechanism on the same rows; "
-                "releasing more than one adds their epsilons",
-                gen_cfg.n_replicates,
-            )
-        for mechanism in dp_cfg.mechanisms:
-            for epsilon in dp_cfg.epsilons:
-                name = type(dp_cfg)(mechanisms=[mechanism], epsilons=[epsilon]).model_names()[0]
-
-                def build(seed, count, mechanism=mechanism, epsilon=epsilon):
-                    scored, release, report = dp_backend.generate_dp(
-                        cfg,
-                        dataset,
-                        mechanism,
-                        epsilon,
-                        count,
-                        seed,
-                        scratch_dir=sidecar_scratch_dir(dataset),
-                    )
-                    return scored, {"release": release, "report": report}
-
-                _cached_or_build(name, build, private=True)
+    ctx = RunContext(
+        cfg=cfg,
+        dataset=dataset,
+        device=device,
+        output_dir=output_dir,
+        class_prior=class_prior,
+        search_prior=search_prior,
+        hpo_n_samples=hpo_n_samples,
+        hpo_eval_fn=hpo_eval_fn,
+        best_params=best_params,
+        build=_cached_or_build,
+        run_search=_run_search,
+        search_is_cached=_search_is_cached,
+        skip_on_failure=_skip_on_failure,
+        skip_untuned_repeat=_skip_untuned_repeat,
+    )
+    for generator in enabled_generators(gen_cfg):
+        generator.run(ctx)
 
     return _finish(output_dir, synthetic_datasets, _worker)
 

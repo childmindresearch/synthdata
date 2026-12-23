@@ -21,11 +21,11 @@ from synthdata.data import load_dataset, remask_synthetic
 from synthdata.generation import dp_backend, dp_domain, record, sidecar
 from synthdata.generation.pipeline import (
     PRIVACY_RECORD_SUFFIX,
-    _only,
     generation_units,
     needs_imputed_data,
     run_generation,
 )
+from synthdata.generation.registry import restrict_to
 from tests.integration.conftest import render_config
 
 
@@ -83,7 +83,7 @@ def test_dp_models_are_named_by_mechanism_and_budget(clinic):
     # They fit on the split before imputation.
     assert not needs_imputed_data(gen)
 
-    _only(gen, "aim_eps0p5")
+    restrict_to(gen, "aim_eps0p5")
     assert (gen.dp.mechanisms, gen.dp.epsilons) == (["aim"], [0.5])
     assert generation_units(gen) == ["aim_eps0p5"]
 

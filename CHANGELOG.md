@@ -4,6 +4,27 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.59.0 (2026-12-23)
+
+Models are chosen in one list and set themselves up. Results do not change: every remaining model gets the same data, settings and seeds as before, existing experiment ids stay valid, and the golden references need no re-recording for this release. Existing configs keep working, unless they turn on TabPFGen, which is removed.
+
+### Added
+
+- **`generation.models`**: one list of the models to run, for example `[ctgan, arf, tabpfn, cdtd, mst]`. It replaces the on/off switches spread over the sections (`enabled`, `synthcity.names`, `dp.mechanisms`), which still work when the list is not set; a config where the two disagree stops at start-up. A misspelt name is met with the closest match. The shipped configs use the list.
+- **`synthdata-setup`** installs what models need ahead of a run (`--config`, `--models` or `--all`): submodules, separate environments and TabPFN's weights. `--check` only reports, and `--list` shows every model. Run it once on a machine with internet access when the machine that trains has none.
+- The manual describes how to add a generator (section 7).
+
+### Changed
+
+- **Plain `uv sync` installs everything the main environment needs**, TabPFN included. `--extra tabpfn` still works and adds nothing.
+- `synthdata-generate` now makes the same checks as `synthdata-run`, so it no longer fails hours in on a missing environment. Both fetch an empty submodule themselves, show the download progress of a first install, need no internet access once the environments are in place, download TabPFN's weights before the run starts, so a missing `TABPFN_TOKEN` or license shows at once, and list every problem at once instead of stopping at the first.
+- `compute.sync_envs: false` also stops TabPFN's weights from being downloaded during a run; get them with `synthdata-setup`.
+- Inside the code, every generator implements one interface (`synthdata/generation/generator.py`) and is listed in one place (`registry.py`). The pipeline, setup check, generation record, dashboard and figures no longer name single models.
+
+### Removed
+
+- **TabPFGen** (`generation.tabpfgen`). It was off in every shipped config because its output is near-copies of training rows (docs/verification.md). A section that is switched off is ignored; one that is switched on stops the run at start-up. Finished experiments that hold it stay readable.
+
 ## 0.58.1 (2026-12-23)
 
 Documentation only. No code, config key, output file or result changes, so no new experiment id or golden re-record is needed.

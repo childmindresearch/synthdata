@@ -9,7 +9,8 @@ import pandas as pd
 import pytest
 
 from synthdata.generation.class_quota import class_quotas
-from synthdata.generation.pipeline import _only, generation_units, run_generation
+from synthdata.generation.pipeline import generation_units, run_generation
+from synthdata.generation.registry import restrict_to
 
 pytestmark = pytest.mark.unit
 
@@ -17,12 +18,11 @@ pytestmark = pytest.mark.unit
 @pytest.fixture(autouse=True)
 def _no_tabpfn_weights(mocker):
     """Selecting TabPFN weights imports tabpfn, which CI does not install."""
-    return mocker.patch("synthdata.generation.pipeline.tpfn.set_model_version")
+    return mocker.patch("synthdata.generation.tabpfn_backend.set_model_version")
 
 
 def _configure_tabpfn_only(cfg):
     cfg.generation.synthcity.enabled = False
-    cfg.generation.tabpfgen.enabled = False
     cfg.generation.hpo.enabled = False
     cfg.generation.tabpfn.enabled = True
     cfg.generation.tabpfn.variants = ["custom"]
@@ -55,7 +55,7 @@ def test_tabpfn_generation_forwards_schema_derived_feature_roles(make_config, ma
     _set_schema(dataset, target_kind="categorical")
     generated = dataset.train_df.copy()
     mock_generate = mocker.patch(
-        "synthdata.generation.pipeline.tpfn.generate_tabpfn_custom",
+        "synthdata.generation.tabpfn_backend.generate_tabpfn_custom",
         return_value=(generated, None),
     )
 
@@ -83,7 +83,7 @@ def test_continuous_target_fails_before_tabpfn_cache_lookup(make_config, make_da
     cached_path = output_path / "tabpfn_custom_raw__rep1.csv"
     cached_contents = "cached,target\n1,0\n"
     cached_path.write_text(cached_contents)
-    mock_generate = mocker.patch("synthdata.generation.pipeline.tpfn.generate_tabpfn_custom")
+    mock_generate = mocker.patch("synthdata.generation.tabpfn_backend.generate_tabpfn_custom")
 
     with pytest.raises(ValueError, match="target column 'target'.*continuous"):
         run_generation(cfg, dataset)
@@ -95,16 +95,15 @@ def test_continuous_target_fails_before_tabpfn_cache_lookup(make_config, make_da
 def test_each_replicate_is_built_with_its_own_seed(make_config, make_dataset, mocker):
     cfg = make_config()
     cfg.generation.tabpfn.enabled = False
-    cfg.generation.tabpfgen.enabled = False
     cfg.generation.hpo.enabled = False
     cfg.generation.synthcity.names = ["ctgan"]
     cfg.generation.n_replicates = 3
     cfg.generation.match_class_prior = False
     dataset = make_dataset()
     dataset.train_imputed_df = dataset.train_df
-    mocker.patch("synthdata.generation.pipeline.sc.make_loader")
+    mocker.patch("synthdata.generation.synthcity_backend.make_loader")
     mock_fit = mocker.patch(
-        "synthdata.generation.pipeline.sc.fit_generate",
+        "synthdata.generation.synthcity_backend.fit_generate",
         side_effect=lambda *args, **kwargs: dataset.train_df.assign(seed=args[4]),
     )
 
@@ -124,7 +123,6 @@ def test_each_replicate_is_built_with_its_own_seed(make_config, make_dataset, mo
 def test_generated_numbers_get_the_train_decimals_and_range(make_config, make_dataset, mocker):
     cfg = make_config()
     cfg.generation.tabpfn.enabled = False
-    cfg.generation.tabpfgen.enabled = False
     cfg.generation.hpo.enabled = False
     cfg.generation.synthcity.names = ["arf"]
     cfg.generation.match_class_prior = False
@@ -134,8 +132,8 @@ def test_generated_numbers_get_the_train_decimals_and_range(make_config, make_da
     generated["age"] = generated["age"] + 0.4  # whole numbers in train
     generated["group"] = generated["group"].astype(float)
     generated.loc[generated.index[0], "group"] = 7.6  # above the train max of 2
-    mocker.patch("synthdata.generation.pipeline.sc.make_loader")
-    mocker.patch("synthdata.generation.pipeline.sc.fit_generate", return_value=generated)
+    mocker.patch("synthdata.generation.synthcity_backend.make_loader")
+    mocker.patch("synthdata.generation.synthcity_backend.fit_generate", return_value=generated)
 
     result = run_generation(cfg, dataset)["arf__rep1"]
 
@@ -154,7 +152,6 @@ def test_synthcity_models_are_drawn_to_the_train_class_shares(make_config, make_
 
     cfg = make_config()
     cfg.generation.tabpfn.enabled = False
-    cfg.generation.tabpfgen.enabled = False
     cfg.generation.hpo.enabled = False
     cfg.generation.synthcity.names = ["ctgan"]
     dataset = make_dataset()
@@ -163,8 +160,10 @@ def test_synthcity_models_are_drawn_to_the_train_class_shares(make_config, make_
     generated.attrs["class_sampling"] = ClassSamplingReport(
         "rejection", {0: 3, 1: 2}, {0: 3, 1: 1}, {0: 0.9, 1: 0.1}, 4
     )
-    mocker.patch("synthdata.generation.pipeline.sc.make_loader")
-    fit = mocker.patch("synthdata.generation.pipeline.sc.fit_generate", return_value=generated)
+    mocker.patch("synthdata.generation.synthcity_backend.make_loader")
+    fit = mocker.patch(
+        "synthdata.generation.synthcity_backend.fit_generate", return_value=generated
+    )
 
     run_generation(cfg, dataset)
 
@@ -199,7 +198,7 @@ def test_tabpfn_keeps_its_first_batch_without_refitting_for_short_classes(
         ).assign(**{target: (rng.random(n_samples) < 0.1).astype(int)})
         return frame, None
 
-    mocker.patch("synthdata.generation.pipeline.tpfn.generate_tabpfn_custom", side_effect=generate)
+    mocker.patch("synthdata.generation.tabpfn_backend.generate_tabpfn_custom", side_effect=generate)
 
     result = run_generation(cfg, dataset)["tabpfn_custom_raw__rep1"]
 
@@ -217,20 +216,19 @@ def test_tabpfn_keeps_its_first_batch_without_refitting_for_short_classes(
 def _two_synthcity_models(make_config, make_dataset, mocker):
     cfg = make_config()
     cfg.generation.tabpfn.enabled = False
-    cfg.generation.tabpfgen.enabled = False
     cfg.generation.hpo.enabled = False
     cfg.generation.synthcity.names = ["ctgan", "pategan"]
     cfg.generation.match_class_prior = False
     dataset = make_dataset()
     dataset.train_imputed_df = dataset.train_df
-    mocker.patch("synthdata.generation.pipeline.sc.make_loader")
+    mocker.patch("synthdata.generation.synthcity_backend.make_loader")
 
     def fit(name, *args, **kwargs):
         if name == "pategan":
             raise RuntimeError("CUDA out of memory. Tried to allocate 1.42 GiB")
         return dataset.train_df
 
-    mocker.patch("synthdata.generation.pipeline.sc.fit_generate", side_effect=fit)
+    mocker.patch("synthdata.generation.synthcity_backend.fit_generate", side_effect=fit)
     return cfg, dataset
 
 
@@ -263,15 +261,14 @@ def test_a_failed_model_stops_the_run_when_continuing_is_off(make_config, make_d
 def _one_synthcity_model(make_config, make_dataset, mocker):
     cfg = make_config()
     cfg.generation.tabpfn.enabled = False
-    cfg.generation.tabpfgen.enabled = False
     cfg.generation.hpo.enabled = False
     cfg.generation.synthcity.names = ["ctgan"]
     cfg.generation.match_class_prior = False
     dataset = make_dataset()
     dataset.train_imputed_df = dataset.train_df
-    mocker.patch("synthdata.generation.pipeline.sc.make_loader")
+    mocker.patch("synthdata.generation.synthcity_backend.make_loader")
     fit = mocker.patch(
-        "synthdata.generation.pipeline.sc.fit_generate",
+        "synthdata.generation.synthcity_backend.fit_generate",
         side_effect=lambda *args, **kwargs: dataset.train_df.assign(seed=args[4]),
     )
     return cfg, dataset, fit
@@ -314,7 +311,7 @@ def test_hpo_without_a_feasible_trial_skips_the_tuned_model(
     dataset.tuning_index = dataset.train_df.index[:5]
     dataset.full_imputed_df = dataset.full_df
     mocker.patch("synthdata.generation.pipeline.hpo_mod.build_hpo_eval_fn")
-    mocker.patch("synthdata.generation.pipeline.sc.build_synthcity_objective")
+    mocker.patch("synthdata.generation.synthcity_backend.build_synthcity_objective")
     mocker.patch("synthdata.generation.pipeline.hpo_mod.run_study", return_value={})
 
     result = run_generation(cfg, dataset)
@@ -333,8 +330,6 @@ def test_every_model_and_tabpfn_variant_is_a_generation_unit(make_config):
     gen.tabpfn.enabled = True
     gen.tabpfn.variants = ["standard", "custom"]
     gen.tabpfn.data_variants = ["raw", "imputed"]
-    gen.tabpfgen.enabled = True
-    gen.tabpfgen.variants = ["standard"]
     gen.tabularargn.enabled = True
     gen.cdtd.enabled = False
 
@@ -347,12 +342,11 @@ def test_every_model_and_tabpfn_variant_is_a_generation_unit(make_config):
         "tabpfn_custom_raw",
         "tabpfn_standard_imputed",
         "tabpfn_custom_imputed",
-        "tabpfgen_standard",
         "tabularargn",
     ]
     for unit in units:
         sub = copy.deepcopy(gen)
-        _only(sub, unit)
+        restrict_to(sub, unit)
         # Restricted to one unit, the config has exactly that unit.
         assert generation_units(sub) == [unit]
 

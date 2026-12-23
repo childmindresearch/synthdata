@@ -26,10 +26,10 @@ flowchart LR
 git clone https://github.com/childmindresearch/synthdata.git
 cd synthdata
 git submodule update --init --recursive
-uv sync --extra tabpfn
+uv sync
 ```
 
-The `tabpfn` extra provides the TabPFN and TabPFGen generators; TabPFN additionally requires a `TABPFN_TOKEN` in a `.env` file at the repository root. The `refidiff` extra is needed only for `imputation.method: refidiff`.
+The generators to run are listed under `generation.models` in the configuration; `uv run synthdata-setup --list` shows those available. Generators whose dependencies conflict with the main environment are given an environment of their own, installed on first use. TabPFN requires a `TABPFN_TOKEN` in a `.env` file at the repository root. The `refidiff` extra is needed only for `imputation.method: refidiff`.
 
 > [!IMPORTANT]
 > The TabPFN model weights are licensed for **non-commercial use only, and the restriction extends to their outputs**. Consult the [TabPFN model license](docs/user-manual.md#tabpfn-model-license) before sharing data generated with them.

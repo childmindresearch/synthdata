@@ -15,6 +15,7 @@ or pass absolute paths).
 """
 
 import dataclasses
+import difflib
 import importlib.util
 import re
 from pathlib import Path
@@ -512,8 +513,8 @@ class SynthcityModelsConfig:
 
 @dataclasses.dataclass
 class TabPFNConfig:
-    """TabPFN unsupervised generation (needs the ``tabpfn`` extra and a
-    ``TABPFN_TOKEN`` in ``.env``)."""
+    """TabPFN unsupervised generation (needs a ``TABPFN_TOKEN`` in ``.env`` to
+    download its weights)."""
 
     #: Train TabPFN generators at all.
     enabled: bool = True
@@ -529,26 +530,8 @@ class TabPFNConfig:
     #: TabPFN weights to load ("v2", "v2.5", "v2.6", "v3", "v3.5"). Pinned so a
     #: tabpfn upgrade cannot change the model silently. Each version has its
     #: own non-commercial license to accept on ux.priorlabs.ai (see the user
-    #: manual). Also used by TabPFGen's classifier.
+    #: manual).
     model_version: str = "v3.5"
-
-
-@dataclasses.dataclass
-class TabPFGenConfig:
-    """TabPFGen (energy-based sampling with TabPFN as the classifier)."""
-
-    #: Off by default: TabPFGen 0.1.4's SGLD energy is the distance to the
-    #: nearest training row, so its output is jittered copies of training rows
-    #: (see docs/verification.md). Kept for a later swap to TabEBM.
-    enabled: bool = False
-    #: "standard" (TabPFGen defaults) and/or "custom" (SGLD + nearest-neighbor relabeling).
-    variants: list = dataclasses.field(default_factory=lambda: ["standard", "custom"])
-    #: kwargs passed to TabPFGen() for the non-HPO "standard" variant (empty = library defaults).
-    standard_params: dict = dataclasses.field(default_factory=dict)
-    #: kwargs passed to TabPFGenSGLDLabels() for the non-HPO "custom" variant.
-    custom_params: dict = dataclasses.field(
-        default_factory=lambda: {"n_sgld_steps": 1000, "sgld_noise_scale": 0.1}
-    )
 
 
 @dataclasses.dataclass
@@ -563,7 +546,7 @@ class TabularARGNConfig:
     """
 
     #: On by default (among the strongest models on the simulated clinical
-    #: data); ``synthdata-run`` installs the environment above on first use.
+    #: data); the environment above is installed on first use.
     enabled: bool = True
     #: The environment's folder (relative paths are from the repo root).
     env_dir: str = "envs/tabularargn"
@@ -594,7 +577,7 @@ class CDTDConfig:
     """
 
     #: On by default (among the strongest models on the simulated clinical
-    #: data); ``synthdata-run`` installs the environment above on first use.
+    #: data); the environment above is installed on first use.
     enabled: bool = True
     #: The environment's folder (relative paths are from the repo root).
     env_dir: str = "envs/cdtd"
@@ -735,8 +718,7 @@ class HPOConfig:
     n_trials: int = 10
     #: None = no time limit.
     timeout_seconds: int | None = 300
-    #: Trials per model (keys: synthcity plugin names, ``tabpfgen_standard``,
-    #: ``tabpfgen_custom``). 0 skips the search; the model keeps its defaults.
+    #: Trials per model (keys: synthcity plugin names). 0 skips the search; the model keeps its defaults.
     n_trials_per_model: dict = dataclasses.field(default_factory=dict)
     #: Seconds per model study; set from a profiling run as trials x measured
     #: trial time x 1.5, so one slow model can't use up another's budget.
@@ -751,8 +733,7 @@ class HPOConfig:
     #: limit minus the time those take. Per-model timeouts still apply.
     stage_time_limit_hours: float | None = None
     #: Training length searched per model as ``[low, high, step]`` (synthcity
-    #: ``n_iter`` epochs, ARF ``max_iters`` adversarial rounds, TabPFGen SGLD
-    #: steps). Unlisted models use their library's own range
+    #: ``n_iter`` epochs, ARF ``max_iters`` adversarial rounds). Unlisted models use their library's own range
     #: (``EPOCH_RANGE_DEFAULTS`` where the library has none).
     #: The top is the limit for every fit of the model: the search, the tuned
     #: fit and the untuned (default) model, which trains for the library
@@ -985,6 +966,14 @@ class DPConfig:
 class GenerationConfig:
     """Which generators run, how many rows they produce, and their HPO."""
 
+    #: The models to generate with, in one list: any of "ctgan", "tvae",
+    #: "rtvae", "adsgan", "pategan", "ddpm", "arf", "tabpfn", "tabularargn",
+    #: "cdtd", "mst" and "aim" (``synthdata-setup --list`` describes them).
+    #: Models left out are off. The sections below keep each model's own
+    #: settings; with this list set, they may not say otherwise which
+    #: models run (``enabled``, ``synthcity.names``, ``dp.mechanisms``). None
+    #: (the default) leaves the choice to those keys.
+    models: list | None = None
     #: Synthetic rows produced per model (fewer if ``match_class_prior`` leaves
     #: a class short). None (the default) matches the real rows the model is
     #: fitted on: the train split for the final models, search-train for HPO
@@ -1022,8 +1011,6 @@ class GenerationConfig:
     synthcity: SynthcityModelsConfig = dataclasses.field(default_factory=SynthcityModelsConfig)
     #: TabPFN generators (see TabPFNConfig).
     tabpfn: TabPFNConfig = dataclasses.field(default_factory=TabPFNConfig)
-    #: TabPFGen generators (see TabPFGenConfig).
-    tabpfgen: TabPFGenConfig = dataclasses.field(default_factory=TabPFGenConfig)
     #: TabularARGN generator (see TabularARGNConfig).
     tabularargn: TabularARGNConfig = dataclasses.field(default_factory=TabularARGNConfig)
     #: CDTD generator (see CDTDConfig).
@@ -1048,24 +1035,110 @@ class GenerationConfig:
 
     def enabled_generators(self) -> list[str]:
         """The generator families this config turns on (empty: nothing to generate)."""
-        families = {
-            "synthcity": self.synthcity.enabled and bool(self.synthcity.names),
-            "tabpfn": self.tabpfn.enabled and bool(self.tabpfn.data_variants),
-            "tabpfgen": self.tabpfgen.enabled,
-            "tabularargn": self.tabularargn.enabled,
-            "cdtd": self.cdtd.enabled,
-            "dp": self.dp.enabled and bool(self.dp.mechanisms),
-        }
-        return [name for name, on in families.items() if on]
+        lists = _MODEL_LISTS | {"tabpfn": "data_variants"}
+        return [
+            name
+            for name in _GENERATOR_SECTIONS
+            if getattr(self, name).enabled
+            # Switched on with an empty list, a section makes nothing.
+            and (name not in lists or getattr(getattr(self, name), lists[name]))
+        ]
+
+
+#: The sections of ``generation`` that hold a generator, in run order.
+_GENERATOR_SECTIONS = ("synthcity", "tabpfn", "tabularargn", "cdtd", "dp")
+
+#: Sections with several models, and the key that lists the ones to run.
+_MODEL_LISTS = {"synthcity": "names", "dp": "mechanisms"}
+
+
+@dataclasses.dataclass(frozen=True)
+class ModelInfo:
+    """One name of ``generation.models``."""
+
+    #: The section of ``generation`` with the model's settings.
+    section: str
+    description: str
+
+
+#: Every name ``generation.models`` accepts, in run order.
+GENERATOR_MODELS: dict[str, ModelInfo] = {
+    "ctgan": ModelInfo("synthcity", "Conditional GAN"),
+    "tvae": ModelInfo("synthcity", "Variational autoencoder"),
+    "adsgan": ModelInfo("synthcity", "GAN with an identifiability penalty"),
+    "rtvae": ModelInfo("synthcity", "Variational autoencoder robust to outliers"),
+    "arf": ModelInfo("synthcity", "Adversarial random forests"),
+    "pategan": ModelInfo("synthcity", "GAN trained by private teacher ensembles"),
+    "ddpm": ModelInfo("synthcity", "Diffusion model (TabDDPM)"),
+    "tabpfn": ModelInfo("tabpfn", "Pretrained tabular foundation model"),
+    "tabularargn": ModelInfo("tabularargn", "Autoregressive network (MOSTLY AI)"),
+    "cdtd": ModelInfo("cdtd", "Diffusion model for mixed-type data"),
+    "mst": ModelInfo("dp", "Differentially private marginals, spanning tree"),
+    "aim": ModelInfo("dp", "Differentially private marginals, adaptive"),
+}
+
+#: Models taken out of the pipeline, and why.
+_REMOVED_MODELS = {
+    "bayesian_network": "its search had nothing to tune, it does not scale to wide tables and it "
+    "stops on a column that is constant in the train rows",
+    "tabpfgen": "its output is near-copies of training rows",
+}
+
+
+def select_models(generation: GenerationConfig, names: list) -> None:
+    """Turn on exactly the models ``names`` (of :data:`GENERATOR_MODELS`) in ``generation``."""
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise ValueError(f"generation.models must be a list of model names, got {names!r}")
+    for name in names:
+        if name in _REMOVED_MODELS:
+            raise ValueError(
+                f"generation.models: {name!r} was removed from the pipeline "
+                f"({_REMOVED_MODELS[name]}); take it out of the list"
+            )
+        if name not in GENERATOR_MODELS:
+            close = difflib.get_close_matches(name.lower(), GENERATOR_MODELS, n=1)
+            hint = f" Did you mean {close[0]!r}?" if close else ""
+            raise ValueError(
+                f"generation.models: unknown model {name!r}.{hint} Available: "
+                f"{', '.join(GENERATOR_MODELS)}"
+            )
+    if len(set(names)) != len(names):
+        raise ValueError(f"generation.models holds a model twice: {names}")
+    generation.models = list(names)
+    for section in _GENERATOR_SECTIONS:
+        chosen = [name for name in names if GENERATOR_MODELS[name].section == section]
+        settings = getattr(generation, section)
+        settings.enabled = bool(chosen)
+        if chosen and section in _MODEL_LISTS:
+            setattr(settings, _MODEL_LISTS[section], chosen)
+
+
+def _apply_model_list(generation: GenerationConfig, raw: dict) -> None:
+    """Apply ``generation.models`` of a config file whose ``generation`` section is ``raw``."""
+    if generation.models is None:
+        return
+    select_models(generation, generation.models)
+    # The same choice said twice is fine: an experiment's config snapshot holds
+    # the list and the switches it set.
+    clashes = [
+        f"generation.{section}.{key}"
+        for section in _GENERATOR_SECTIONS
+        for key in ("enabled", _MODEL_LISTS.get(section))
+        if key in (raw.get(section) or {})
+        and raw[section][key] != getattr(getattr(generation, section), key)
+    ]
+    if clashes:
+        raise ValueError(
+            f"generation.models says otherwise which models run; remove {', '.join(clashes)} "
+            "(or generation.models)"
+        )
 
 
 #: Shown when no generator is enabled, so the run stops before any work.
 NO_GENERATOR_MESSAGE = (
     "No generator is enabled in {path}, so generation would produce 0 synthetic datasets "
-    "and evaluation would have nothing to score. Turn at least one on: "
-    "generation.synthcity.enabled (with generation.synthcity.names), generation.tabpfn.enabled, "
-    "generation.tabpfgen.enabled, generation.tabularargn.enabled, generation.cdtd.enabled or "
-    "generation.dp.enabled."
+    "and evaluation would have nothing to score. List at least one model in "
+    "generation.models (`synthdata-setup --list` shows the available ones)."
 )
 
 
@@ -1234,13 +1307,13 @@ class ComputeConfig:
     #: most remaining work first; 0/None keeps each model on one GPU,
     #: assigned round-robin, with no memory check.
     fits_per_gpu: str | int | None = "auto"
-    #: Before any stage, when the generate stage is selected, ``synthdata-run``
-    #: checks each enabled generator that has its own environment (TabularARGN,
-    #: CDTD): its submodule checkout, ``uv sync --frozen --project <env>`` (a
-    #: no-op when the environment matches its lock file) and whether its torch
-    #: imports and sees CUDA. A failure stops the run at once. False skips the
-    #: sync (for an offline machine whose environments are already set up); the
-    #: other checks still run.
+    #: Before generation, ``synthdata-run`` and ``synthdata-generate`` check
+    #: that every enabled model can run, and install what is missing: the
+    #: separate environment of a model that has one (TabularARGN, CDTD, MST and
+    #: AIM) and its submodule, and TabPFN's weights. A problem stops the run at once. An environment
+    #: that is already in place needs no internet access; ``synthdata-setup``
+    #: installs them ahead of a run. False never installs or downloads
+    #: anything; the checks still run.
     sync_envs: bool = True
 
 
@@ -1297,9 +1370,8 @@ class RankingAgreementConfig:
     #: ceiling at the cost of two panel fits each; they never filter or
     #: change a dataset's own values. 0 = no ceiling and no baseline checks.
     ceiling_resamples: int = 20
-    #: Add TabPFN's classifier to the panel as a seventeenth model. Needs the
-    #: optional install (``uv sync --extra tabpfn``) and, beyond about 1,000
-    #: rows, a GPU. TabPFN takes no row weights; its
+    #: Add TabPFN's classifier to the panel as a seventeenth model. Needs a
+    #: ``TABPFN_TOKEN`` and, beyond about 1,000 rows, a GPU. TabPFN takes no row weights; its
     #: ``balance_probabilities`` option stands in for them (see
     #: docs/verification.md). Off by default so that the panel is the same
     #: on every machine unless the config says otherwise.
@@ -1654,6 +1726,14 @@ def _from_dict(cls, data: dict | None):
                 "evaluation.privacy_gate was removed: fixed thresholds cannot certify privacy. "
                 "Delete the section; report.md shows the privacy attacks next to the baselines."
             )
+        if cls is GenerationConfig and key == "tabpfgen":
+            if (value or {}).get("enabled"):
+                raise ValueError(
+                    f"generation.tabpfgen was removed: {_REMOVED_MODELS['tabpfgen']} "
+                    "(docs/verification.md). Delete the section"
+                )
+            # Earlier configs carry the section switched off, which still holds.
+            continue
         if key not in field_types:
             raise ValueError(
                 f"Unknown config key '{key}' for {cls.__name__}. Valid keys: {sorted(field_types)}"
@@ -1688,7 +1768,6 @@ _NESTED_DATACLASSES = {
     (RefiDiffBenchmarkConfig, "hpo"): RefiDiffBenchmarkHPOConfig,
     (GenerationConfig, "synthcity"): SynthcityModelsConfig,
     (GenerationConfig, "tabpfn"): TabPFNConfig,
-    (GenerationConfig, "tabpfgen"): TabPFGenConfig,
     (GenerationConfig, "tabularargn"): TabularARGNConfig,
     (GenerationConfig, "cdtd"): CDTDConfig,
     (GenerationConfig, "dp"): DPConfig,
@@ -1717,6 +1796,7 @@ def load_config(path: str | Path) -> Config:
 
     cfg = _from_dict(Config, raw)
     cfg.config_path = config_path
+    _apply_model_list(cfg.generation, raw.get("generation") or {})
     pin_output_dirs(cfg)
     _validate(cfg)
     return cfg
@@ -1753,24 +1833,8 @@ _REMOVED_HPO_KEYS = {
     for key in ("n_iter_cap", "model_iter_caps", "sgld_step_cap")
 }
 
-#: synthcity plugins the pipeline does not run, and why.
-_REMOVED_SYNTHCITY_MODELS = {
-    "bayesian_network": "its search had nothing to tune, it does not scale to wide tables and it "
-    "stops on a column that is constant in the train rows",
-}
-
 #: Models with a training length that ``generation.hpo.epoch_ranges`` can set.
-EPOCH_RANGE_MODELS = (
-    "ctgan",
-    "tvae",
-    "rtvae",
-    "adsgan",
-    "pategan",
-    "ddpm",
-    "arf",
-    "tabpfgen_standard",
-    "tabpfgen_custom",
-)
+EPOCH_RANGE_MODELS = tuple(n for n, m in GENERATOR_MODELS.items() if m.section == "synthcity")
 
 
 def _validate_external_datasets(external) -> None:
@@ -1963,14 +2027,19 @@ def _validate_synthcity_models(generation: GenerationConfig) -> None:
     """The models named, and that no setting trains one past its ``epoch_ranges`` entry."""
     names, hpo = generation.synthcity.names, generation.hpo
     for name in names:
-        if name in _REMOVED_SYNTHCITY_MODELS:
+        if name in _REMOVED_MODELS:
             raise ValueError(
                 f"generation.synthcity.names: {name!r} was removed from the pipeline "
-                f"({_REMOVED_SYNTHCITY_MODELS[name]}); take it out of the list"
+                f"({_REMOVED_MODELS[name]}); take it out of the list"
             )
     # Ignored without a word, a misspelt entry would leave the model on its
     # library's much longer range.
-    unknown = sorted(set(hpo.epoch_ranges) - set(EPOCH_RANGE_MODELS) - set(names))
+    # Entries for the removed TabPFGen are harmless leftovers of earlier configs.
+    unknown = sorted(
+        name
+        for name in set(hpo.epoch_ranges) - set(EPOCH_RANGE_MODELS) - set(names)
+        if not name.startswith("tabpfgen_")
+    )
     if unknown:
         raise ValueError(
             f"generation.hpo.epoch_ranges has entries for {unknown}, which it does not apply to; "
@@ -2447,7 +2516,7 @@ def _validate(cfg: Config) -> None:
     if agreement.enabled and agreement.tabpfn and importlib.util.find_spec("tabpfn") is None:
         raise ValueError(
             "evaluation.ranking_agreement.tabpfn is on but TabPFN is not installed: "
-            "run `uv sync --group dev --extra tabpfn`, or turn it off"
+            "run `uv sync`, or turn it off"
         )
     resamples = agreement.ceiling_resamples
     if isinstance(resamples, bool) or not isinstance(resamples, int) or resamples < 0:

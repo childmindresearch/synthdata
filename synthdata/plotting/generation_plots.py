@@ -15,6 +15,7 @@ from synthdata.generation.hpo import (
     STUDY_OBJECTIVE_ATTR,
     default_storage_url,
 )
+from synthdata.generation.registry import generation_units, generator_of
 from synthdata.plotting import (
     MAX_PANEL_CATEGORIES,
     draw_categories,
@@ -403,15 +404,12 @@ def save_hpo_plots(cfg: Config, output_dir: str | Path) -> None:
     root = Path(output_dir)
     output_dir = root / "hpo"
 
-    study_names = []
-    if gen_cfg.synthcity.enabled:
-        study_names += [f"hpo_{name}" for name in gen_cfg.synthcity.names]
-    if gen_cfg.tabpfgen.enabled:
-        if "standard" in gen_cfg.tabpfgen.variants:
-            study_names.append("hpo_tabpfgen_standard")
-        if "custom" in gen_cfg.tabpfgen.variants:
-            study_names.append("hpo_tabpfgen_custom")
-
+    # Also a model whose budget is now 0: its finished study is still there.
+    study_names = [
+        f"hpo_{unit}"
+        for unit in generation_units(gen_cfg)
+        if generator_of(gen_cfg, unit).has_search(gen_cfg, unit)
+    ]
     for study_name in study_names:
         study = _load_study(study_name, storage)
         if study is None or not study.trials:

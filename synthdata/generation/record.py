@@ -67,8 +67,6 @@ BUDGET_KEYS = (
 )
 #: ``generation.hpo`` keys that hold one entry per model.
 _PER_MODEL_KEYS = ("epoch_ranges", "search_params")
-#: Sidecar generator keys that locate an environment, not a setting of the model.
-_PATH_KEYS = ("enabled", "env_dir", "source_dir")
 #: Fingerprints of imputed frames. One is None until the frame exists (no
 #: imputation yet for a model that reads the raw split, or no search-phase
 #: imputation while HPO is off), and nothing cached can depend on a frame that
@@ -176,69 +174,11 @@ def unit_settings(cfg: Config, unit: str) -> dict:
     ``model`` is what the unit's untuned fits depend on, ``search`` what its
     HPO search (and so its tuned fits) depends on, None when it has no search.
     """
-    from synthdata.generation import hpo as hpo_mod
+    from synthdata.generation.registry import generator_of, searched_units
 
     gen = cfg.generation
-    searched = False
-    if unit in gen.synthcity.names and gen.synthcity.enabled:
-        from synthdata.generation import synthcity_backend as sc
-
-        # The top of the searched range caps the untuned training length.
-        model = {"family": "synthcity", "epoch_range": gen.hpo.epoch_ranges.get(unit)}
-        # Before 0.57.0 the library's own range did not cap it, and an entry for
-        # a model without n_iter (ARF) did nothing. Only the models this changed
-        # get the key, so other cached sets stay valid.
-        listed = unit in gen.hpo.epoch_ranges
-        if unit in sc.LENGTH_PARAMS or not (listed or unit in sc.EPOCH_RANGE_DEFAULTS):
-            try:
-                capped = sc.untuned_params(unit, gen.hpo)
-            except Exception:  # noqa: BLE001 - a plugin that does not load fails in its own fit
-                capped = {}
-            if capped or listed:
-                model["untuned_length"] = capped
-        searched = True
-    elif unit.startswith("tabpfn_"):
-        model = {"family": "tabpfn", "model_version": gen.tabpfn.model_version}
-    elif unit.startswith("tabpfgen_"):
-        variant = unit.removeprefix("tabpfgen_")
-        model = {
-            "family": "tabpfgen",
-            "model_version": gen.tabpfn.model_version,
-            "params": getattr(gen.tabpfgen, f"{variant}_params", None),
-        }
-        # The limit is recorded only where it can shorten the untuned fit (1000
-        # steps unless the params say otherwise), so other cached sets stay valid.
-        steps = (model["params"] or {}).get("n_sgld_steps", 1000)
-        if unit in gen.hpo.epoch_ranges and gen.hpo.epoch_ranges[unit][1] < steps:
-            model["epoch_range"] = gen.hpo.epoch_ranges[unit]
-        searched = True
-    elif unit in ("tabularargn", "cdtd"):
-        sidecar = dataclasses.asdict(getattr(gen, unit))
-        model = {"family": unit} | {k: v for k, v in sidecar.items() if k not in _PATH_KEYS}
-    elif gen.dp.enabled and unit in gen.dp.model_names():
-        # Everything but the lists of mechanisms and budgets, which only
-        # decide which units there are (the unit's name holds its own).
-        settings = dataclasses.asdict(gen.dp)
-        skipped = (
-            *_PATH_KEYS,
-            "mechanisms",
-            "epsilons",
-            "mst_params",
-            "aim_params",
-            "domain_path",
-        )
-        model = {"family": "dp", "unit": unit} | {
-            k: v for k, v in settings.items() if k not in skipped
-        }
-        # The arguments the unit's own mechanism runs with, defaults included.
-        model["params"] = gen.dp.params_for(unit.split("_eps")[0])
-        # A domain file of its own is not part of the schema's fingerprint:
-        # its content, not its path, decides whether a cached set still holds.
-        if gen.dp.domain == "schema" and gen.dp.domain_path:
-            model["domain_file"] = file_fingerprint(gen.dp.domain_path)
-    else:
-        raise ValueError(f"unknown generation unit {unit!r}")
-    searched = searched and gen.hpo.enabled and hpo_mod.model_budget(gen.hpo, unit)[0] > 0
+    model = generator_of(gen, unit).record_settings(cfg, unit)
+    searched = unit in searched_units(gen)
     return _plain({"model": model, "search": _search_settings(cfg, unit) if searched else None})
 
 

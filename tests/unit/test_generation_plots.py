@@ -145,6 +145,25 @@ def test_hpo_pages_name_their_objective_and_survive_failed_importances(make_conf
     assert "my_objective" in pages["hpo_flat_slice"]
 
 
+def test_a_finished_search_is_still_drawn_when_its_budget_is_now_zero(make_config, tmp_path):
+    import optuna
+
+    from synthdata.plotting.generation_plots import save_hpo_plots
+
+    cfg = make_config()
+    cfg.generation.hpo.enabled = True
+    cfg.generation.hpo.storage = f"sqlite:///{tmp_path / 'hpo.db'}"
+    cfg.generation.hpo.n_trials_per_model = {"ctgan": 0}
+    cfg.generation.synthcity.enabled = True
+    cfg.generation.synthcity.names = ["ctgan"]
+    study = optuna.create_study(study_name="hpo_ctgan", storage=cfg.generation.hpo.storage)
+    study.optimize(lambda t: t.suggest_float("x", 0, 1), 3)
+
+    save_hpo_plots(cfg, tmp_path / "plots")
+
+    assert (tmp_path / "plots" / "hpo" / "hpo_ctgan_history.html").exists()
+
+
 def test_column_bar_charts_have_no_empty_band_with_many_columns():
     from synthdata.plotting.data_plots import plot_missingness
     from synthdata.plotting.imputation_plots import plot_validation_summary

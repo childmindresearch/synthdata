@@ -3,7 +3,7 @@
 ## Environment and checks
 
 ```bash
-uv sync --group dev --extra tabpfn
+uv sync --group dev
 uv run pre-commit install   # once: formatting, and refuses to commit data files
 uv run pytest -m "not integration"
 uv run --with catboost==1.2.10 pytest tests/integration -m "integration and not slow and not regression"

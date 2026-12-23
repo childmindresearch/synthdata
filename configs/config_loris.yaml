@@ -81,32 +81,22 @@ generation:
   # Seed replicates per model; 2+ gives every score a 95% interval.
   n_replicates: 3 # The run you report needs intervals; HPO runs once, only final fits repeat.
 
-  synthcity:
-    enabled: true
-    names: [ctgan, tvae, adsgan, rtvae, arf]
+  # The models to run, in one list. `synthdata-setup --list` shows all of them;
+  # what a model needs is installed on first use (user manual, "Generators").
+  # Each model's own settings are in the section of its name below.
+  models: [ctgan, tvae, adsgan, rtvae, arf, tabpfn, tabularargn, cdtd]
 
   tabpfn:
-    enabled: true
     variants: [standard, custom]
     data_variants: [raw, imputed]
     model_version: v3.5 # TabPFN weights; each version needs its license accepted (user manual).
 
-  # Off: TabPFGen outputs near-copies of training rows (docs/verification.md).
-  tabpfgen:
-    enabled: false
-
-  # Run in their own environments, which synthdata-run installs on first use
-  # (user manual, Generators). No HPO; each is fitted once per replicate.
-  tabularargn:
-    enabled: true
-  cdtd:
-    enabled: true
-
-  # MST and AIM, with a differential privacy guarantee (user manual,
-  # "Differentially private generators"). Off: they need the public domain
-  # of every column in the variable schema (levels, min, max, decimals, nullable).
+  # mst and aim (not in the list above) come with a differential privacy
+  # guarantee and need the public domain of every column in the variable
+  # schema: levels, min, max, decimals, nullable (user manual,
+  # "Differentially private generators").
   dp:
-    enabled: false
+    epsilons: [1.0]
 
   # Resample synthetic data to the real train class shares.
   match_class_prior: true

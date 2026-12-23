@@ -38,7 +38,7 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture(autouse=True)
 def _no_tabpfn_weights(mocker):
-    return mocker.patch("synthdata.generation.pipeline.tpfn.set_model_version")
+    return mocker.patch("synthdata.generation.tabpfn_backend.set_model_version")
 
 
 @pytest.fixture
@@ -46,7 +46,6 @@ def one_model(make_config, make_dataset, mocker):
     """ctgan only, its fit replaced by a draw that depends on the seed alone."""
     cfg = make_config()
     cfg.generation.tabpfn.enabled = False
-    cfg.generation.tabpfgen.enabled = False
     cfg.generation.tabularargn.enabled = False
     cfg.generation.cdtd.enabled = False
     cfg.generation.hpo.enabled = False
@@ -54,9 +53,9 @@ def one_model(make_config, make_dataset, mocker):
     cfg.generation.match_class_prior = False
     dataset = make_dataset()
     dataset.train_imputed_df = dataset.train_df.copy()
-    mocker.patch("synthdata.generation.pipeline.sc.make_loader")
+    mocker.patch("synthdata.generation.synthcity_backend.make_loader")
     fit = mocker.patch(
-        "synthdata.generation.pipeline.sc.fit_generate",
+        "synthdata.generation.synthcity_backend.fit_generate",
         side_effect=lambda name, *args, **kwargs: dataset.train_df.assign(age=float(args[3])),
     )
     return cfg, dataset, fit
@@ -78,8 +77,8 @@ def _with_search(cfg, dataset, mocker, outcome):
     dataset.tuning_index = dataset.train_df.index[:5]
     dataset.full_imputed_df = dataset.full_df
     mocker.patch("synthdata.generation.pipeline.hpo_mod.build_hpo_eval_fn")
-    mocker.patch("synthdata.generation.pipeline.sc.build_synthcity_objective")
-    mocker.patch("synthdata.generation.pipeline.sc.untuned_params", return_value={})
+    mocker.patch("synthdata.generation.synthcity_backend.build_synthcity_objective")
+    mocker.patch("synthdata.generation.synthcity_backend.untuned_params", return_value={})
     return mocker.patch("synthdata.generation.pipeline.hpo_mod.run_study", **outcome)
 
 
@@ -434,7 +433,8 @@ def test_a_failed_forced_refit_leaves_the_old_set_out_of_evaluation(one_model, m
 
     cfg.generation.force_retrain = True
     mocker.patch(
-        "synthdata.generation.pipeline.sc.fit_generate", side_effect=RuntimeError("out of memory")
+        "synthdata.generation.synthcity_backend.fit_generate",
+        side_effect=RuntimeError("out of memory"),
     )
     assert run_generation(cfg, dataset) == {}
 
@@ -500,7 +500,8 @@ def test_a_changed_set_whose_refit_failed_is_not_adopted_by_the_next_run(one_mod
     shortened = csv.read_bytes()
 
     failing = mocker.patch(
-        "synthdata.generation.pipeline.sc.fit_generate", side_effect=RuntimeError("out of memory")
+        "synthdata.generation.synthcity_backend.fit_generate",
+        side_effect=RuntimeError("out of memory"),
     )
     assert run_generation(cfg, dataset) == {}
     # The changed file is kept as evidence, out of the folder that is read.
@@ -525,7 +526,8 @@ def test_a_set_whose_forced_refit_failed_is_fitted_again_without_force(one_model
     run_generation(cfg, dataset)
     cfg.generation.force_retrain = True
     failing = mocker.patch(
-        "synthdata.generation.pipeline.sc.fit_generate", side_effect=RuntimeError("out of memory")
+        "synthdata.generation.synthcity_backend.fit_generate",
+        side_effect=RuntimeError("out of memory"),
     )
     assert run_generation(cfg, dataset) == {}
 
@@ -586,7 +588,8 @@ def test_a_failed_refit_does_not_leave_the_earlier_shareable_copy(one_model, moc
 
     cfg.generation.force_retrain = True
     mocker.patch(
-        "synthdata.generation.pipeline.sc.fit_generate", side_effect=RuntimeError("out of memory")
+        "synthdata.generation.synthcity_backend.fit_generate",
+        side_effect=RuntimeError("out of memory"),
     )
     before = released.read_bytes()
     assert run_generation(cfg, dataset) == {}
@@ -791,38 +794,6 @@ def test_an_unexplained_empty_entry_is_dropped_so_it_is_not_read_as_none_passed(
     assert "ctgan_hpo" in read_failures(_output(cfg))
 
 
-def test_a_tabpfgen_search_without_a_completed_trial_only_drops_its_tuned_model(
-    make_config, make_dataset, mocker
-):
-    tpfgen = pytest.importorskip(
-        "synthdata.generation.tabpfgen_backend", reason="needs the tabpfn extra"
-    )
-    cfg = make_config()
-    gen = cfg.generation
-    gen.synthcity.enabled = gen.tabpfn.enabled = gen.tabularargn.enabled = gen.cdtd.enabled = False
-    gen.tabpfgen.enabled, gen.tabpfgen.variants = True, ["standard", "custom"]
-    gen.hpo.enabled, gen.match_class_prior = True, False
-    dataset = make_dataset()
-    dataset.train_imputed_df = dataset.full_imputed_df = None
-    dataset.train_imputed_df = dataset.train_df.copy()
-    dataset.full_imputed_df = dataset.full_df
-    dataset.tuning_index = dataset.train_df.index[:5]
-    mocker.patch("synthdata.generation.pipeline.hpo_mod.build_hpo_eval_fn")
-    for name in ("standard", "custom"):
-        mocker.patch.object(tpfgen, f"generate_tabpfgen_{name}", return_value=dataset.train_df)
-        mocker.patch.object(tpfgen, f"build_tabpfgen_{name}_objective")
-    mocker.patch(
-        "synthdata.generation.pipeline.hpo_mod.run_study",
-        side_effect=SearchIncomplete("no completed trial"),
-    )
-
-    result = run_generation(cfg, dataset)
-
-    # Both untuned variants were made; the stage did not stop at the first search.
-    assert sorted(result) == ["tabpfgen_custom__rep1", "tabpfgen_standard__rep1"]
-    assert sorted(read_failures(_output(cfg))) == ["tabpfgen_custom_hpo", "tabpfgen_standard_hpo"]
-
-
 # ------------------------------------------------- earlier outputs are kept
 
 
@@ -988,12 +959,3 @@ def test_a_plugin_that_does_not_load_is_left_to_its_own_fit(make_config, mocker)
         "family": "synthcity",
         "epoch_range": None,
     }
-
-
-def test_a_tabpfgen_limit_is_recorded_only_where_it_shortens_the_untuned_fit(make_config):
-    cfg = make_config()
-    cfg.generation.tabpfgen.enabled = True
-    cfg.generation.hpo.epoch_ranges = {"tabpfgen_custom": [100, 1500, 100]}
-    assert "epoch_range" not in record.unit_settings(cfg, "tabpfgen_custom")["model"]
-    cfg.generation.hpo.epoch_ranges = {"tabpfgen_custom": [100, 500, 100]}
-    assert record.unit_settings(cfg, "tabpfgen_custom")["model"]["epoch_range"] == [100, 500, 100]

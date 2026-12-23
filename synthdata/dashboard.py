@@ -694,17 +694,14 @@ def planned_models(cfg) -> list[dict]:
     if cfg is None:
         return []
     try:
-        from synthdata.generation import hpo as hpo_mod
-        from synthdata.generation.pipeline import generation_units
+        from synthdata.generation.registry import generation_units, searched_units
 
         gen = cfg.generation
         models: list[dict] = []
+        searched = searched_units(gen)
         for unit in generation_units(gen):
             models.append({"model": unit, "hpo": False})
-            tunable = (gen.synthcity.enabled and unit in gen.synthcity.names) or (
-                gen.tabpfgen.enabled and unit.startswith("tabpfgen_")
-            )
-            if gen.hpo.enabled and tunable and hpo_mod.model_budget(gen.hpo, unit)[0] > 0:
+            if unit in searched:
                 models.append({"model": f"{unit}_hpo", "hpo": True})
         models += [{"model": f"baseline_{kind}", "hpo": False} for kind in cfg.evaluation.baselines]
         if cfg.evaluation.models:

@@ -9,18 +9,21 @@ import numpy as np
 import optuna
 import pandas as pd
 import torch
+from filelock import FileLock
 
 from synthdata import gpu_slots
-from synthdata.config import HPOConfig
+from synthdata.config import Config, GenerationConfig, HPOConfig
 from synthdata.generation import class_quota
+from synthdata.generation.generator import Generator, RunContext
 from synthdata.generation.hpo import (
     HELD_PARAMS_ATTR,
     TrialScore,
     epoch_range,
+    model_budget,
     score_candidate,
     trial_seed,
 )
-from synthdata.utils import get_logger
+from synthdata.utils import get_logger, load_json, save_json
 
 logger = get_logger(__name__)
 
@@ -577,3 +580,174 @@ def build_synthcity_objective(
         return score_candidate(trial, eval_fn, synthetic)
 
     return objective
+
+
+def _plan_work(name: str, gen_cfg: GenerationConfig) -> None:
+    """Tell the GPU slots (synthdata.gpu_slots) how much training ``name`` has ahead.
+
+    Untuned and tuned fits at the top of the searched epoch range, trials at
+    its middle; the slots turn this into seconds with the model's speed.
+    """
+    try:
+        bounds = length_range(name, gen_cfg.hpo)
+    except Exception:  # noqa: BLE001 - a plugin that does not load fails in its own fit
+        bounds = None
+    top = float(bounds[1]) if bounds else 1.0
+    middle = (bounds[0] + bounds[1]) / 2 if bounds else 1.0
+    work = gpu_slots.plan(name)
+    work.add(2 * gen_cfg.n_replicates, top)
+    if gen_cfg.hpo.enabled:
+        work.add(model_budget(gen_cfg.hpo, name)[0], middle)
+
+
+def _untuned_fit_seconds(output_dir, name: str, measured: float) -> float:
+    """Seconds ``name``'s untuned fits took, remembered across resumed runs.
+
+    A resumed run loads the untuned datasets from cache in no time, so the
+    first measurement is kept in ``untuned_fit_seconds.json``.
+    """
+    path = Path(output_dir) / "untuned_fit_seconds.json"
+    with FileLock(f"{path}.lock"):
+        record = load_json(path, {})
+        if measured >= 60 or name not in record:
+            record[name] = round(measured)
+            save_json(path, record)
+        return float(record[name])
+
+
+class SynthcityGenerator(Generator):
+    """The synthcity plugins in ``generation.synthcity.names``, each with its own search."""
+
+    section = "synthcity"
+
+    def enabled(self, gen_cfg: GenerationConfig) -> bool:
+        return gen_cfg.synthcity.enabled and bool(gen_cfg.synthcity.names)
+
+    def units(self, gen_cfg: GenerationConfig) -> list[str]:
+        return list(gen_cfg.synthcity.names)
+
+    def label(self, gen_cfg: GenerationConfig) -> str:
+        return ", ".join(gen_cfg.synthcity.names)
+
+    def restrict(self, gen_cfg: GenerationConfig, unit: str) -> None:
+        gen_cfg.synthcity.names = [unit]
+
+    def has_search(self, gen_cfg: GenerationConfig, unit: str) -> bool:
+        return True
+
+    def record_settings(self, cfg: Config, unit: str) -> dict:
+        hpo = cfg.generation.hpo
+        # The top of the searched range caps the untuned training length.
+        model = {"family": self.section, "epoch_range": hpo.epoch_ranges.get(unit)}
+        # Before 0.57.0 the library's own range did not cap it, and an entry for
+        # a model without n_iter (ARF) did nothing. Only the models this changed
+        # get the key, so other cached sets stay valid.
+        listed = unit in hpo.epoch_ranges
+        if unit in LENGTH_PARAMS or not (listed or unit in EPOCH_RANGE_DEFAULTS):
+            try:
+                capped = untuned_params(unit, hpo)
+            except Exception:  # noqa: BLE001 - a plugin that does not load fails in its own fit
+                capped = {}
+            if capped or listed:
+                model["untuned_length"] = capped
+        return model
+
+    def run(self, ctx: RunContext) -> None:
+        dataset = ctx.dataset
+        # synthcity's sensitive_features are the secrets its attribute-inference
+        # and l-diversity metrics target; the fairness column is a protected group.
+        fairness_column = dataset.protected_columns[0] if dataset.protected_columns else None
+
+        def loader(frame):
+            return make_loader(
+                frame,
+                dataset.target_column,
+                dataset.sensitive_columns,
+                random_state=ctx.seed,
+                fairness_column=fairness_column,
+            )
+
+        train_loader = loader(ctx.train_imputed)
+        search_loader = loader(ctx.search_train_imputed) if ctx.gen_cfg.hpo.enabled else None
+        for name in ctx.gen_cfg.synthcity.names:
+            self._run_model(ctx, name, train_loader, search_loader)
+
+    def _run_model(self, ctx: RunContext, name: str, train_loader, search_loader) -> None:
+        """``name``'s untuned fits, its search and its tuned fits."""
+        dataset, hpo = ctx.dataset, ctx.gen_cfg.hpo
+
+        def fits(params, kind):
+            return lambda seed, count: fit_generate(
+                name,
+                params(),
+                train_loader,
+                count,
+                seed,
+                workspace=ctx.workspace,
+                device=ctx.device,
+                classification=dataset.target_is_categorical,
+                class_prior=ctx.class_prior,
+                discrete_columns=dataset.all_categorical_columns,
+                kind=kind,
+            )
+
+        _plan_work(name, ctx.gen_cfg)
+        # The untuned fits take about as long as the tuned ones will (same
+        # training-length cap), so their time is what the search leaves for them.
+        untuned_started = time.monotonic()
+        # Read inside the fit, so a plugin that does not load fails there.
+        ctx.build(name, fits(lambda: untuned_params(name, hpo), "untuned"))
+        untuned_seconds = _untuned_fit_seconds(
+            ctx.output_dir, name, time.monotonic() - untuned_started
+        )
+        if not hpo.enabled or model_budget(hpo, name)[0] <= 0:
+            return
+
+        # A failed search skips the tuned model only; the untuned one is kept.
+        with ctx.skip_on_failure(f"{name}_hpo"):
+            if not ctx.search_is_cached(self.section, name):
+                assert ctx.hpo_eval_fn is not None  # synthcity models read imputed data
+                objective = build_synthcity_objective(
+                    name,
+                    search_loader,
+                    hpo,
+                    ctx.seed,
+                    ctx.hpo_eval_fn,
+                    ctx.hpo_n_samples,
+                    workspace=ctx.workspace,
+                    device=ctx.device,
+                    classification=dataset.target_is_categorical,
+                    class_prior=ctx.search_prior,
+                    discrete_columns=dataset.all_categorical_columns,
+                )
+                params = ctx.run_search(
+                    f"{name}_hpo",
+                    f"hpo_{name}",
+                    objective,
+                    hpo,
+                    ctx.output_dir,
+                    ctx.seed,
+                    reserve_seconds=untuned_seconds,
+                    default_params=default_trial_params(name, hpo),
+                    max_length=max_length(name, hpo),
+                    headroom=ctx.hpo_eval_fn.headroom,
+                )
+                ctx.best_params.set(self.section, name, params)
+            # No feasible trial ({}): fit the untuned model's params, so the
+            # fallback keeps the capped training length instead of the
+            # library default (RTVAE diverged at 1000 epochs on LORIS).
+            tuned = cap_length(name, dict(ctx.best_params.get(self.section, name)), hpo)
+            params = tuned or untuned_params(name, hpo)
+
+            # Decided before the training-length override below: with it
+            # the fallback would be fitted at another length than the
+            # untuned model, and evaluation leaves a fallback out by its
+            # empty best-params entry either way (``untuned_fallbacks``).
+            if not tuned or params == untuned_params(name, hpo):
+                ctx.skip_untuned_repeat(name)
+                return
+
+            override = hpo.final_n_iter_override
+            if override and plugin_accepts(name, "n_iter"):
+                params["n_iter"] = override
+            ctx.build(f"{name}_hpo", fits(lambda: params, "tuned"))

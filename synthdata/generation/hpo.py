@@ -14,7 +14,7 @@ Provides:
 - ``create_study``/``run_study``: Optuna study creation with SQLite-backed
   persistence (resumable across runs, inspectable with optuna-dashboard).
 - ``BestParamsCache``: JSON-backed cache of best hyperparameters per model,
-  keyed by generator family (``synthcity`` / ``tabpfgen``), mirroring
+  keyed by generator family (``synthcity``), mirroring
   ``output/hepatitis/hpo_best_params.json`` from the notebooks.
 """
 

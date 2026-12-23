@@ -27,7 +27,8 @@ This file holds only what the code cannot tell you: rules, their reasons, and tr
 
 ```bash
 git submodule update --init --recursive
-uv sync --group dev --extra tabpfn        # plain `uv sync --group dev` removes TabPFN
+uv sync --group dev
+uv run synthdata-setup --all                                              # optional: every generator's environment now, not on first use
 uv run pre-commit install
 
 uv run --with catboost==1.2.10 pytest tests/integration -m regression     # golden check
@@ -70,7 +71,9 @@ Break any of these and results are invalid even if every test runs. When you cha
 
 ## Pitfalls
 
-- A reused experiment id is checked against the generation record (`generation/record.py`), and a run stops with `StaleOutputsError` when the split, imputed data or settings differ. The check only knows the settings it fingerprints: a new `generation.hpo` key is fingerprinted unless you add it to `record.BUDGET_KEYS` on purpose, and a new setting that changes what a model generates must be added to `record.run_settings` or `record.unit_settings`, or stale outputs will pass as current.
+- No code outside a generator's own backend names a model. A generator is a `Generator` subclass (`generation/generator.py`) in its backend file, listed in `generation/registry.py` and named in `config.GENERATOR_MODELS`; the pipeline, setup check, record, dashboard and plots ask the registry. If you are about to write `if gen_cfg.<model>.enabled` elsewhere, add a method to `Generator` instead. The steps are in the manual, "Adding a generator".
+- A generator goes in the main environment only if its dependencies resolve there without changing a locked version; otherwise it gets its own project under `envs/`, not an extra or a dependency group (a sync without the extra removes its packages) and not another model's environment (an upgrade for one would change the other's results).
+- A reused experiment id is checked against the generation record (`generation/record.py`), and a run stops with `StaleOutputsError` when the split, imputed data or settings differ. The check only knows the settings it fingerprints: a new `generation.hpo` key is fingerprinted unless you add it to `record.BUDGET_KEYS` on purpose, and a new setting that changes what a model generates must be in `record.run_settings` or in what its generator's `record_settings` returns (by default the whole config section), or stale outputs will pass as current.
 - Read synthetic CSVs from an experiment folder through `record.current_csvs` (or `record.latest_datasets` for the names), never a bare `glob("*.csv")`: the folder can hold sets from an earlier run with more replicates or other models. Never search an output folder recursively (`rglob`) for results either: every output folder can have a `superseded/` folder with earlier runs' files of the same names. Use `record.cache_is_trusted`, not the file's existence, to decide that a CSV is cached data.
 - A dataset made outside the generate stage enters evaluation through `evaluation.external_datasets`, never by copying a CSV into an experiment folder, where it is skipped. Its origin must reach every output that describes the dataset (report, model card, `dataset_sizes.csv`), or it reads as one of the pipeline's own models.
 - Never build an output path by hand. An experiment's folders come from `experiment.experiment_paths`, and anything outside the stage folder a function is handed comes from `synthdata/layout.py` (released sets, the report, caches, the archive). Those also work for an experiment of the layout before 0.46.0 and for a bare folder; `stage_dir / "released"` does not. A new kind of output needs a place in `layout.py`, a line in `migrate.py` if the earlier layout had it elsewhere, and its row in the manual's folder tree.
@@ -81,7 +84,7 @@ Break any of these and results are invalid even if every test runs. When you cha
 - A hyperparameter an HPO objective uses but does not search is not in `trial.params`. Store it in the trial's `held_params` attribute (`hpo.HELD_PARAMS_ATTR`), or the final fit will not match the trial.
 - How long a synthcity model may train comes from `synthcity_backend.length_range` only (`hpo.epoch_ranges`, else the library's own range). Read it there for the search, the untuned model and anything new, so that no fit trains past what the config or the search allows.
 - Create Optuna samplers through `hpo.make_sampler` or `hpo.create_study`: a sampler seeded with the plain seed on a study that already has trials repeats the earlier random draws.
-- TabPFN unsupervised generation costs roughly columns squared: hours per fit on the simulated data (~680 columns) and far longer on LORIS (~1090). Turn `generation.tabpfn.enabled` off for wide data.
+- TabPFN unsupervised generation costs roughly columns squared: hours per fit on the simulated data (~680 columns) and far longer on LORIS (~1090). Leave `tabpfn` out of `generation.models` for wide data.
 - TabPFN telemetry is disabled in `synthdata/__init__.py`; keep it that way, the data are sensitive.
 - On wide, small datasets (LORIS) every HPO trial can fail the screens because generators are undertrained in short budgets; check the `hpo` logs before trusting `_hpo` models.
 

@@ -4,7 +4,7 @@ Rather than re-fitting every generator (which ``Benchmarks.evaluate`` does
 internally and can be very expensive for GAN/diffusion-style plugins), this
 module evaluates the *already-generated* synthetic CSVs from
 :mod:`synthdata.generation` with synthcity's ``Metrics.evaluate``, uniformly for
-synthcity-native and TabPFN/TabPFGen datasets alike. Every model's synthetic
+synthcity-native and TabPFN datasets alike. Every model's synthetic
 rows are scored exactly as generated: they are not resampled, so two datasets
 that hold the same rows get the same scores.
 

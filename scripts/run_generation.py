@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-"""CLI: generate synthetic data (synthcity + TabPFN + TabPFGen), with optional
-Optuna hyperparameter optimization.
+"""CLI: generate synthetic data with the models in ``generation.models``, with
+optional Optuna hyperparameter optimization.
 
 Every run is tracked as a new, timestamped "experiment" (see
 :mod:`synthdata.experiment`); pass ``--tag`` to label it or ``--experiment-id``
@@ -10,7 +10,8 @@ automatically pick up the most recent experiment unless told otherwise.
 Usage:
     synthdata-generate --config configs/config.yaml [--plot] [--tag baseline] [--dataset-version v2]
 
-Requires imputed data (run `synthdata-impute` first).
+Requires imputed data (run `synthdata-impute` first). Models that need an
+environment of their own get it installed on first use (see `synthdata-setup`).
 """
 
 import argparse
@@ -22,6 +23,7 @@ from synthdata.data import load_dataset, load_imputed_splits
 from synthdata.evaluation.tstr import tstr_xgb_params
 from synthdata.experiment import start_experiment
 from synthdata.generation import run_generation
+from synthdata.generation.env_preflight import EnvPreflightError, run_preflight
 from synthdata.generation.pipeline import FAILURES_FILE, needs_imputed_data, read_failures
 from synthdata.generation.record import record_path
 from synthdata.sensitivity import write_index_safely
@@ -33,7 +35,7 @@ logger = get_logger("run_generation")
 @one_archive_run
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Generate synthetic data via synthcity + TabPFN + TabPFGen, with optional Optuna HPO."
+        description="Generate synthetic data with the configured models, with optional Optuna HPO."
     )
     parser.add_argument("--config", required=True, help="Path to the YAML config file.")
     parser.add_argument(
@@ -72,6 +74,11 @@ def main() -> None:
     dataset = load_imputed_splits(dataset)
     if dataset.train_imputed_df is None and needs_imputed_data(cfg.generation):
         raise SystemExit("No imputed data found. Run `synthdata-impute --config <path>` first.")
+    # Before the experiment folder exists, so a missing piece leaves nothing behind.
+    try:
+        run_preflight(cfg, log=logger.info, command="synthdata-generate")
+    except EnvPreflightError as exc:
+        raise SystemExit(f"synthdata-generate: {exc}") from None
 
     experiment = start_experiment(cfg)
     # Nest this run's artifacts under the experiment id (also relocates HPO

@@ -1,10 +1,9 @@
 """Full-generator end-to-end run, for a GPU workstation (``-m slow``).
 
 Enables every SynthCity plugin plus TabPFN on the clinic fixture with HPO on
-(TabPFGen is off in every config, as its output is near-copies of training
-rows, and is not run here; TabularARGN, CDTD and the differentially private
-generators have their own slow tests). Needs the ``tabpfn`` extra and TabPFN model access (a TabPFN
-token in the repository's ``.env``). Not run in CI:
+(TabularARGN, CDTD and the differentially private generators have their own
+slow tests). Needs TabPFN model access (a TabPFN token in the repository's
+``.env``). Not run in CI:
 
     uv run --with catboost==1.2.10 pytest tests/integration/test_full_generators.py -m slow
 
@@ -73,7 +72,7 @@ OVERRIDES = {
 @pytest.fixture(scope="module")
 def full_run(tmp_path_factory):
     pytest.importorskip("catboost", reason="RefiDiff imputation needs catboost")
-    pytest.importorskip("tabpfn", reason="needs the tabpfn extra: uv sync --extra tabpfn")
+    pytest.importorskip("tabpfn", reason="needs TabPFN: uv sync")
     return run_full_pipeline(new_run(tmp_path_factory, "full", overrides=OVERRIDES))
 
 
