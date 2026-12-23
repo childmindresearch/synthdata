@@ -4,7 +4,7 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
-## 0.58.0 (2026-12-23)
+## 0.59.0 (2026-12-23)
 
 Models are chosen in one list and set themselves up. Results do not change: every remaining model gets the same data, settings and seeds as before, existing experiment ids stay valid, and the golden references need no re-recording for this release. Existing configs keep working, unless they turn on TabPFGen, which is removed.
 

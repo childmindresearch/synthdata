@@ -129,7 +129,7 @@ def _generation_provenance(manifest_path: Path | None) -> dict:
 
 
 #: The setting that holds the training length, by backend (synthcity, ARF, and
-#: TabPFGen in experiments made before 0.58.0).
+#: TabPFGen in experiments made before 0.59.0).
 _LENGTH_SETTINGS = ("n_iter", "max_iters", "n_sgld_steps")
 
 

@@ -478,7 +478,7 @@ generation:
     data_variants: [raw]      # a model's own settings stay in its section
 ```
 
-Without `generation.models`, each section's own switch decides, as before version 0.58.0: `enabled` (on by default for `synthcity`, `tabpfn`, `tabularargn` and `cdtd`), `synthcity.names` and `dp.mechanisms`. A config where the list and a switch disagree stops at start-up. A synthcity plugin that is not in the table can only be run through `synthcity.names`.
+Without `generation.models`, each section's own switch decides, as before version 0.59.0: `enabled` (on by default for `synthcity`, `tabpfn`, `tabularargn` and `cdtd`), `synthcity.names` and `dp.mechanisms`. A config where the list and a switch disagree stops at start-up. A synthcity plugin that is not in the table can only be run through `synthcity.names`.
 
 For TabPFN, `variants` picks `standard` and/or `custom`, and `data_variants` picks whether it learns from the `raw` data (TabPFN handles missing values itself) or the `imputed` data. Outputs are named by the data they learned from: `tabpfn_custom_raw` (with its missing values) and `tabpfn_custom_imputed`. `model_version` picks the TabPFN weights (default `v3.5`, which did slightly better than `v3` on Hepatitis and runs faster). Each version works only after you accept its non-commercial license on ux.priorlabs.ai with the account behind your `TABPFN_TOKEN`.
 

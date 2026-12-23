@@ -1,6 +1,6 @@
 """Unit tests for the check that every enabled model can run, done before a run starts.
 
-Changed in 0.58.0 with the check itself: an environment that already matches
+Changed in 0.59.0 with the check itself: an environment that already matches
 its lock file is no longer synced, an install shows uv's own output instead of
 capturing it, empty submodules are fetched, and all problems are reported
 together instead of the first one only.
