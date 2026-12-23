@@ -205,6 +205,26 @@ def _differences(label: str, stored, current) -> list[str]:
     ]
 
 
+def _settle_unknown_length(stored: dict, current: dict) -> dict:
+    """``stored`` model settings, comparable with ``current`` when one training limit is unknown.
+
+    None stands for a plugin that did not load. Such a run makes no dataset of
+    the model (:func:`require_known_length`), so it must neither stop the other
+    models nor overwrite what the record says about datasets made earlier:
+    ``current`` takes the stored limit (or its absence).
+    """
+    key = "untuned_length"
+    if current.get(key, _ABSENT) is None:
+        current.pop(key)
+        if key in stored:
+            current[key] = stored[key]
+    elif stored.get(key, _ABSENT) is None:
+        return {k: v for k, v in stored.items() if k != key} | (
+            {key: current[key]} if key in current else {}
+        )
+    return stored
+
+
 def _data_differences(stored: dict, current: dict, keys=None) -> list[str]:
     """Differences between two data fingerprints (see :data:`_IMPUTED_KEYS`)."""
     keys = list(current) if keys is None else keys
@@ -264,6 +284,11 @@ def check_and_record(cfg: Config, dataset: Dataset, output_dir, units: list[str]
         "units": {unit: unit_settings(cfg, unit) for unit in units},
     }
     version = _synthdata_version()
+    unknown_length = [
+        unit
+        for unit, settings in current["units"].items()
+        if settings["model"].get("untuned_length", _ABSENT) is None
+    ]
     with FileLock(f"{record_path(output_dir)}.lock"):
         existing = read_record(output_dir)
         before = _plain(existing) if existing is not None else None
@@ -298,7 +323,8 @@ def check_and_record(cfg: Config, dataset: Dataset, output_dir, units: list[str]
                 stored = record["units"].get(unit)
                 if stored is None:
                     continue
-                changed += _differences(f"{unit}.model", stored["model"], settings["model"])
+                stored_model = _settle_unknown_length(stored["model"], settings["model"])
+                changed += _differences(f"{unit}.model", stored_model, settings["model"])
                 if stored["search"] is not None and settings["search"] is not None:
                     changed += _differences(f"{unit}.search", stored["search"], settings["search"])
             if changed:
@@ -346,6 +372,8 @@ def check_and_record(cfg: Config, dataset: Dataset, output_dir, units: list[str]
             "searched": [u for u, settings in current["units"].items() if settings["search"]],
             "n_replicates": cfg.generation.n_replicates,
         }
+        if unknown_length:
+            record["latest"]["unknown_length"] = unknown_length
         if existing is not None and _plain(record) != before:
             # The record as the earlier run left it (its models, replicates
             # and versions) is kept before this run's values replace them.
@@ -357,6 +385,21 @@ def check_and_record(cfg: Config, dataset: Dataset, output_dir, units: list[str]
             )
         _save_record(output_dir, record)
     return record
+
+
+def require_known_length(output_dir, unit: str) -> None:
+    """Raise when ``unit``'s training limit was unknown at this run's check.
+
+    Its plugin may load by the time of the fit, but the new datasets or trials
+    were then never compared with the recorded ones and could be mixed with
+    sets trained for another length.
+    """
+    latest = (read_record(output_dir) or {}).get("latest", {})
+    if unit in latest.get("unknown_length", []):
+        raise RuntimeError(
+            f"{unit} did not load when this run started, so its training limit could not be "
+            "checked against the recorded one. Run again to fit it."
+        )
 
 
 def search_fingerprint(output_dir, unit: str) -> str | None:

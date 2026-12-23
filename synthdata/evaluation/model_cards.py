@@ -134,12 +134,16 @@ _LENGTH_SETTINGS = ("n_iter", "max_iters", "n_sgld_steps")
 
 
 def _hyperparameters(
-    best_params: dict, model: str, epoch_ranges: dict | None = None
+    best_params: dict,
+    model: str,
+    epoch_ranges: dict | None = None,
+    final_n_iter: int | None = None,
 ) -> tuple[str, dict | None]:
     """How the model's settings were chosen, and the tuned settings when there are any.
 
-    A training length above the model's ``epoch_ranges`` top is given as the
-    top, as it was fitted (best params from a file made with another range).
+    The settings are those of the best-params file. One above the model's
+    ``epoch_ranges`` top is pointed out, because the fit did not use it.
+    ``final_n_iter`` is ``generation.hpo.final_n_iter_override``.
     """
     if not model.endswith("_hpo"):
         return (
@@ -157,9 +161,16 @@ def _hyperparameters(
                     "the screens, so it repeats the untuned model",
                     None,
                 )
+            how = "tuned by the hyperparameter search (best trial below)"
             top = (epoch_ranges or {}).get(base, (None, float("inf")))[1]
-            fitted = {k: min(v, top) if k in _LENGTH_SETTINGS else v for k, v in params.items()}
-            return "tuned by the hyperparameter search (best trial below)", fitted
+            for key in _LENGTH_SETTINGS:
+                if params.get(key, 0) > top:
+                    fitted = final_n_iter if key == "n_iter" and final_n_iter else top
+                    how += (
+                        f"; its {key} is above the {top} that generation.hpo.epoch_ranges "
+                        f"allows, so datasets made since version 0.57.0 were trained for {fitted}"
+                    )
+            return how, params
     return "tuned; the search result is not in the best-params file", None
 
 
@@ -194,7 +205,12 @@ def _rows_text(dataset_sizes: pd.DataFrame | None, model: str, reference: int) -
 def _details(
     model, cfg, dataset, experiment, summary_row, best_params, provenance, rows, source
 ) -> list:
-    how, params = _hyperparameters(best_params, model, cfg.generation.hpo.epoch_ranges)
+    how, params = _hyperparameters(
+        best_params,
+        model,
+        cfg.generation.hpo.epoch_ranges,
+        cfg.generation.hpo.final_n_iter_override,
+    )
     replicates = summary_row.get("n_replicates") if summary_row is not None else None
     commit = provenance.get("git_commit")
     data = f"the train split of `{dataset.name}`" + (

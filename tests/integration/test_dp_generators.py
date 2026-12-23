@@ -201,12 +201,10 @@ def test_class_shares_are_checked_against_the_rows_the_dp_models_learn_from(dp_r
     details = checks[checks["check"] == "class_shares_match_train"].set_index("model")["detail"]
     for name in ("mst_eps1__rep1", "aim_eps1__rep1"):
         assert "at most 1 per patient" in details[name]
-    assert "per patient" not in details["bayesian_network__rep1"]
+    assert "per patient" not in details["arf__rep1"]
     report = layout.report_path(dp_run.evaluation_dir).read_text(encoding="utf-8")
     assert "`mst_eps1`, `aim_eps1` use at most 1 row(s) per patient" in report
     assert "uses the shares these models learn from" in report
     cards = dp_run.evaluation_dir / "model_cards"
     assert "At most 1 row(s) per patient" in (cards / "mst_eps1.md").read_text(encoding="utf-8")
-    assert "per patient were used" not in (cards / "bayesian_network.md").read_text(
-        encoding="utf-8"
-    )
+    assert "per patient were used" not in (cards / "arf.md").read_text(encoding="utf-8")

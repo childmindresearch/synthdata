@@ -370,3 +370,29 @@ def test_best_params_from_a_file_are_held_to_the_listed_range(
         {"n_iter": 150},
         {"n_iter": 150, "lr": 0.001},
     ]
+
+    # A file that differs from the untuned settings only by its length is still
+    # fitted, so that the report does not lose the tuned model without a word.
+    fit.reset_mock()
+    cfg.generation.output_dir = str(tmp_path / "other")
+    path.write_text(json.dumps({"synthcity": {"ctgan": {"n_iter": 900}}}))
+    assert "ctgan_hpo__rep1" in run_generation(cfg, dataset)
+
+
+def test_a_model_whose_limit_was_unknown_at_the_check_waits_for_the_next_run(
+    make_config, make_dataset, mocker
+):
+    # Its plugin loads again by the time of the fit. Fitted then, sets of two
+    # training lengths could end up in one experiment without an error.
+    cfg, dataset, fit = _one_synthcity_model(make_config, make_dataset, mocker)
+    cfg.generation.synthcity.names = ["tvae"]
+    cfg.generation.hpo.epoch_ranges = {}
+    limit = mocker.patch(
+        "synthdata.generation.synthcity_backend.untuned_params",
+        side_effect=[ValueError("does not load"), *[{"n_iter": 500}] * 20],
+    )
+    assert run_generation(cfg, dataset) == {}
+    fit.assert_not_called()
+
+    limit.side_effect = lambda *args: {"n_iter": 500}
+    assert "tvae__rep1" in run_generation(cfg, dataset)

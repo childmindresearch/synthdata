@@ -281,6 +281,31 @@ def test_ddpm_takes_any_category_codes(levels):
     assert syn["code"].dtype == df["code"].dtype
 
 
+def test_ddpm_builds_its_network_for_the_device_asked_for(mocker):
+    """synthcity's MLP moves its input to the GPU, if there is one, unless told the device.
+
+    With ``device: cpu`` on a machine with a GPU, DDPM stopped for that reason.
+    CI has no GPU, so this checks that the device is passed on.
+    """
+    pytest.importorskip("synthcity.plugins")
+    import torch
+    from synthcity.plugins.core.models.tabular_ddpm import modules
+    from synthcity.plugins.core.models.tabular_ddpm.gaussian_multinomial_diffsuion import (
+        GaussianMultinomialDiffusion,
+    )
+
+    built = mocker.spy(modules, "get_model")
+    GaussianMultinomialDiffusion(
+        num_numerical_features=2,
+        num_categorical_features=(3,),
+        model_type="mlp",
+        model_params={"n_layers_hidden": 2, "n_units_hidden": 16, "dropout": 0.0},
+        num_timesteps=10,
+        device=torch.device("cpu"),
+    )
+    assert built.call_args.args[1]["device"] == torch.device("cpu")
+
+
 def test_ddpm_slice_normalizer_keeps_small_slices_finite():
     """TabDDPM's per-feature log-normalizer must not cancel to -inf with many features."""
     import torch
