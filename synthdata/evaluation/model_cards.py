@@ -4,7 +4,8 @@ The layout follows Model Cards (Mitchell et al., FAT* 2019), cut down to what a
 synthetic-data release needs: what the model is and how it was built, what it
 is for, its primary metrics against the two baselines, fidelity, utility,
 privacy and fairness evidence, the output checks it warned on, and caveats. Every value is read from
-the run's own outputs, so a card says nothing the report does not. The section
+the run's own outputs, so a card says nothing the report does not, except for the
+terms of a differentially private model's guarantee (from its privacy record). The section
 headings are those of ``docs/model-card-template.md`` (a unit test keeps the
 two in step).
 """
@@ -22,6 +23,7 @@ from synthdata import layout
 from synthdata.evaluation import sizes
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC, METRIC_TYPES
+from synthdata.evaluation.checks import without_error_text
 from synthdata.evaluation.primary import BEST_ANCHOR, COPY, MARGINALS, pareto_dims
 from synthdata.utils import (
     archive_superseded,
@@ -55,13 +57,19 @@ _INTENDED_USE = [
     "outside the team before a privacy review of this card and the report.",
 ]
 
-_CAVEATS = [
+#: The privacy caveat of every model without a formal guarantee, see :func:`_privacy_caveats`.
+_NO_GUARANTEE = (
+    "- The privacy evidence is a set of attacks that failed or succeeded on this holdout. "
+    "It is not a formal guarantee (no differential privacy), and a stronger attack may find "
+    "more."
+)
+
+_CAVEATS_BEFORE_PRIVACY = [
     "- Scores are relative to this run: anchored scores place the model between "
     "`baseline_marginals` and `baseline_train_copy` on the same holdout, so they move when "
     "the data, the split or the metric set changes.",
-    "- The privacy evidence is a set of attacks that failed or succeeded on this holdout. "
-    "It is not a formal guarantee (no differential privacy), and a stronger attack may find "
-    "more.",
+]
+_CAVEATS_AFTER_PRIVACY = [
     "- Intervals cover seed replicates and holdout resampling only (see report.md, Ranking). "
     "A small holdout leaves wide intervals, so read small gaps between models as ties.",
     "- The synthetic data inherits the real data's biases; the fairness gaps say whether they "
@@ -214,11 +222,37 @@ def _details(
             "not checked.",
         ]
     else:
+        from synthdata.generation.dp_backend import is_dp_model, learned_population_or_failure
+
+        bound = ""
+        learned = failure = None
+        if is_dp_model(model):
+            learned, failure = learned_population_or_failure(cfg, dataset)
+        if failure is not None:
+            bound = (
+                " Whether a limit on the rows used per patient "
+                "(`generation.dp.max_rows_per_patient`) changed the class shares could not be "
+                "worked out "
+                f"({failure}; see the log)."
+            )
+        if learned is not None and model in learned.models:
+            bound = (
+                f" At most {learned.max_rows_per_patient} row(s) per patient were used, so "
+                "patients with many rows count for less than in the train split"
+            )
+            if learned.class_share_gap is not None and not learned.few_left_out(
+                cfg.disclosure.min_cell_count
+            ):
+                bound += (
+                    ", which moves the share of a target class by up to "
+                    f"{100 * learned.class_share_gap:.1f} percentage points"
+                )
+            bound += "."
         lines = [
             f"- **Generator**: `{model.removesuffix('_hpo')}`; {how}.",
             f"- **Seed replicates**: {_fmt(replicates, 0)} (base seed `{cfg.seed}`); "
             f"**synthetic rows per replicate**: {rows}.",
-            f"- **Trained on**: {data}, target `{dataset.target_column}`.",
+            f"- **Trained on**: {data}, target `{dataset.target_column}`.{bound}",
         ]
     if experiment is not None:
         lines.append(f"- **Experiment**: `{experiment.id}`.")
@@ -455,6 +489,139 @@ def _issues(checks: pd.DataFrame | None, combined: pd.DataFrame, model: str, how
     return [f"- {issue}" for issue in issues]
 
 
+def _privacy_records(generation_dir: Path, names) -> dict:
+    """``{dataset: its released/<dataset>_privacy.json}`` for the DP models among ``names``.
+
+    Every released set of these models counts, also a replicate that was not
+    evaluated: it spends its epsilon all the same (``released/`` holds the
+    sets of the latest run only). None for a record that is missing or
+    unreadable.
+    """
+    from synthdata.generation.dp_backend import is_dp_model
+    from synthdata.generation.pipeline import PRIVACY_RECORD_SUFFIX
+
+    released = layout.released_dir(generation_dir)
+    evaluated = {str(name) for name in names if is_dp_model(_base(name))}
+    models = {_base(name) for name in evaluated}
+    files = {path.name.removesuffix(PRIVACY_RECORD_SUFFIX) for path in released.glob("*.json")}
+    files |= {path.stem for path in released.glob("*.csv")}
+    records = {}
+    for name in sorted(evaluated | {file for file in files if _base(file) in models}):
+        path = released / f"{name}{PRIVACY_RECORD_SUFFIX}"
+        records[name] = None
+        try:
+            records[name] = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("[model cards] could not read %s: %s", path, exc)
+    return records
+
+
+def _generated_n_samples(cfg, generation_dir: Path) -> int | None:
+    """``generation.n_samples`` the sets were made with; the config may have been edited since."""
+    from synthdata.generation.record import read_record
+
+    try:
+        record = read_record(generation_dir) or {}
+    except (OSError, ValueError) as exc:
+        logger.warning("[model cards] could not read the generation record: %s", exc)
+        record = {}
+    return (record.get("settings") or {}).get("n_samples", cfg.generation.n_samples)
+
+
+def _stated_guarantee(record) -> dict | None:
+    """The fields of a privacy record a card states; None when any is missing or malformed."""
+    try:
+        stated = {
+            "epsilon": float(record["epsilon"]),
+            "delta": float(record["delta"]),
+            "unit": str(record["privacy_unit"]),
+            "max_rows": int(record["max_rows_per_unit"]),
+            "holds": record["end_to_end_guarantee"],
+            "caveats": [str(c) for c in record["caveats"]],
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+    valid = (
+        isinstance(stated["holds"], bool)
+        and stated["unit"] in ("patient", "row")
+        and np.isfinite(stated["epsilon"])
+        and np.isfinite(stated["delta"])
+    )
+    return stated if valid else None
+
+
+def _budget(record: dict) -> str:
+    """The guarantee's terms: epsilon, delta, what one unit is, and how many rows it may hold."""
+    unit = f"per patient, from at most {record['max_rows']} row(s) of each patient"
+    if record["unit"] == "row":
+        unit = "per row, not per patient: a patient with several rows is protected less"
+    return f"epsilon {record['epsilon']:g}, delta {record['delta']:g}, {unit}"
+
+
+def _privacy_caveats(
+    model: str, names: list, records: dict, source: str, scored_size_is_real: bool
+) -> list:
+    """What the card may say about a formal privacy guarantee.
+
+    Only a differentially private model of this experiment can have one, and
+    only as the privacy records of its released files state it. Anything
+    missing or unreadable means that no guarantee is claimed.
+    """
+    from synthdata.generation.dp_backend import is_dp_model
+
+    if not is_dp_model(model):
+        return [_NO_GUARANTEE]
+    title = "- **Differential privacy**: "
+    attacks = (
+        "- The attack results above are empirical: attacks on the copy scored here that failed or "
+        "succeeded on this holdout. A stronger attack may find more."
+    )
+    if source != sizes.GENERATED:
+        return [
+            f"{title}no guarantee can be confirmed, because this experiment has no verified record "
+            "of how the dataset was made.",
+            attacks,
+        ]
+    stated = {name: _stated_guarantee(records.get(name)) for name in names}
+    unknown = [f"`released/{n}_privacy.json`" for n, record in stated.items() if record is None]
+    known = [record for record in stated.values() if record is not None]
+    broken = [record for record in known if not record["holds"]]
+    lines = []
+    if unknown:
+        lines.append(
+            f"{title}no guarantee can be confirmed, because the privacy record is missing or "
+            f"unreadable: {', '.join(unknown)}."
+        )
+    if broken:
+        reasons = list(dict.fromkeys(c for record in broken for c in record["caveats"]))
+        lines.append(
+            f"{title}the end-to-end guarantee does **not** hold for this model's released files, "
+            f"although the mechanism ran at {'; or '.join(dict.fromkeys(map(_budget, broken)))}. "
+            + " ".join(reasons or ["The privacy record gives no reason."])
+        )
+    if lines or not known:
+        return [*lines, attacks]
+
+    epsilon, delta = (sum(record[key] for record in known) for key in ("epsilon", "delta"))
+    spent = (
+        f" This model has {len(known)} released files: releasing all {len(known)} spends "
+        f"epsilon {epsilon:g}, delta {delta:g}."
+        if len(known) > 1
+        else ""
+    )
+    real_size = ", whose row count is the real one" if scored_size_is_real else ""
+    return [
+        f"{title}this model's released files have a formal guarantee, each with "
+        f"{'; or '.join(dict.fromkeys(map(_budget, known)))} (`released/<name>_privacy.json`). It covers the "
+        f"files in `released/`, not the scored copy in `generation/`{real_size}. The figures on this card are "
+        "computed from real rows without noise, so the guarantee does not cover them, nor a choice "
+        "of model or replicate made from them.",
+        "- Epsilons and deltas add up over every released file, of this model and of every other "
+        f"differentially private model fitted on the same patients.{spent}",
+        f"{attacks} They are not part of the guarantee.",
+    ]
+
+
 def build_model_card(
     model: str,
     cfg,
@@ -474,6 +641,7 @@ def build_model_card(
     reference = cfg.generation.rows_for(len(dataset.train_df))
     rows = _rows_text(tables.get("dataset_sizes"), model, reference)
     source = _source(tables.get("dataset_sizes"), model)
+    privacy_records = tables.get("privacy_records") or {}
     body = {
         "Model details": _details(
             model,
@@ -494,7 +662,17 @@ def build_model_card(
         "Privacy": _privacy(tables.get("attacks"), model),
         "Fairness": _fairness(tables.get("fairness_gaps"), model),
         "Known issues": _issues(tables.get("checks"), combined, model, how),
-        "Caveats": _CAVEATS,
+        "Caveats": [
+            *_CAVEATS_BEFORE_PRIVACY,
+            *_privacy_caveats(
+                model,
+                sorted({str(n) for n in [*combined.index, *privacy_records] if _base(n) == model}),
+                privacy_records,
+                source,
+                scored_size_is_real=tables.get("n_samples", cfg.generation.n_samples) is None,
+            ),
+            *_CAVEATS_AFTER_PRIVACY,
+        ],
     }
     lines = [
         f"# Model card: `{model}`",
@@ -544,10 +722,12 @@ def write_model_cards(
         "tstr": _read(evaluation_dir / "tstr_holdout.csv"),
         "attacks": _read(evaluation_dir / "privacy_attacks.csv"),
         "fairness_gaps": _read(evaluation_dir / "fairness_gaps.csv"),
-        "checks": _read(evaluation_dir / "checks.csv"),
+        "checks": without_error_text(_read(evaluation_dir / "checks.csv")),
         "dataset_sizes": _read(evaluation_dir / sizes.SIZES_FILENAME),
         "best_params": load_json(Path(best_path), default={}),
         "provenance": _generation_provenance(manifest_path),
+        "privacy_records": _privacy_records(generation_dir, combined.index),
+        "n_samples": _generated_n_samples(cfg, generation_dir),
     }
     models = sorted({_base(m) for m in combined.index if not is_baseline(_base(m))})
     folder = evaluation_dir / CARDS_DIRNAME

@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from synthdata.evaluation.checks import run_output_checks
+from synthdata.evaluation.checks import run_output_checks, without_error_text
 
 
 @pytest.fixture
@@ -215,6 +215,31 @@ def test_a_type_no_evaluator_scored_has_no_baseline_check():
     assert (rows["status"] == "pass").all()
 
 
+def test_an_errors_text_goes_to_the_log_not_to_the_shareable_table(dataset, mocker, caplog):
+    """checks.csv is shareable, and an error's text can quote a value of a patient."""
+    from synthdata.config import HPOConstraintsConfig
+
+    secret = "could not convert string to float: 'patient 17'"
+    mocker.patch("synthdata.generation.hpo.build_screen_fn", side_effect=ValueError(secret))
+    mocker.patch("synthdata.evaluation.checks._dataset_checks", side_effect=ValueError(secret))
+
+    with caplog.at_level("WARNING"):
+        table = run_output_checks(
+            dataset, {"m": dataset.test_imputed_df}, pd.DataFrame(), True, HPOConstraintsConfig()
+        )
+
+    assert _status(table, "screens_ran", "") == "warn"
+    assert _status(table, "data_checks_ran", "m") == "warn"
+    assert table["detail"].str.startswith("ValueError").all()
+    assert table["detail"].str.contains("log").all()
+    assert "patient 17" not in table.to_csv()
+    assert caplog.text.count("patient 17") >= 2
+    # A table written before 0.55.2 is not quoted; a new one is, unchanged.
+    assert without_error_text(table).equals(table)
+    old = without_error_text(table.assign(detail=secret))
+    assert not old["detail"].str.contains("patient 17").any()
+
+
 def test_a_protected_column_no_metric_covers_is_a_named_warning(dataset):
     table = run_output_checks(
         dataset,
@@ -230,3 +255,68 @@ def test_a_protected_column_no_metric_covers_is_a_named_warning(dataset):
         assert _status(table, check, "every dataset") == "warn"
     assert table["detail"].str.contains("bracket").all()
     assert run_output_checks(dataset, {}, pd.DataFrame(), True, uncovered_protected={}).empty
+
+
+def test_dp_models_are_held_to_the_class_shares_they_learn_from(dataset):
+    from synthdata.generation.dp_backend import LearnedPopulation
+
+    learned = LearnedPopulation(
+        models=["mst_eps1"],
+        max_rows_per_patient=1,
+        rows_used=150,
+        rows_total=200,
+        class_shares=pd.Series({0: 0.7, 1: 0.3}),
+        class_share_gap=0.2,
+    )
+    as_learned = dataset.test_imputed_df.copy()
+    as_learned["target"] = np.repeat([0, 1], [140, 60])
+    as_train = dataset.test_imputed_df.copy()  # 50/50, the train split's shares
+    datasets = {
+        "mst_eps1": as_learned,
+        "mst_eps1__rep2": as_train,
+        "ctgan": as_train,
+        "ctgan__rep2": as_learned,
+    }
+
+    table = run_output_checks(
+        dataset, datasets, pd.DataFrame(), True, learned_population=learned
+    ).set_index(["check", "model"])
+
+    rows = table.loc["class_shares_match_train"]
+    assert rows["status"].to_dict() == {
+        "mst_eps1": "pass",
+        "mst_eps1__rep2": "warn",  # wrong for this model, although it matches train
+        "ctgan": "pass",
+        "ctgan__rep2": "warn",
+    }
+    assert "at most 1 per patient" in rows.loc["mst_eps1", "detail"]
+    assert rows.loc["ctgan", "detail"] == "largest gap between a class's train and synthetic share"
+
+
+def test_dp_models_are_not_held_to_the_train_shares_when_theirs_are_unknown(dataset):
+    as_train = dataset.test_imputed_df.copy()  # 50/50: would pass against the train split
+    skewed = dataset.test_imputed_df.copy()
+    skewed["target"] = np.repeat([0, 1], [140, 60])
+    datasets = {"mst_eps1__rep1": as_train, "aim_eps10": skewed, "ctgan": as_train, "arf": skewed}
+
+    table = run_output_checks(
+        dataset, datasets, pd.DataFrame(), True, learned_population_failure="KeyError"
+    )
+
+    rows = table[table["check"] == "class_shares_match_train"].set_index("model")
+    for name in ("mst_eps1__rep1", "aim_eps10"):
+        assert rows.loc[name, "status"] == "warn"
+        assert np.isnan(rows.loc[name, "value"])
+        assert "check could not run" in rows.loc[name, "detail"]
+        assert "KeyError" in rows.loc[name, "detail"]
+    # Every other model is compared with the train split as always.
+    assert rows.loc["ctgan", "status"] == "pass"
+    assert rows.loc["arf", "value"] == pytest.approx(0.2)
+    # The other data checks of the DP models still ran.
+    assert _status(table, "columns_match", "aim_eps10") == "pass"
+    assert _status(table, "out_of_train_range", "aim_eps10") in ("pass", "warn")
+    # Without the class-share check there is nothing to say.
+    unmatched = run_output_checks(
+        dataset, datasets, pd.DataFrame(), False, learned_population_failure="KeyError"
+    )
+    assert "class_shares_match_train" not in set(unmatched["check"])

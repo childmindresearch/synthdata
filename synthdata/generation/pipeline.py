@@ -1260,7 +1260,7 @@ def _plot_generated(plot_callback, experiment, name, df, extra) -> None:
             experiment.record(
                 "generation_plot_failed",
                 model=name,
-                error=str(exc),
+                # Not its text, which can quote a value: the manifest can be shared.
                 error_type=type(exc).__name__,
             )
 

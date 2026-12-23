@@ -1,6 +1,6 @@
 # Model card template
 
-Every evaluation writes one model card per candidate model to `model_cards/<model>.md`, next to `report.md` (set `evaluation.model_cards: false` to skip them). Each card is linked from the top of the report and from the run dashboard. The layout follows Model Cards (Mitchell et al., *FAT\** 2019), cut down to what a synthetic-data release needs. Every value is read from the run's own output files, so a card never says more than the report. The cards are run outputs: they describe your data, so share them only where you would share the report.
+Every evaluation writes one model card per candidate model to `model_cards/<model>.md`, next to `report.md` (set `evaluation.model_cards: false` to skip them). Each card is linked from the top of the report and from the run dashboard. The layout follows Model Cards (Mitchell et al., *FAT\** 2019), cut down to what a synthetic-data release needs. Every value is read from the run's own output files, so a card never says more than the report, except for the terms of a differentially private model's guarantee, which come from its privacy record. The cards are run outputs: they describe your data, so share them only where you would share the report.
 
 The template below shows what each section holds. `{...}` marks a value filled in from the run; the file each one comes from is in brackets. The section headings are fixed (a unit test keeps this page and `synthdata/evaluation/model_cards.py` in step).
 
@@ -14,7 +14,9 @@ Written by synthdata {version} on {date}, from this run's outputs. The evidence 
 - Generator: `{generator}`; {how its settings were chosen: untuned, tuned (best trial),
   or tuned but no trial passed the screens} [hpo_best_params.json]
 - Seed replicates: {n} (base seed `{seed}`); synthetic rows per replicate: {rows}
-- Trained on: the train split of `{dataset}` (version `{version}`), target `{target}`
+- Trained on: the train split of `{dataset}` (version `{version}`), target `{target}`;
+  for a differentially private model also the rows per patient it used and how far that
+  moves the class shares
 - Experiment: `{experiment id}`
 - Provenance: commit, uncommitted changes, uv.lock and config hashes, key package
   versions [the experiment's manifest.json]
@@ -72,5 +74,9 @@ found no passing trial [checks.csv, combined_evaluation.csv]
 ## Caveats
 
 Scores are relative to this run; the privacy evidence is not a formal guarantee;
-the intervals' sources of noise; inherited bias. Fixed text.
+the intervals' sources of noise; inherited bias. Fixed text, except for the
+differentially private models (AIM and MST), whose card states the guarantee instead:
+epsilon, delta, the privacy unit and rows per patient; that it covers the released file
+and neither the scored copy nor the card's figures; that epsilons add up over released files; and why, when the
+guarantee does not hold or cannot be confirmed [released/<name>_privacy.json]
 ```

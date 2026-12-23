@@ -16,6 +16,8 @@ from synthdata.evaluation.report import (
     save_evaluation_report,
 )
 from synthdata.experiment import imputation_output_dir
+from synthdata.sensitivity import _page_holds_error_text
+from synthdata.utils import ERROR_LEFT_OUT, SEE_THE_LOG
 
 pytestmark = pytest.mark.unit
 
@@ -56,6 +58,102 @@ class TestBuildEvaluationReport:
         ):
             assert header in text
         assert "privacy gate" not in text.lower()
+
+    def test_fidelity_says_when_dp_models_learn_from_fewer_rows_per_patient(
+        self, make_config, make_dataset, mocker
+    ):
+        from synthdata.generation.dp_backend import LearnedPopulation
+
+        cfg, dataset = make_config(), make_dataset()
+        # No DP models: nothing to say.
+        table = _combined_table()
+        plain = build_evaluation_report(cfg, dataset, table, {})
+        assert "learn from a different population" not in plain
+
+        mocker.patch(
+            "synthdata.generation.dp_backend.learned_population",
+            return_value=LearnedPopulation(
+                models=["mst_eps1", "aim_eps1", "aim_eps10"],  # aim_eps10 was not scored
+                max_rows_per_patient=1,
+                rows_used=4000,
+                rows_total=6000,
+                class_shares=pd.Series({0: 0.7, 1: 0.3}),
+                class_share_gap=0.126,
+            ),
+        )
+        # None of them was scored: still nothing to say.
+        absent = build_evaluation_report(cfg, dataset, table, {})
+        assert "learn from a different population" not in absent
+
+        table.index = ["mst_eps1__rep2", "aim_eps1"]
+        text = build_evaluation_report(cfg, dataset, table, {})
+        section = _section(text, "3. Fidelity")
+        assert "learn from a different population" in section
+        assert "`mst_eps1`, `aim_eps1` use at most 1 row(s) per patient" in section
+        assert "4,000 of the 6,000 training rows" in section
+        assert "up to 12.6 percentage points" in section
+        assert "aim_eps10" not in section
+        # The privacy section points to their guarantee, and only when there are such models.
+        assert "models (`aim_eps1`, `mst_eps1`)" in _section(text, "5. Privacy evidence")
+        assert "_privacy.json" not in _section(plain, "5. Privacy evidence")
+        # Not to a file of such a name made elsewhere: no privacy record is about it.
+        made = {"model": list(table.index), "source": ["generated", "external"]}
+        size = {"rows_supplied": 5, "rows_scored": 5, "reference_rows": 5, "note": ""}
+        sizes_table = pd.DataFrame(made).assign(**size)
+        text = build_evaluation_report(cfg, dataset, table, {"dataset_sizes": sizes_table})
+        assert "models (`mst_eps1`)" in _section(text, "5. Privacy evidence")
+        # Checks saved before 0.55.1 compared with the train split: the report does not say otherwise.
+        detail = "largest gap between a class's train and synthetic share"
+        row = ["class_shares_match_train", "mst_eps1__rep2", "warn", 0.1, 0.02, detail]
+        old = pd.DataFrame([row], columns=["check", "model", "status", "value", "limit", "detail"])
+        new = old.assign(detail="its expected share among the train rows the model learns from")
+        for checks, held in ((old, False), (new, True)):
+            text = build_evaluation_report(cfg, dataset, table, {"checks": checks})
+            section = _section(text, "3. Fidelity")
+            assert ("uses the shares these models learn from" in section) is held
+            assert ("those of the rows it learns from" in section) is held
+
+    def test_the_report_says_when_the_dp_models_rows_are_unknown(
+        self, make_config, make_dataset, mocker
+    ):
+        mocker.patch(
+            "synthdata.generation.dp_backend.learned_population",
+            side_effect=KeyError("patient 17"),
+        )
+        cfg, dataset, table = make_config(), make_dataset(), _combined_table()
+        # No DP model was scored: the failure concerns nothing in this report.
+        assert "could not be worked out" not in build_evaluation_report(cfg, dataset, table, {})
+
+        table.index = ["mst_eps1__rep2", "ctgan"]
+        text = build_evaluation_report(cfg, dataset, table, {})
+        note = next(line for line in text.splitlines() if "could not be worked out" in line)
+        assert note in _section(text, "3. Fidelity")
+        assert "`mst_eps1` may have used only some" in note
+        assert "KeyError" in note and "ctgan" not in note
+        # The report can be shared; an error's text can quote a patient.
+        assert "patient 17" not in text
+
+        columns = ["check", "model", "status", "value", "limit", "detail"]
+        rows = [
+            ["class_shares_match_train", "mst_eps1__rep2", "warn", float("nan"), 0.02, "no"],
+            ["class_shares_match_train", "ctgan", "warn", 0.1, 0.02, "gap"],
+        ]
+        checks = pd.DataFrame(rows, columns=columns)
+        text = build_evaluation_report(cfg, dataset, table, {"checks": checks})
+        assert "class shares of `mst_eps1__rep2` were not compared" in text
+
+    def test_the_report_does_not_show_how_few_rows_the_dp_models_left_out(self):
+        from synthdata.evaluation.report import _learned_population_lines
+        from synthdata.generation.dp_backend import LearnedPopulation
+
+        def text(rows_used):
+            learned = LearnedPopulation(["mst_eps1"], 1, rows_used, 5000, None, 0.004)
+            return "\n".join(_learned_population_lines(learned, ["mst_eps1"], 5))
+
+        assert "4,995 of the 5,000 training rows" in text(4995)
+        assert "0.4 percentage points" in text(4995)
+        assert "4,998" not in text(4998) and "percentage points" not in text(4998)
+        assert "all but fewer than 5 of the 5,000 training rows" in text(4998)
 
     def test_fairness_section_shows_holdout_gaps_and_the_no_signal_gate(
         self, make_config, make_dataset
@@ -154,10 +252,21 @@ class TestBuildEvaluationReport:
                         "share_significant_bh": 0.0,
                     }
                 },
-                "model_b": {"error": "boom", "error_type": "KeyError"},
+                "model_b": {"error": "patient 17", "error_type": "KeyError"},
             },
         }
+        row = ["data_checks_ran", "model_a", "warn", np.nan, np.nan, "bad value 'patient 17'"]
+        names = ["check", "model", "status", "value", "limit", "detail"]
+        extras["checks"] = pd.DataFrame([row], columns=names)  # as stored before 0.55.2
         text = build_evaluation_report(cfg, dataset, combined, extras)
+        assert "data_checks_ran" in text
+        # The report can be shared; an error's text can quote a patient.
+        assert "patient 17" not in text
+        assert "KeyError" in _section(text, "6. Fairness")
+        # The tier rule recognises this page as clean, and as it was before 0.55.2 as not.
+        assert not _page_holds_error_text(text)
+        assert _page_holds_error_text(text.replace(ERROR_LEFT_OUT, "bad value 'patient 17'"))
+        assert _page_holds_error_text(text.replace(f"KeyError; {SEE_THE_LOG}", "patient 17"))
         fairness_section = _section(text, "6. Fairness")
         assert "model_a" in fairness_section
         assert "model_b" in fairness_section
@@ -688,3 +797,82 @@ def test_datasets_left_out_of_the_ranking_get_their_own_labelled_table():
     assert "### Scored but not ranked" in text and "not comparable" in text
     assert "| small | 2 | 60 to 70 | 100 | 0.600 |" in text
     assert _unranked_lines(None, table) == [] and _unranked_lines(unranked.head(0), table) == []
+
+
+def test_detail_is_folded_and_headings_stay_outside(make_config, make_dataset):
+    tstr = pd.DataFrame(
+        {
+            name: [0.5, 0.6]
+            for name in ("tstr_macro_auprc", "tstr_macro_f1", "f1_rare", "tsts_kappa")
+        },
+        index=pd.Index(["model_a", "model_b"], name="model"),
+    )
+    text = build_evaluation_report(
+        make_config(), make_dataset(), _combined_table(), {"tstr_table": tstr}
+    )
+    depth, visible = 0, []
+    for line in text.splitlines():
+        if line in ("<details>", "</details>"):
+            depth += 1 if line == "<details>" else -1
+            assert depth in (0, 1)  # balanced, never nested
+            continue
+        if depth:
+            assert not line.startswith("#")  # a folded heading would break anchors
+        else:
+            visible.append(line)
+    assert depth == 0
+    shown = "\n".join(visible)
+    # The main TSTR scores are in view; the other columns are folded, not dropped.
+    assert "tstr_macro_auprc" in shown and "tsts_kappa" not in shown
+    assert "tsts_kappa" in text
+    assert "Recommended model: `model_a`" in shown
+
+
+def test_check_warnings_are_grouped_and_their_values_kept(make_config, make_dataset):
+    checks = pd.DataFrame(
+        {
+            "check": ["columns_match", "columns_match"],
+            "model": ["model_a", "model_b"],
+            "status": ["warn", "warn"],
+            "value": [3.0, 4.0],
+            "limit": [0.0, 0.0],
+            "detail": ["", ""],
+        }
+    )
+    # Two seeds, so no other warning: the checks alone must open "Read with care".
+    combined = _combined_table()
+    combined = pd.concat([combined, combined.set_axis([f"{m}__rep2" for m in combined.index])])
+    from synthdata.evaluation.combine import summarize_replicates
+
+    extras = {"checks": checks, "ranking_summary": summarize_replicates(combined)}
+    text = build_evaluation_report(make_config(), make_dataset(), combined, extras)
+    assert "Single seed" not in text
+    assert "**Read with care**" in text
+    glance = _section(text, "1. At a glance")
+    assert "- Check `columns_match` warns on `model_a`, `model_b`." in glance
+    assert "`columns_match` on `model_b`: 4 (limit 0)." in glance
+
+
+def test_notes_on_which_datasets_to_trust_stay_in_view(make_config, make_dataset):
+    """The recommended dataset can be one the pipeline cannot vouch for, so what
+    says so must not sit in the collapsed run details."""
+    from synthdata.evaluation import sizes
+
+    table = pd.DataFrame(
+        {
+            "model": ["model_a", "model_b"],
+            "source": [sizes.EXTERNAL, sizes.UNRECORDED],
+            "rows_supplied": [150, 100],
+            "rows_scored": [100, 100],
+            "reference_rows": [100, 100],
+        }
+    )
+    extras = {"dataset_sizes": table}
+    text = build_evaluation_report(make_config(), make_dataset(), _combined_table(), extras)
+    glance = _section(text, "1. At a glance")
+    visible = re.sub(r"<details>.*?</details>", "", glance, flags=re.S)
+    assert "Recommended model: `model_a`" in visible
+    assert "**Made outside this experiment**" in visible
+    assert "**No generation record**" in visible
+    assert "**Supplied with another number of rows**: `model_a` 150 (scored on 100)." in visible
+    assert "**Seed**" not in visible and "**Seed**" in glance  # the run details are folded

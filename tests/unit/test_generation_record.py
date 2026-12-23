@@ -904,6 +904,22 @@ def test_the_record_is_kept_as_it_was_before_a_run_changes_it(one_model):
     assert [p.read_bytes() for p in _archived(cfg, RECORD_FILE)] == [first]
 
 
+def test_a_failed_plots_error_text_stays_out_of_the_shareable_manifest(one_model, mocker, caplog):
+    cfg, dataset, _ = one_model
+    experiment = mocker.Mock()
+
+    def draw(name, df, extra):
+        raise ValueError("patient 17")
+
+    with caplog.at_level("WARNING"):
+        run_generation(cfg, dataset, plot_callback=draw, experiment=experiment)
+
+    (call,) = [c for c in experiment.record.call_args_list if c.args[0] == "generation_plot_failed"]
+    assert call.kwargs["error_type"] == "ValueError"
+    assert "patient 17" not in str(experiment.record.call_args_list)
+    assert "patient 17" in caplog.text
+
+
 def test_figures_of_sets_a_run_no_longer_asks_for_leave_the_figure_folder(one_model):
     cfg, dataset, _ = one_model
     cfg.generation.n_replicates = 2

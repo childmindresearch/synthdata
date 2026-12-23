@@ -835,6 +835,9 @@ def plot_metric_overview(
             ax.axvline(ideal, color="#2e8b57", lw=1.2, ls="--", zorder=1)
         arrow = {"higher": " →", "lower": " ←"}.get(direction, "")
         note = _DIRECTION_NOTE.get(direction, direction)
+        if key[2].startswith("performance.") and key[2].endswith(".gt"):
+            # synthcity's "ground truth" score never sees the synthetic data.
+            note, arrow = "reference: trained on real data", ""
         ax.set_title(f"{wrapped_title(key[2], 40)}\n{note}{arrow}", fontsize=9)
         ax.tick_params(labelsize=8.5)
         ax.locator_params(axis="x", nbins=5)
@@ -984,7 +987,7 @@ def plot_top_features(importance: pd.DataFrame):
         note += f" Below: others in the top {_MODEL_TOP} of some generator"
         note += f" ({len(extra) - len(shown)} more not shown)." if len(extra) > len(shown) else "."
     ax.set_title(
-        f"Which features predictive models rely on\nNumber: place in that dataset's list. {note}",
+        f"Which features predictive models rely on\nNumber: place in that dataset's list, first 10 only. {note}",
         fontsize=10,
         loc="left",
     )

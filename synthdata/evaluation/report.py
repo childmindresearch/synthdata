@@ -3,7 +3,8 @@
 It summarizes the outcome first (recommended model, how it compares with the
 baselines, what to be careful about), then walks through ranking, fidelity,
 utility, privacy evidence, fairness and data preparation, embedding every plot that
-exists and linking every table behind it. A file index at the end lists every
+exists and linking every table behind it. Each section shows its main result;
+explanations and detail are in collapsed blocks (:func:`_fold`). A file index at the end lists every
 output of the run. ``synthdata-evaluate`` writes it and ``synthdata-plot``
 rewrites it once the plots exist; tables the caller did not pass (the
 ranking summary with its bootstrap intervals among them) are read back from
@@ -23,6 +24,7 @@ from synthdata.data import Dataset
 from synthdata.evaluation import feature_importance, ranking_agreement, sizes
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC, METRIC_TYPES
+from synthdata.evaluation.checks import LEARNED_SHARES_DETAIL, without_error_text
 from synthdata.evaluation.combine import (
     UNRANKED_FILENAME,
     mean_and_interval,
@@ -49,6 +51,7 @@ from synthdata.evaluation.privacy_attacks import (
 )
 from synthdata.sensitivity import band_count, drop_small_groups
 from synthdata.utils import (
+    SEE_THE_LOG,
     SUPERSEDED_DIRNAME,
     get_logger,
     model_sort_key,
@@ -272,6 +275,7 @@ def _load_extras(evaluation_dir: Path, combined: pd.DataFrame, extras: dict) -> 
                 extras[key] = pd.read_csv(path, **kwargs)  # ty: ignore[no-matching-overload]
             except (ValueError, pd.errors.ParserError) as exc:
                 logger.warning("[report] could not read %s: %s", path, exc)
+    extras["checks"] = without_error_text(extras.get("checks"))
     for key, result_key in (("privacy_attacks", "attacks"), ("privacy_subgroups", "subgroups")):
         if extras.get(key) is None:
             table = (extras.get("privacy_result") or {}).get(result_key)
@@ -359,7 +363,7 @@ def _metric_plots(paths: "_Paths", links: "_Links", metric_type: str) -> list[st
     ]
     if not plots:
         return unranked or ["_Metric overview plot not rendered yet: run `synthdata-plot`._"]
-    return [
+    body = [
         f"Every ranked {metric_type} metric, one panel each, most important first: the large mark "
         "is the mean over seeds (diamond: tuned model), the small dots are the single seeds, the "
         "title says which direction is better, a green dashed line marks the ideal value where "
@@ -369,6 +373,7 @@ def _metric_plots(paths: "_Paths", links: "_Links", metric_type: str) -> list[st
         *plots,
         *unranked,
     ]
+    return _fold(f"Show the figure of every ranked {metric_type} metric", body)
 
 
 def _tradeoff_plots(paths: "_Paths", links: "_Links") -> list[str]:
@@ -388,6 +393,38 @@ def _tradeoff_plots(paths: "_Paths", links: "_Links") -> list[str]:
         "",
         *plots,
     ]
+
+
+def _fold(title: str, lines: list) -> list[str]:
+    """``lines`` in a collapsed block, so a section opens on its answer.
+
+    The blank lines around the body are what make Markdown render inside
+    ``<details>``. Headings stay outside folds, so anchors keep working.
+    """
+    body = list(lines)
+    while body and body[0] == "":
+        body.pop(0)
+    while body and body[-1] == "":
+        body.pop()
+    return ["<details>", f"<summary>{title}</summary>", "", *body, "", "</details>"]
+
+
+_HOW_TO_READ = "How to read this"
+
+
+def _fold_if_long(title: str, lines: list) -> list[str]:
+    """Fold a block that holds a table or a figure. A note that one was not
+    computed or not rendered stays in view."""
+    shows = any(line.lstrip().startswith(("|", "![")) or "](" in line for line in lines)
+    return _fold(title, lines) if shows else list(lines)
+
+
+def _key_columns(table: pd.DataFrame, wanted: tuple) -> pd.DataFrame | None:
+    """The ``wanted`` columns of a wide table, or None when showing them hides nothing."""
+    columns = [c for c in wanted if c in table.columns]
+    if not columns or len(table.columns) <= len(columns) + 1:
+        return None
+    return table[[table.columns[0], *columns]]
 
 
 # ---------------------------------------------------------------------------
@@ -440,14 +477,14 @@ def _privacy_flags(attacks) -> list[str]:
                 )
             )
             flags.append(
-                f"`{model}`: Anonymeter {names} succeeded more often than its baseline "
-                "attack (95% interval above 0)."
+                f"`{model}`: Anonymeter {names} succeeded more often on training rows than "
+                "on unseen rows (95% interval above 0)."
             )
     return flags
 
 
 def _off_size_text(dataset_sizes) -> str:
-    """Datasets supplied with another number of rows than the reference, for the header."""
+    """Datasets supplied with another number of rows than the reference, for the top of the page."""
     off = sizes.mismatched(dataset_sizes)
     if off.empty:
         return ""
@@ -460,7 +497,7 @@ def _off_size_text(dataset_sizes) -> str:
         )
         for row in off.to_dict("records")
     ]
-    return "; supplied with another number of rows: " + ", ".join(parts)
+    return ", ".join(parts)
 
 
 def _unranked_names(unranked) -> list[str]:
@@ -573,8 +610,51 @@ def _origin_lines(dataset_sizes) -> list[str]:
     return lines
 
 
-#: Scores the at-a-glance comparison with the baselines names.
-_GLANCE_DIMS = ("fidelity", "utility", "privacy")
+#: The baselines the at-a-glance table sets next to the recommendation.
+_GLANCE_BASELINES = {
+    "baseline_train_copy": "real training rows",
+    "baseline_marginals": "columns sampled independently",
+}
+
+
+def _glance_table(summary: pd.DataFrame, models: list) -> list[str]:
+    """The recommended model and those tied with it, next to the two baselines."""
+    dims = [d for d in _DIMS if f"{d}_mean" in summary.columns]
+    rows = []
+    for model in [*models, *(b for b in _GLANCE_BASELINES if b in summary.index)]:
+        note = _GLANCE_BASELINES.get(model) or ("recommended" if model == models[0] else "tied")
+        row = summary.loc[model]
+        rows.append(
+            {
+                "model": f"`{model}` ({note})",
+                **{d: _fmt_metric(row.get(f"{d}_mean")) for d in dims},
+            }
+        )
+    return [
+        _dataframe_to_markdown(pd.DataFrame(rows)),
+        "",
+        "Higher is better in every column. A useful generator beats the marginals on fidelity "
+        "and utility and the train copy on privacy.",
+    ]
+
+
+def _caution_lines(cautions: list, checks) -> list[str]:
+    """The warnings, with the output checks gathered into one line per check."""
+    lines = [f"- {c}" for c in cautions]
+    if checks is None or checks.empty:
+        return lines
+    warned = checks[checks["status"] == "warn"]
+    for check, group in warned.groupby("check", sort=False):
+        names = ", ".join(f"`{m}`" for m in dict.fromkeys(group["model"].astype(str)))
+        lines.append(f"- Check `{check}` warns on {names}.")
+    if not warned.empty:
+        detail = [
+            f"- `{row.check}` on `{row.model}`: {_fmt_metric(row.value)} "
+            f"(limit {_fmt_metric(row.limit)})" + (f"; {row.detail}" if row.detail else "") + "."
+            for row in warned.itertuples()
+        ]
+        lines += ["", *_fold("Value and limit of every check warning", detail)]
+    return lines
 
 
 def _glance_section(cfg, dataset, combined, extras, model_names, experiment, paths, links) -> str:
@@ -591,19 +671,24 @@ def _glance_section(cfg, dataset, combined, extras, model_names, experiment, pat
     meta += [
         f"- **Seed**: `{cfg.seed}`; **seed replicates per model**: {replicates}; "
         f"**synthetic rows per model**: {cfg.generation.rows_for(len(dataset.train_df))}"
-        + (" (train size)" if cfg.generation.n_samples is None else "")
-        + _off_size_text(extras.get("dataset_sizes")),
+        + (" (train size)" if cfg.generation.n_samples is None else ""),
         f"- **Models evaluated ({len(model_names)})**: " + ", ".join(f"`{m}`" for m in model_names),
-        *_origin_lines(extras.get("dataset_sizes")),
     ]
+    # What limits how far a dataset's scores can be trusted stays in view: the
+    # recommendation below can be one of these datasets.
+    notes = _origin_lines(extras.get("dataset_sizes"))
+    off_size = _off_size_text(extras.get("dataset_sizes"))
+    if off_size:
+        notes.append(f"- **Supplied with another number of rows**: {off_size}.")
     left_out = _unranked_names(extras.get("unranked"))
     if left_out:
-        meta.append(
+        notes.append(
             "- **Scored but not ranked** (not scored on the reference number of rows): "
             + ", ".join(f"`{m}`" for m in left_out)
             + ". See the end of [Ranking](#2-ranking)."
         )
-    lines += meta + [""]
+    lines += [*_fold("Run details: dataset, seeds, rows and models", meta), ""]
+    lines += [*notes, ""] if notes else []
 
     best, tied = _recommendation(summary)
     if best is None:
@@ -639,31 +724,7 @@ def _glance_section(cfg, dataset, combined, extras, model_names, experiment, pat
                 + ", ".join(f"`{m}`" for m in tied)
                 + ". Choose among these on cost or on the score that matters most to you.",
             ]
-        comparisons = []
-        for baseline, role in (
-            ("baseline_train_copy", "a copy of the real training rows"),
-            ("baseline_marginals", "columns sampled independently"),
-        ):
-            if baseline in summary.index:
-                parts = [
-                    f"{dim} {_fmt_metric(summary.loc[baseline].get(f'{dim}_mean'))}"
-                    for dim in _GLANCE_DIMS
-                    if f"{dim}_mean" in summary.columns
-                ]
-                comparisons.append(f"`{baseline}` ({role}): " + ", ".join(parts))
-        if comparisons:
-            own = ", ".join(
-                f"{dim} {_fmt_metric(row.get(f'{dim}_mean'))}"
-                for dim in _GLANCE_DIMS
-                if f"{dim}_mean" in summary.columns
-            )
-            lines += [
-                "",
-                f"Against the baselines: `{best}` scores {own}; "
-                + "; ".join(comparisons)
-                + ". A useful generator beats the marginals on fidelity and utility and the "
-                "train copy on privacy.",
-            ]
+        lines += ["", *_glance_table(summary, [best, *tied])]
 
     cards = sorted((paths.evaluation / CARDS_DIRNAME).glob("*.md"))
     if cards:
@@ -713,13 +774,9 @@ def _glance_section(cfg, dataset, combined, extras, model_names, experiment, pat
             f"**Output checks**: {len(checks) - len(warned)} passed, {len(warned)} "
             "warning(s) (`checks.csv`).",
         ]
-        cautions += [
-            f"Check `{row.check}` on `{row.model}`: {_fmt_metric(row.value)} "
-            f"(limit {_fmt_metric(row.limit)})" + (f"; {row.detail}" if row.detail else "") + "."
-            for row in warned.itertuples()
-        ]
-    if cautions:
-        lines += ["", "**Read with care**", ""] + [f"- {c}" for c in cautions]
+    warnings = _caution_lines(cautions, checks)
+    if warnings:
+        lines += ["", "**Read with care**", "", *warnings]
     return "\n".join(lines)
 
 
@@ -767,8 +824,9 @@ def _below_floor_note(means: pd.DataFrame) -> str:
 
 
 def _primary_lines(combined, ranking_summary, weights: str, paths, links) -> list[str]:
-    """How the anchored scores are built, the primary metrics, and the composite for comparison."""
-    lines = [
+    """The primary metrics, how the anchored scores are built, and the composite for comparison."""
+    lines: list[str] = []
+    how = [
         "**How the scores are built.** The ranking reads a short, pre-registered set of "
         "primary metrics (`evaluation.primary_metrics`); every other metric is a diagnostic "
         "(section 3 onwards). Each primary metric is placed on the scale the two baselines "
@@ -782,7 +840,6 @@ def _primary_lines(combined, ranking_summary, weights: str, paths, links) -> lis
         f"the overall score is the weighted geometric mean of the type scores (weights: {weights}; "
         "`evaluation.rank_weights`), each clipped to [0.01, 1] there, so a near-zero score on "
         "one dimension cannot be bought back by the others.",
-        "",
     ]
     # From the run's attributes, or primary_metrics.csv when the report is
     # rewritten from the saved tables (synthdata-plot).
@@ -801,7 +858,8 @@ def _primary_lines(combined, ranking_summary, weights: str, paths, links) -> lis
         below = _below_floor_note(means)
         means.columns = [f"{t}: {m}" for t, m in means.columns]
         lines += [
-            "Primary metrics, anchored (mean over seeds):",
+            "**Primary metrics**, the ones that decide the ranking (mean over seeds, 0 and 1 "
+            "are the two baselines):",
             "",
             _dataframe_to_markdown(means.round(3).reset_index(names="model")),
         ]
@@ -819,15 +877,15 @@ def _primary_lines(combined, ranking_summary, weights: str, paths, links) -> lis
                     )
                     + ".",
                 ]
-        lines += _noise_note(kept)
-        lines += [
-            "",
-            f"Raw values and anchors: {links.maybe(paths.evaluation / PRIMARY_FILENAME)}.",
-        ]
+        noise = _noise_note(kept)
+        # A "Read with care" about a metric's noise stays in view.
+        how += noise[:2]
+        lines += noise[2:]
+        how += ["", f"Raw values and anchors: {links.maybe(paths.evaluation / PRIMARY_FILENAME)}."]
     if ranking_summary is not None and "legacy_overall_mean" in ranking_summary.columns:
         legacy = ranking_summary["legacy_overall_mean"].sort_values(ascending=False)
         order = ", ".join(f"`{m}` {v:.3f}" for m, v in legacy.items() if pd.notna(v))
-        lines += [
+        how += [
             "",
             "**For comparison, the earlier composite** (every ranked metric min-max scaled "
             "across this run's models, averaged by framework and type, geometric mean; kept for "
@@ -838,6 +896,8 @@ def _primary_lines(combined, ranking_summary, weights: str, paths, links) -> lis
         f"Tables: {links.maybe(paths.evaluation / 'ranking_summary.csv')} (one row per model), "
         f"{links.maybe(paths.evaluation / 'combined_evaluation.csv')} (every metric, raw and "
         "per-group scores).",
+        "",
+        *_fold("How the scores are built", how),
     ]
     return lines
 
@@ -879,7 +939,7 @@ def _noise_note(kept: pd.DataFrame) -> list:
             + ", ".join(f"`{m}`" for m in untested)
             + " is the same number in every bootstrap draw (no noise model of its own and one "
             "seed replicate per baseline), so its scale was accepted on the order of the two "
-            "baselines alone, however small their gap. Compare the anchors in the file below "
+            "baselines alone, however small their gap. Compare the anchors in `primary_metrics.csv` "
             "before relying on its anchored score.",
         ]
     return lines
@@ -931,7 +991,11 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
                 '"Tied with best" is yes when a one-sided Welch t-test (5% level) cannot place '
                 "the model's overall score below the best candidate's."
             )
-        lines += [explanation, "", _dataframe_to_markdown(pd.DataFrame(rows))]
+        lines += [
+            _dataframe_to_markdown(pd.DataFrame(rows)),
+            "",
+            *_fold(_HOW_TO_READ, [explanation]),
+        ]
         index = ranking_summary.index
     else:
         summary = simple_rank_summary(combined)
@@ -978,8 +1042,7 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
         lines += ["", *_primary_lines(combined, ranking_summary, weights, paths, links)]
         lines += ["", *_tradeoff_plots(paths, links)]
         return "\n".join(lines).rstrip()
-    lines += [
-        "",
+    how = [
         "**How the scores are built.** Every metric is oriented so higher is better and "
         "min-max scaled across the models of this run, so a score says how a model compares "
         "with the others here, not how good it is in absolute terms. Metrics are averaged "
@@ -987,10 +1050,14 @@ def _ranking_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
         f"fairness scores. The overall score is their weighted geometric mean (weights: {weights}; "
         "`evaluation.rank_weights`), so a near-zero score on one dimension cannot be bought "
         "back by the others.",
+    ]
+    lines += [
         "",
         f"Tables: {links.maybe(paths.evaluation / 'ranking_summary.csv')} (one row per model), "
         f"{links.maybe(paths.evaluation / 'combined_evaluation.csv')} (every metric, raw and "
         "per-group scores).",
+        "",
+        *_fold("How the scores are built", how),
         "",
     ]
     lines += _tradeoff_plots(paths, links)
@@ -1024,7 +1091,7 @@ def _distribution_summary(
         table = table[[column for column in table.columns if column in set(models)]]
         if table.empty:
             return []
-    lines = [
+    how = [
         "How far each column's synthetic distribution is from the real train split: total "
         "variation distance for categorical columns, Kolmogorov-Smirnov statistic for "
         "continuous ones (0 identical, 1 disjoint). Both sides leave out blank cells: real "
@@ -1034,7 +1101,6 @@ def _distribution_summary(
         "column, and "
         "`<model>_filled` compares the filled data the metrics score. Every column and "
         f"model: {links.file(table_path)}.",
-        "",
     ]
     summary = pd.DataFrame(
         {
@@ -1048,28 +1114,38 @@ def _distribution_summary(
             ],
         }
     ).sort_values("mean", kind="stable")
-    lines += [_dataframe_to_markdown(summary), ""]
+    lines = [
+        "Distance of each column's synthetic distribution from the real one (0 identical, "
+        "1 disjoint), closest model first.",
+        "",
+        _dataframe_to_markdown(summary),
+        "",
+        *_fold(_HOW_TO_READ, how),
+        "",
+    ]
+    figures: list[str] = []
     # One figure per model: with several seeds the others are linked, since
     # they show the same model's habits and would fill most of the page.
     seeds: dict[str, list] = {}
     for name in summary["model"]:
         seeds.setdefault(split_replicate_name(str(name))[0], []).append(str(name))
     for model, names in seeds.items():
-        lines += [f"**{model}**", ""]
+        figures += [f"**{model}**", ""]
         names = sorted(names, key=model_sort_key)
         for i, name in enumerate(names):
             top = next(iter(sorted(directory.glob(f"{name}_top_columns.*"))), None)
             full = next(iter(sorted(directory.glob(f"{name}.*"))), None)
             if top is not None and i == 0:
-                lines += [f"![{name}: columns that differ most]({links.rel(top)})", ""]
+                figures += [f"![{name}: columns that differ most]({links.rel(top)})", ""]
             parts = []
             if top is not None and i > 0:
                 parts.append(f"columns that differ most: {links.file(top)}")
             if full is not None:
                 parts.append(f"every column: {links.file(full)}")
             if parts:
-                lines += [f"- `{name}`: {', '.join(parts)}"]
-        lines += [""]
+                figures += [f"- `{name}`: {', '.join(parts)}"]
+        figures += [""]
+    lines += _fold("Show each model's columns that differ most", figures)
     return lines
 
 
@@ -1086,7 +1162,7 @@ def _feature_importance_lines(extras, paths: _Paths, links: _Links) -> list:
             "(`evaluation.ranking_agreement.feature_importance`).",
         ]
     fi = feature_importance
-    lines += [
+    how = [
         "A user of the data may also ask which features a model relies on. Each panel model "
         "is fitted on a dataset and every feature's **permutation importance** is measured on "
         "the real holdout: how much the model's macro AUPRC drops when that feature's values "
@@ -1107,6 +1183,10 @@ def _feature_importance_lines(extras, paths: _Paths, links: _Links) -> list:
         "choice of model alone moves the list. Reported, not part of the generator ranking. "
         "On test data the measure told a dataset with about a third of its relationships "
         "destroyed from a sound one, and did not detect a tenth.",
+    ]
+    lines += [
+        "Would a user of the synthetic data conclude that the same features drive the "
+        "prediction? Higher overlap is closer to real data. Reported, not ranked.",
         "",
     ]
     is_split = table["dataset"].astype(str).str.startswith(fi.SPLIT_PREFIX)
@@ -1173,7 +1253,8 @@ def _feature_importance_lines(extras, paths: _Paths, links: _Links) -> list:
             "top10_overlap": "top-10 overlap",
             "top20_overlap": "top-20 overlap",
         }
-        lines += [
+        how += [
+            "",
             "**Ceiling.** Agreement between the two halves of the real rows (mean, lowest and "
             "highest over the splits), and the chance level: the mean for two unrelated lists "
             "of as many features. A dataset near the ceiling points its users to the same "
@@ -1188,7 +1269,6 @@ def _feature_importance_lines(extras, paths: _Paths, links: _Links) -> list:
                     scope=ceiling["scope"].map(labels), measure=ceiling["measure"].map(measures)
                 ).rename(columns={"scope": "readout", "n_splits": "splits"})
             ),
-            "",
         ]
     # The figure names features, the text of this page does not: the figure
     # has its own sensitivity tier and synthdata-export leaves it out.
@@ -1209,6 +1289,8 @@ def _feature_importance_lines(extras, paths: _Paths, links: _Links) -> list:
         "per panel model and dataset, with the consensus list: "
         f"{links.maybe(paths.evaluation / fi.IMPORTANCE_FILENAME)} (sensitivity tier "
         "`real-detail`: it shows how each real column relates to the target).",
+        "",
+        *_fold("How to read this, with the ceiling", how),
     ]
     return lines
 
@@ -1223,7 +1305,7 @@ def _ranking_agreement_lines(extras, paths: _Paths, links: _Links) -> list:
             "Model-ranking agreement was not computed this run "
             "(`evaluation.ranking_agreement.enabled`).",
         ]
-    lines += [
+    how = [
         "A fixed panel of predictive models (linear models, trees, forests, boosted trees and "
         "neural networks, each with class-balanced weights and scored by macro AUPRC) is ranked "
         "on real data: fitted on the real training rows, scored on the holdout. The same panel "
@@ -1238,6 +1320,10 @@ def _ranking_agreement_lines(extras, paths: _Paths, links: _Links) -> list:
         "2018; 0.5 when unrelated); the selection regret is the real macro AUPRC lost by "
         "choosing the model that looks best on that ranking. Brackets hold the 95% bootstrap "
         "interval over the scored rows. Reported, not part of the generator ranking.",
+    ]
+    lines += [
+        "If one predictive model beats another on a dataset, does it also win on real data? "
+        "1 = the same ranking. Reported, not part of the generator ranking.",
         "",
     ]
     is_ceiling = table["dataset"].astype(str).str.startswith(ranking_agreement.CEILING_PREFIXES)
@@ -1283,7 +1369,8 @@ def _ranking_agreement_lines(extras, paths: _Paths, links: _Links) -> list:
     lines += [_dataframe_to_markdown(pd.DataFrame(rows)), ""]
     ceiling = extras.get("ranking_agreement_ceiling")
     if ceiling is not None and not ceiling.empty:
-        lines += [
+        how += [
+            "",
             "**Ceiling.** A second sample of real patients would not reproduce the real ranking "
             "exactly either. The panel was fitted again on real rows: on bootstrap resamples of "
             "the training patients for the TSTR ranking, and on other 80/20 splits of the "
@@ -1296,16 +1383,19 @@ def _ranking_agreement_lines(extras, paths: _Paths, links: _Links) -> list:
                     columns={"comparison": "ranking", "n_resamples": "resamples"}
                 )
             ),
-            "",
         ]
-    lines += [
+    how += [
+        "",
         "Optimism is the mean macro AUPRC of the 80% fits on the dataset's own held-back rows "
         "minus the same fits' macro AUPRC on the holdout: positive when the dataset makes "
         "models look better than they are on real data.",
-        "",
+    ]
+    lines += [
         f"Tables: {links.file(paths.evaluation / ranking_agreement.AGREEMENT_FILENAME)}, "
         f"{links.maybe(paths.evaluation / ranking_agreement.MODELS_FILENAME)}, "
         f"{links.maybe(paths.evaluation / ranking_agreement.CEILING_FILENAME)}",
+        "",
+        *_fold("How to read this, with the ceiling", how),
     ]
     return lines
 
@@ -1335,30 +1425,32 @@ def _association_lines(combined: pd.DataFrame, paths: _Paths, links: _Links) -> 
         {f"{name} ({wanted[name]})": combined[columns[name]] for name in wanted if name in columns}
     )
     table.index.name = "model"
-    lines = [
+    how = [
         "One association value per pair of columns (Pearson correlation, correlation ratio or "
         "Cramér's V), computed on each dataset and on real rows; the score is the overall size "
         "of the differences, lower is better.",
     ]
     if HOLDOUT_CORRELATION_METRIC in columns:
-        lines += [
+        how += [
             f"`{HOLDOUT_CORRELATION_METRIC}` compares with the holdout, which no generator has "
             "seen: `baseline_train_copy` shows the value two real samples reach by chance, and "
             "a generator near it keeps the associations as well as real data does. It is the "
             "primary fidelity metric.",
         ]
     if "corr_mat_diff" in columns:
-        lines += [
+        how += [
             "`corr_mat_diff` compares with the train split, where a copy of train scores 0 and "
             "an honest generator cannot; it is a diagnostic.",
         ]
-    lines += [
+    return [
+        "Whether columns still relate to each other as in the real data (lower is better).",
         "",
         _dataframe_to_markdown(_collapse_replicates(table).reset_index()),
         "",
         f"Table: {links.maybe(paths.evaluation / 'combined_evaluation.csv')}",
+        "",
+        *_fold(_HOW_TO_READ, how),
     ]
-    return lines
 
 
 def _validity_lines(checks, paths: _Paths, links: _Links) -> list:
@@ -1375,27 +1467,118 @@ def _validity_lines(checks, paths: _Paths, links: _Links) -> list:
         .reset_index()
     )
     warned = sorted(rows.loc[rows["status"] == "warn", "model"].astype(str).unique())
+    shares = "the training class shares"
+    if _checked_on_learned_shares(checks):
+        shares += " (for a differentially private model, those of the rows it learns from)"
     lines = [
         "Whether each dataset has the training columns, only categories and numeric ranges the "
-        "training rows have, and the training class shares. Pass or warn, not scored.",
+        f"training rows have, and {shares}. Pass or warn, not scored.",
         "",
         _dataframe_to_markdown(counts),
     ]
     if warned:
         lines += ["", "Datasets with a warning: " + ", ".join(f"`{m}`" for m in warned) + "."]
+    # Only a check that could not run has no value.
+    not_run = rows.loc[(rows["check"] == "class_shares_match_train") & rows["value"].isna()]
+    if not not_run.empty:
+        names = ", ".join(f"`{m}`" for m in sorted(not_run["model"].astype(str)))
+        lines += ["", f"The class shares of {names} were not compared: the check could not run."]
     lines += ["", f"Table: {links.maybe(paths.evaluation / 'checks.csv')}"]
     return lines
 
 
-def _fidelity_section(combined, extras, paths: _Paths, links: _Links, models=None) -> str:
+def _checked_on_learned_shares(checks) -> bool:
+    """Whether the saved checks held the DP models to the class shares they learn from.
+
+    False for a run without that check, and for checks saved before 0.55.1,
+    which a report written again by ``synthdata-plot`` still reads.
+    """
+    if checks is None or checks.empty:
+        return False
+    details = checks.loc[checks["check"] == "class_shares_match_train", "detail"]
+    return bool(details.astype(str).str.contains(LEARNED_SHARES_DETAIL, regex=False).any())
+
+
+def _learned_population_lines(
+    learned, evaluated, min_cell_count: int, checks=None, failure: str | None = None
+) -> list:
+    """What to know when the DP models learned from fewer rows per patient than the others.
+
+    ``learned`` is ``dp_backend.learned_population``'s result. Only its models
+    among the ``evaluated`` datasets are named. The report is shareable, so
+    when fewer than ``min_cell_count`` rows were left out it gives neither
+    the rows used nor the change in class shares, which together with the
+    total would give that number away. ``failure`` is why ``learned`` could
+    not be worked out, which the report then says.
+    """
+    from synthdata.generation.dp_backend import is_dp_model
+
+    scored = {split_replicate_name(str(name))[0] for name in evaluated or []}
+    if failure is not None:
+        models = sorted(m for m in scored if is_dp_model(m))
+        if not models:
+            return []
+        return [
+            "**Which rows the differentially private models learned from could not be worked out** "
+            f"({failure}; see the log). {', '.join(f'`{m}`' for m in models)} may have used only "
+            "some of each patient's rows (`generation.dp.max_rows_per_patient`), so part of their "
+            "distance from the real data can be that difference rather than noise or a poor fit.",
+            "",
+        ]
+    if learned is None:
+        return []
+    models = [m for m in learned.models if m in scored]
+    if not models:
+        return []
+    used = f"{learned.rows_used:,} of the {learned.rows_total:,}"
+    few_left_out = learned.few_left_out(min_cell_count)
+    if few_left_out:
+        used = f"all but fewer than {min_cell_count} of the {learned.rows_total:,}"
+    text = (
+        "**The differentially private models learn from a different population.** "
+        f"{', '.join(f'`{m}`' for m in models)} use at most "
+        f"{learned.max_rows_per_patient} row(s) per patient (`generation.dp.max_rows_per_patient`), "
+        f"{used} training rows, so patients with many rows "
+        "count for less than they do in the training split."
+    )
+    if learned.class_share_gap is not None and not few_left_out:
+        text += (
+            " This alone moves the share of a target class by up to "
+            f"{100 * learned.class_share_gap:.1f} percentage points."
+        )
+    text += (
+        " Every score still compares these models with the whole training split or holdout, as it "
+        "does the other models, so part of their distance from the real data can be this "
+        "difference rather than noise or a poor fit."
+    )
+    if _checked_on_learned_shares(checks):
+        text += (
+            " Only the output check on class shares (`class_shares_match_train`) uses the shares "
+            "these models learn from."
+        )
+    return [text, ""]
+
+
+def _fidelity_section(
+    combined,
+    extras,
+    paths: _Paths,
+    links: _Links,
+    models=None,
+    learned=None,
+    min_cell_count=0,
+    learned_failure=None,
+) -> str:
     lines = [
         "## 3. Fidelity",
         "",
         "Does the synthetic data resemble the real data as a distribution, whatever it is used "
-        "for? Column distributions first, then the relationships between columns, then every "
-        "fidelity metric. Metrics that compare with the train split score a copy of train as "
-        "perfect; read them next to the privacy evidence.",
+        "for? Metrics that compare with the train split score a copy of train as perfect; read "
+        "them next to the privacy evidence.",
         "",
+        *_learned_population_lines(
+            learned, models, min_cell_count, extras.get("checks"), learned_failure
+        ),
         "### Real vs synthetic distributions",
         "",
     ]
@@ -1423,6 +1606,15 @@ def _fidelity_section(combined, extras, paths: _Paths, links: _Links, models=Non
 # 4. Utility
 # ---------------------------------------------------------------------------
 
+#: The holdout TSTR columns shown before unfolding the full table.
+_KEY_TSTR_COLUMNS = (
+    "seeds",
+    "tstr_macro_auprc",
+    "tstr_macro_f1",
+    "tstr_balanced_accuracy",
+    "tstr_kappa",
+)
+
 
 def _utility_section(cfg, extras, paths: _Paths, links: _Links) -> str:
     lines = [
@@ -1438,7 +1630,25 @@ def _utility_section(cfg, extras, paths: _Paths, links: _Links) -> str:
     if tstr_table is not None and not tstr_table.empty:
         table = _collapse_replicates(tstr_table).reset_index()
         table = table.rename(columns={table.columns[0]: "model"})
+        key = _key_columns(table, _KEY_TSTR_COLUMNS)
         lines += [
+            "A fixed classifier is trained on each dataset and tested on real held-out patients. "
+            "Higher is better, and the `baseline_train_copy` row (trained on real rows) is the "
+            "ceiling.",
+            "",
+            _dataframe_to_markdown(table if key is None else key),
+            "",
+            f"Table: {links.file(paths.evaluation / 'tstr_holdout.csv')}",
+        ]
+        if key is not None:
+            lines += [
+                "",
+                *_fold(
+                    "Every column: per class, TSTS and the transfer gap",
+                    [_dataframe_to_markdown(table)],
+                ),
+            ]
+        how = [
             "A fixed XGBoost classifier is fitted on each dataset and scored on the held-out "
             "test split. Macro-F1 and balanced accuracy weigh every class equally, so a minority "
             "class the synthetic data gets wrong pulls them down; `f1_<class>` shows which "
@@ -1453,11 +1663,8 @@ def _utility_section(cfg, extras, paths: _Paths, links: _Links) -> str:
             "modelling on the dataset behaves like modelling on real data. A gap is not exactly 0 "
             "even for real rows (compare with the `baseline_train_copy` row), and it is ranked "
             "only when `evaluation.primary_metrics` names it.",
-            "",
-            _dataframe_to_markdown(table),
-            "",
-            f"Table: {links.file(paths.evaluation / 'tstr_holdout.csv')}",
         ]
+        lines += ["", *_fold(_HOW_TO_READ, how)]
     else:
         lines.append("Holdout TSTR was not computed this run.")
     ovr = extras.get("ovr_per_class")
@@ -1466,8 +1673,7 @@ def _utility_section(cfg, extras, paths: _Paths, links: _Links) -> str:
         flat.columns = [f"{metric} [{cls}]" for metric, cls in flat.columns]
         flat.index.name = "model"
         flat = _collapse_replicates(flat)
-        lines += [
-            "",
+        per_class = [
             "SynthEval metrics that need two classes (AUROC difference, subgroup gaps) ran once "
             "per class against the rest and are averaged with equal weight per class. Values "
             "per class:",
@@ -1476,6 +1682,7 @@ def _utility_section(cfg, extras, paths: _Paths, links: _Links) -> str:
             "",
             f"Table: {links.maybe(paths.evaluation / 'ovr_per_class.csv')}",
         ]
+        lines += ["", *_fold("SynthEval metrics per class", per_class)]
     elif cfg.evaluation.class_averaging == "binary" and cfg.evaluation.binary_target.enabled:
         bt = cfg.evaluation.binary_target
         lines += [
@@ -1493,11 +1700,50 @@ def _utility_section(cfg, extras, paths: _Paths, links: _Links) -> str:
 # 5. Privacy evidence
 # ---------------------------------------------------------------------------
 
+#: What each Anonymeter attack assumes and does (anonymeter 1.1.0 and
+#: ``privacy_attacks.anonymeter_risks``).
+_ANONYMETER_TABLE = [
+    "**The three Anonymeter attacks.** Each is run against the training rows and, the same "
+    "way, against holdout rows the generator never saw. The risk is only the extra success "
+    "against the training rows: 0 = none, 1 = always succeeds.",
+    "",
+    "| Attack | The attacker starts with | What the attack does | It succeeds when |",
+    "| --- | --- | --- | --- |",
+    "| Singling out | Only the synthetic data | Finds rules over a few columns that match "
+    "exactly one synthetic row | The rule also matches exactly one real row |",
+    "| Linkability | The quasi-identifiers of some people in one file, all their other "
+    "columns in another | Looks up the nearest synthetic rows for each half | The two lists "
+    "share a row, so the halves can be joined |",
+    "| Inference | A person's quasi-identifiers | Takes the sensitive value of the nearest "
+    "synthetic row | The guess is right (a number within 5%) |",
+]
+
 
 def _privacy_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str:
     lines = [
         "## 5. Privacy evidence",
         "",
+        "Could the synthetic data expose a real training patient? These are empirical attacks "
+        "and distance checks, not guarantees: a low risk means **these** attacks found little. "
+        "No threshold is applied. Compare each model with `baseline_train_copy` (real rows, the "
+        "worst case), and get a privacy review before releasing any data.",
+        "",
+    ]
+    from synthdata.generation.dp_backend import is_dp_model
+
+    table = extras.get("dataset_sizes")
+    # A set made elsewhere, or without a verified record, has no privacy record of its own.
+    others = set() if table is None else set(table.loc[table["source"] != sizes.GENERATED, "model"])
+    private = sorted({split_replicate_name(str(m))[0] for m in combined.index if m not in others})
+    private = [f"`{m}`" for m in private if is_dp_model(m)]
+    if private:
+        lines += [
+            f"For the differentially private models ({', '.join(private)}), "
+            "`released/<name>_privacy.json` says whether a formal guarantee holds and on what "
+            "terms. It is separate from the results below.",
+            "",
+        ]
+    caveats = [
         "These are empirical attacks and distance checks, not guarantees. A low risk here "
         "means these particular attacks, with these settings and this many records, did not "
         "find a leak; it does not prove that no other attack would. Anonymeter's risk "
@@ -1514,12 +1760,13 @@ def _privacy_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
         table.columns = [c[2] for c in columns]
         table.index.name = "model"
         unit = cfg.evaluation.privacy_attacks.unit
-        lines += [
+        guide = [
             f"Individuals are counted per **{unit}**. How to read each column:",
             "",
-            "- `anonymeter_*_risk`: attack success above a baseline attack that only sees "
-            "unseen real rows (0 = no better than guessing, 1 = every attack succeeds). "
-            "Inference is the worst sensitive column.",
+            "- `anonymeter_*_risk`: attack success on the training rows above its success on "
+            "unseen test rows (0 = no extra success, 1 = every attack succeeds). Inference "
+            "is the worst sensitive column. With few, coarse quasi-identifiers it can read "
+            "near 0 even for `baseline_train_copy`.",
             "- `dcr_closer_to_train_share`, `distance_mia_auc`: near 0.5 when synthetic rows "
             "are no closer to the training rows than to unseen real rows; higher means closer "
             "to training rows.",
@@ -1535,12 +1782,22 @@ def _privacy_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
             "records a released copy of train singles out are not among the targets and do "
             "not count. Read it as a lower bound; linkability and the distance checks are the "
             "copy-sensitive evidence (see docs/verification.md).",
+        ]
+        lines += [
+            *_ANONYMETER_TABLE,
+            "",
+            "**Results** (0 is safest for `anonymeter_*`, 0.5 for the `_auc` and `_share` "
+            "columns, 1 or above for the `_ratio` columns):",
             "",
             _dataframe_to_markdown(_collapse_replicates(table).reset_index()),
             "",
             "Every Anonymeter attack with its 95% interval, its attack, baseline and control "
             "success rates, and whether Anonymeter judged it reliable: "
             f"{links.maybe(paths.evaluation / 'privacy_attacks.csv')}.",
+            "",
+            *_fold(
+                "How to read each column, and the limits of these checks", [*caveats, "", *guide]
+            ),
         ]
         if extras.get("privacy_subgroups") is not None:
             lines += [
@@ -1671,7 +1928,7 @@ def _fairness_gap_lines(extras, paths: _Paths, links: _Links) -> list:
     ]
     shown = table[[c for c in columns if c in table.columns]].astype(float)
     chance = table["chance_balanced_accuracy"].dropna()
-    lines += [
+    how = [
         "The holdout TSTR classifier (the same fixed, class-balanced XGBoost) is fitted on each "
         "synthetic dataset and on the real train split, and both predict the holdout. For each "
         "class against the rest and each protected group against everyone else (the groups of "
@@ -1688,12 +1945,15 @@ def _fairness_gap_lines(extras, paths: _Paths, links: _Links) -> list:
         + (f" ({chance.iloc[0]:.3f})" if len(chance) else "")
         + ". Such a classifier predicts much the same for every group, so its errors are about "
         "the size of the real gaps: the score of a dataset that erased the disparities.",
-        "",
+    ]
+    lines += [
         _dataframe_to_markdown(_collapse_replicates(shown).reset_index()),
         "",
         f"Tables: {links.maybe(paths.evaluation / 'fairness_gaps.csv')} (one row per model), "
         f"{links.maybe(paths.evaluation / 'fairness_gaps_by_group.csv')} (every synthetic and "
         "real gap per class and group).",
+        "",
+        *_fold(_HOW_TO_READ, how),
     ]
     return lines
 
@@ -1702,17 +1962,29 @@ def _fairness_section(combined, extras, paths: _Paths, links: _Links, min_cell: 
     lines = [
         "## 6. Fairness",
         "",
+        "Does the synthetic data treat protected groups as the real data does? For every gap "
+        "and disparity below, lower is better. By default the ranking reads one of them, "
+        "`demographic_parity_gap_error` in the first table.",
+        "",
+    ]
+    how = [
         "Four views: **holdout fairness gaps** (whether a model trained on the synthetic data "
         "treats protected groups as one trained on the real data does; ranked), SynthEval's "
         "subgroup **gap metrics** (reported only), **log disparity** (Bhanot et al. 2021: how "
         "far each protected subgroup x outcome is over- or under-represented; ranked) and "
         "**privacy by protected group** (whether some groups' patients are easier to identify "
         "as training members). Lower is better for every number below.",
+    ]
+    lines += [
+        *_fold(_HOW_TO_READ, how),
         "",
         *_fairness_gap_lines(extras, paths, links),
         "",
         "### Subgroup gap metrics (reported, not ranked)",
         "",
+    ]
+    first_gap = len(lines)
+    lines += [
         "SynthEval fits these metrics' classifier and scores it inside the synthetic data, so a "
         "dataset with no class signal predicts one class for every row and every gap is 0. "
         "Read them next to the holdout fairness gaps above.",
@@ -1741,13 +2013,17 @@ def _fairness_section(combined, extras, paths: _Paths, links: _Links, min_cell: 
         lines += [f"- **{label}**: {desc}" for _, label, desc in available]
     else:
         lines.append("Subgroup gap metrics were not computed this run.")
+    lines[first_gap:] = _fold_if_long("Show the SynthEval gap metrics", lines[first_gap:])
     lines += ["", "### Log disparity", ""]
+    start = len(lines)
     reports = extras.get("log_disparity_reports") or {}
     if reports:
         rows = []
         for model, report in sorted(reports.items()):
             if "error" in report:
-                rows.append({"model": model, "error": report["error"]})
+                # The type only: the report can be shared, and the text can quote a value.
+                kind = report.get("error_type") or "failed"
+                rows.append({"model": model, "error": f"{kind}; {SEE_THE_LOG}"})
                 continue
             stats = report["summary_stats"]
             page = paths.evaluation_plots / "log_disparity" / f"{model}.html"
@@ -1772,7 +2048,9 @@ def _fairness_section(combined, extras, paths: _Paths, links: _Links, min_cell: 
         ]
     else:
         lines.append("Log disparity was not computed this run.")
-    lines += ["", *_subgroup_privacy_lines(combined, extras, paths, links, min_cell)]
+    lines[start:] = _fold_if_long("Show log disparity per model", lines[start:])
+    heading, blank, *groups = _subgroup_privacy_lines(combined, extras, paths, links, min_cell)
+    lines += ["", heading, blank, *_fold_if_long("Show the gap between groups", groups)]
     lines += ["", "### All fairness metrics", "", *_metric_plots(paths, links, "fairness")]
     return "\n".join(lines)
 
@@ -1854,20 +2132,37 @@ def _readiness_lines(path: Path, links: _Links) -> list[str]:
 
 
 def _data_section(cfg, paths: _Paths, links: _Links) -> str:
-    lines = ["## 7. Data and preparation", "", "### Patient-level split", ""]
+    lines = [
+        "## 7. Data and preparation",
+        "",
+        "What went in: the split, the columns that may be hard to model, imputation and the "
+        "hyperparameter search.",
+        "",
+        "### Patient-level split",
+        "",
+    ]
+    start = len(lines)
     if paths.data is not None:
         split = paths.data / "split_report.csv"
         lines += _split_table(split, _min_cell(cfg))
         lines.append(f"Table: {links.maybe(split)}")
+    lines[start:] = _fold_if_long("Show rows per split", lines[start:])
     lines += ["", "### Data readiness", ""]
     lines += _readiness_lines(paths.imputation / "data_readiness.csv", links)
     lines += ["", "### Columns and missingness", ""]
     plots = links.plots(paths.dataset_plots / "data")
-    lines += plots or ["_Not rendered yet: run `synthdata-plot` with the `data` section._"]
+    lines += (
+        _fold("Show the data figures", plots)
+        if plots
+        else ["_Not rendered yet: run `synthdata-plot` with the `data` section._"]
+    )
     lines += ["", "### Imputation", ""]
-    lines += links.plots(paths.dataset_plots / "imputation") or [
-        "_Not rendered yet: run `synthdata-plot` with the `imputation` section._"
-    ]
+    plots = links.plots(paths.dataset_plots / "imputation")
+    lines += (
+        _fold("Show the imputation figures", plots)
+        if plots
+        else ["_Not rendered yet: run `synthdata-plot` with the `imputation` section._"]
+    )
     lines += [
         "",
         "Plausibility of each column's imputed values: "
@@ -1886,9 +2181,12 @@ def _data_section(cfg, paths: _Paths, links: _Links) -> str:
         f"Best parameters per model: {links.maybe(paths.generation / 'hpo_best_params.json')}"
     )
     lines.append("")
-    lines += links.plots(paths.plots / "hpo") or [
-        "_No HPO plots (HPO off, or not rendered yet: run `synthdata-plot`)._"
-    ]
+    plots = links.plots(paths.plots / "hpo")
+    lines += (
+        _fold("Show the search figures", plots)
+        if plots
+        else ["_No HPO plots (HPO off, or not rendered yet: run `synthdata-plot`)._"]
+    )
     return "\n".join(lines).rstrip()
 
 
@@ -1984,6 +2282,9 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
     folders = _area_folders(paths)
     lines = [
         "## 8. File index",
+        "",
+        "<details>",
+        "<summary>Show every file, with its sensitivity tier</summary>",
         "",
         "Each file has a sensitivity tier, which says how far it may travel. This report's "
         "text is `aggregate`; the figures and tables it links to have their own tier, and a "
@@ -2096,6 +2397,7 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
             add(paths.data / "imputation_final" / name)
     add(paths.plots, "All plots of this experiment.")
     add(paths.dataset_plots, "Data and imputation plots (shared by every experiment).")
+    lines += ["", "</details>"]
     return "\n".join(lines)
 
 
@@ -2103,15 +2405,19 @@ def _file_index_section(paths: _Paths, links: _Links, report_path: Path) -> str:
 # Entry points
 # ---------------------------------------------------------------------------
 
-_CONTENTS = (
-    "1. [At a glance](#1-at-a-glance)\n"
-    "2. [Ranking](#2-ranking)\n"
-    "3. [Fidelity](#3-fidelity)\n"
-    "4. [Utility](#4-utility)\n"
-    "5. [Privacy evidence](#5-privacy-evidence)\n"
-    "6. [Fairness](#6-fairness)\n"
-    "7. [Data and preparation](#7-data-and-preparation)\n"
-    "8. [File index](#8-file-index)"
+_CONTENTS = "\n".join(
+    [
+        "| Section | The question it answers |",
+        "| --- | --- |",
+        "| [1. At a glance](#1-at-a-glance) | Which model should I use, and what should I watch out for? |",
+        "| [2. Ranking](#2-ranking) | How do the models compare? |",
+        "| [3. Fidelity](#3-fidelity) | Does the synthetic data look like the real data? |",
+        "| [4. Utility](#4-utility) | Do analyses on it give the real answers? |",
+        "| [5. Privacy evidence](#5-privacy-evidence) | Could it expose a real patient? |",
+        "| [6. Fairness](#6-fairness) | Are protected groups treated as in the real data? |",
+        "| [7. Data and preparation](#7-data-and-preparation) | What went in? |",
+        "| [8. File index](#8-file-index) | Where is every output, and who may see it? |",
+    ]
 )
 
 
@@ -2133,6 +2439,9 @@ def build_evaluation_report(
     puts the report of that evaluation (the experiment folder, or the
     evaluation folder itself for a bare folder).
     """
+    from synthdata.generation.dp_backend import learned_population_or_failure
+
+    learned, learned_failure = learned_population_or_failure(cfg, dataset)
     evaluation_dir = Path(evaluation_dir or cfg.evaluation.output_dir)
     report_dir = Path(report_dir) if report_dir else layout.report_path(evaluation_dir).parent
     extras = _without_unranked(_load_extras(evaluation_dir, combined, extras))
@@ -2145,8 +2454,8 @@ def build_evaluation_report(
     sections = [
         f"# Evaluation report: {dataset.name}",
         "",
-        "The single page for this run: the outcome first, then the evidence behind it, "
-        "with every plot shown and every table linked.",
+        "The single page for this run. Each section opens on its answer; click a ▸ line for "
+        "the explanation and the detail behind it.",
         "",
         _CONTENTS,
         "",
@@ -2154,7 +2463,16 @@ def build_evaluation_report(
         "",
         _ranking_section(cfg, combined, extras, paths, links),
         "",
-        _fidelity_section(combined, extras, paths, links, model_names),
+        _fidelity_section(
+            combined,
+            extras,
+            paths,
+            links,
+            model_names,
+            learned,
+            _min_cell(cfg),
+            learned_failure,
+        ),
         "",
         _utility_section(cfg, extras, paths, links),
         "",

@@ -902,7 +902,8 @@ class DPConfig:
     #: Rows kept per patient under ``privacy_unit: patient``. With k rows the
     #: mechanism runs at 1/k-squared of the zCDP budget (group privacy), so 1
     #: gives the least noise per row and larger values use more rows at more
-    #: noise.
+    #: noise. Patients with more than k rows count for less than they do in the
+    #: train split, so the class shares the models learn differ from its own.
     max_rows_per_patient: int = 1
     #: "schema": levels and ranges come from the variable schema CSV (fields
     #: ``levels``, ``min``, ``max``, ``decimals``, ``nullable``; see
