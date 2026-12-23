@@ -949,3 +949,51 @@ def test_figures_of_sets_a_run_no_longer_asks_for_leave_the_figure_folder(one_mo
         "ctgan__rep2_filled.png",
         "ctgan__rep2_top_columns.png",
     ]
+
+
+def test_a_changed_untuned_length_is_in_the_fingerprint_of_the_models_it_changed(make_config):
+    # 0.57.0 caps models without an epoch_ranges entry at the library's own
+    # range. Sets an earlier version made with a longer fit must not pass as
+    # current, and sets of the models it did not change must stay valid.
+    pytest.importorskip("synthcity.plugins")
+    cfg = make_config()
+    cfg.generation.synthcity.names = ["tvae", "adsgan", "ddpm", "arf"]
+    cfg.generation.hpo.epoch_ranges = {}
+    model = {name: record.unit_settings(cfg, name)["model"] for name in ("tvae", "arf")}
+    assert model["tvae"]["untuned_length"] == {"n_iter": 500}
+    assert model["arf"]["untuned_length"] == {"max_iters": 5}
+    for name in ("adsgan", "ddpm"):
+        unchanged = record.unit_settings(cfg, name)["model"]
+        assert unchanged == {"family": "synthcity", "epoch_range": None}
+    cfg.generation.hpo.epoch_ranges = {"tvae": [10, 20, 10]}
+    assert "untuned_length" not in record.unit_settings(cfg, "tvae")["model"]
+
+
+def test_an_arf_entry_that_did_nothing_before_now_changes_the_fingerprint(make_config):
+    pytest.importorskip("synthcity.plugins")
+    cfg = make_config()
+    cfg.generation.synthcity.names = ["arf"]
+    cfg.generation.hpo.epoch_ranges = {"arf": [1, 20, 1]}
+    # Also when the library default (10 rounds) is under the top: the search differs.
+    assert record.unit_settings(cfg, "arf")["model"]["untuned_length"] == {}
+
+
+def test_a_plugin_that_does_not_load_is_left_to_its_own_fit(make_config, mocker):
+    cfg = make_config()
+    cfg.generation.synthcity.names = ["tvae"]
+    mocker.patch(
+        "synthdata.generation.synthcity_backend.get_plugin_class", side_effect=ValueError("no")
+    )
+    assert record.unit_settings(cfg, "tvae")["model"] == {
+        "family": "synthcity",
+        "epoch_range": None,
+    }
+
+
+def test_a_tabpfgen_limit_is_recorded_only_where_it_shortens_the_untuned_fit(make_config):
+    cfg = make_config()
+    cfg.generation.tabpfgen.enabled = True
+    cfg.generation.hpo.epoch_ranges = {"tabpfgen_custom": [100, 1500, 100]}
+    assert "epoch_range" not in record.unit_settings(cfg, "tabpfgen_custom")["model"]
+    cfg.generation.hpo.epoch_ranges = {"tabpfgen_custom": [100, 500, 100]}
+    assert record.unit_settings(cfg, "tabpfgen_custom")["model"]["epoch_range"] == [100, 500, 100]

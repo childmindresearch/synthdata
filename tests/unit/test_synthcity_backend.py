@@ -4,7 +4,6 @@ import optuna
 import pytest
 
 from synthdata.generation.synthcity_backend import (
-    HPO_EXCLUDED_CHOICES,
     HPO_FIXED_PARAMS,
     HPO_PARAM_RANGES,
     _SearchSpaceTrial,
@@ -24,7 +23,6 @@ def _sampled(name: str, n_trials: int) -> list[dict]:
             plugin_cls.sample_hyperparameters_optuna(
                 _SearchSpaceTrial(
                     trial,
-                    HPO_EXCLUDED_CHOICES.get(name),
                     fixed=HPO_FIXED_PARAMS.get(name),
                     ranges=HPO_PARAM_RANGES.get(name),
                 )
@@ -34,14 +32,6 @@ def _sampled(name: str, n_trials: int) -> list[dict]:
 
     study.optimize(objective, n_trials=n_trials)
     return sampled
-
-
-def test_bayesian_network_search_only_tries_tree_search():
-    pytest.importorskip("synthcity.plugins")
-    methods = {
-        params["struct_learning_search_method"] for params in _sampled("bayesian_network", 30)
-    }
-    assert methods == {"tree_search"}
 
 
 def test_arf_search_holds_delta_at_zero_and_fits():
@@ -96,9 +86,9 @@ def test_fixed_params_skip_the_search():
 def test_other_trial_attributes_pass_through():
     study = optuna.create_study()
     trial = study.ask()
-    proxy = _SearchSpaceTrial(trial, {"x": frozenset({"b"})})
+    proxy = _SearchSpaceTrial(trial)
     assert proxy.number == trial.number
-    assert proxy.suggest_categorical("x", ["a", "b"]) == "a"
+    assert proxy.suggest_categorical("x", ["a"]) == "a"
     assert proxy.suggest_int("n", 1, 1) == 1
 
 
@@ -252,6 +242,45 @@ def test_ddpm_searches_the_reference_mlp_size():
     }
 
 
+@pytest.mark.parametrize(
+    "levels",
+    [
+        [3 * i + 1 for i in range(20)],  # codes with gaps
+        list(range(1, 21)),  # no gap, but not starting at 0
+        [i / 2 for i in range(21)],  # half steps: rounded down to codes no row has
+        list(range(-5, 15)),
+        [f"code_{i}" for i in range(20)],
+    ],
+    ids=["gaps", "from_one", "half_steps", "negative", "text"],
+)
+def test_ddpm_takes_any_category_codes(levels):
+    """synthcity label-encodes text, but leaves whole-number codes of 15+ values as they are."""
+    pytest.importorskip("synthcity.plugins")
+    import numpy as np
+    import pandas as pd
+
+    from synthdata.generation.synthcity_backend import fit_generate, make_loader
+
+    rng = np.random.default_rng(0)
+    code = [*levels, *rng.choice(levels, 200 - len(levels))]
+    df = pd.DataFrame({"x": rng.normal(size=200), "code": code, "y": rng.integers(0, 2, 200)})
+    params = {"n_iter": 2, "num_timesteps": 10, "n_layers_hidden": 2, "n_units_hidden": 16}
+    syn = fit_generate(
+        "ddpm",
+        params,
+        make_loader(df, "y", []),
+        100,
+        random_state=1,
+        device="cpu",
+        classification=True,
+        discrete_columns=["code", "y"],
+    )
+    assert len(syn) == 100
+    assert set(syn["code"]) <= set(levels)
+    assert syn["code"].nunique() > 1
+    assert syn["code"].dtype == df["code"].dtype
+
+
 def test_ddpm_slice_normalizer_keeps_small_slices_finite():
     """TabDDPM's per-feature log-normalizer must not cancel to -inf with many features."""
     import torch
@@ -281,7 +310,74 @@ def test_untuned_params_cap_training_length_at_the_searched_top():
     assert untuned_params("ctgan", cfg) == {"n_iter": 150}
     assert untuned_params("adsgan", cfg) == {"n_iter": 1000}  # EPOCH_RANGE_DEFAULTS
     assert untuned_params("ddpm", cfg) == {}  # library default is not longer
-    assert untuned_params("arf", cfg) == {}  # no n_iter
+    # Not listed: the library's own searched range caps them (0.57.0). Before,
+    # they trained for the library default: 1000 epochs where the search stops
+    # at 500, and 10 adversarial rounds where it stops at 5.
+    assert untuned_params("tvae", cfg) == {"n_iter": 500}
+    assert untuned_params("rtvae", cfg) == {"n_iter": 500}
+    assert untuned_params("arf", cfg) == {"max_iters": 5}
+
+
+ALL_MODELS = ["ctgan", "tvae", "rtvae", "adsgan", "pategan", "ddpm", "arf"]
+
+
+def _length_of(name, params):
+    """Training length a fit of ``name`` with ``params`` gets (the plugin default if unset)."""
+    import inspect
+
+    from synthdata.generation.synthcity_backend import length_param
+
+    default = inspect.signature(get_plugin_class(name).__init__).parameters[length_param(name)]
+    return params.get(length_param(name), default.default)
+
+
+@pytest.mark.parametrize("configured", [False, True])
+@pytest.mark.parametrize("name", ALL_MODELS)
+def test_no_fit_trains_longer_than_the_range(name, configured, tmp_path):
+    """The rule itself, for every model: one limit for the untuned, searched and tuned fit."""
+    pytest.importorskip("synthcity.plugins")
+    from synthdata.generation.synthcity_backend import (
+        default_trial_params,
+        length_param,
+        length_range,
+        untuned_params,
+    )
+
+    cfg = _held_cfg(epoch_ranges={name: [1, 4, 1]} if configured else {})
+    bounds = length_range(name, cfg)
+    assert bounds is not None
+    low, high, step = bounds
+    if configured:
+        assert (low, high, step) == (1, 4, 1)
+    untuned = _length_of(name, untuned_params(name, cfg))
+    assert untuned <= high
+    best, fitted = _search(name, cfg, tmp_path)
+    assert all(low <= params[length_param(name)] <= high for params in fitted)
+    assert low <= _length_of(name, best) <= high
+    # The trial meant to be the untuned model has its training length too.
+    if (untuned - low) % step == 0:
+        assert default_trial_params(name, cfg)[length_param(name)] == untuned
+
+
+def test_epoch_range_models_are_the_plugins_with_a_training_length():
+    pytest.importorskip("synthcity.plugins")
+    from synthdata.config import EPOCH_RANGE_MODELS
+    from synthdata.generation.synthcity_backend import length_param
+
+    assert set(ALL_MODELS) == {m for m in EPOCH_RANGE_MODELS if not m.startswith("tabpfgen")}
+    assert all(length_param(name) for name in ALL_MODELS)
+
+
+def test_best_params_from_a_file_are_held_to_the_configured_top():
+    pytest.importorskip("synthcity.plugins")
+    from synthdata.config import HPOConfig
+    from synthdata.generation.synthcity_backend import cap_length
+
+    cfg = HPOConfig(epoch_ranges={"ctgan": [25, 150, 25]})
+    assert cap_length("ctgan", {"n_iter": 400, "lr": 0.1}, cfg) == {"n_iter": 150, "lr": 0.1}
+    assert cap_length("ctgan", {"n_iter": 100}, cfg) == {"n_iter": 100}
+    # The config sets no limit for tvae: the file it points to is used as it is.
+    assert cap_length("tvae", {"n_iter": 900}, cfg) == {"n_iter": 900}
 
 
 def test_arf_samples_stay_in_range_on_wide_data():

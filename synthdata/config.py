@@ -491,20 +491,19 @@ class SynthcityModelsConfig:
     #: Train synthcity generators at all.
     enabled: bool = True
     #: synthcity plugin names to train: "ctgan", "tvae", "rtvae", "adsgan",
-    #: "pategan" (differentially private GAN), "bayesian_network", "ddpm" and "arf".
-    #: Bayesian networks and DDPM scale poorly to hundreds of columns. DDPM is
-    #: left out by default: on the wide simulated data it still learns the
-    #: columns independently (correlation and MI errors equal the
-    #: independent-marginals baseline); add "ddpm" to try it. CDTD
-    #: (``generation.cdtd``) is the diffusion model to use instead. PATE-GAN is
-    #: left out by default too: its output collapses (a single value per
-    #: column, or columns left blank) until that is fixed.
+    #: "pategan" (differentially private GAN), "ddpm" and "arf".
+    #: DDPM scales poorly to hundreds of columns. It is left out by default:
+    #: on the wide simulated data it still learns the columns independently
+    #: (correlation and MI errors equal the independent-marginals baseline);
+    #: add "ddpm" to try it. CDTD (``generation.cdtd``) is the diffusion model
+    #: to use instead. PATE-GAN is left out by default too: its output
+    #: collapses (a single value per column, or columns left blank) until that
+    #: is fixed.
     names: list = dataclasses.field(
         default_factory=lambda: [
             "ctgan",
             "tvae",
             "adsgan",
-            "bayesian_network",
             "rtvae",
             "arf",
         ]
@@ -752,10 +751,14 @@ class HPOConfig:
     #: limit minus the time those take. Per-model timeouts still apply.
     stage_time_limit_hours: float | None = None
     #: Training length searched per model as ``[low, high, step]`` (synthcity
-    #: ``n_iter`` epochs, TabPFGen SGLD steps). Unlisted models use their
-    #: library's own range (``EPOCH_RANGE_DEFAULTS`` where the library has none).
-    #: The top of the range also caps the untuned (default) model's training
-    #: length when the library default is longer.
+    #: ``n_iter`` epochs, ARF ``max_iters`` adversarial rounds, TabPFGen SGLD
+    #: steps). Unlisted models use their library's own range
+    #: (``EPOCH_RANGE_DEFAULTS`` where the library has none).
+    #: The top is the limit for every fit of the model: the search, the tuned
+    #: fit and the untuned (default) model, which trains for the library
+    #: default when that is shorter and for the top when it is longer, with
+    #: the search on or off. ``high`` must be ``low`` plus whole steps, so
+    #: that the search can reach the limit the untuned model gets.
     epoch_ranges: dict = dataclasses.field(default_factory=dict)
     #: "median": Optuna's MedianPruner stops a trial whose intermediate score
     #: (synthcity's GAN detection metric) falls below the median of earlier
@@ -831,6 +834,8 @@ class HPOConfig:
     #: only vouches for the default file in the experiment folder.
     best_params_path: str | None = None
     #: Override n_iter for the final "optimized" build of iterative models (None = no override).
+    #: It may not exceed the top of a model's ``epoch_ranges`` entry; for a
+    #: model without one, it is the config's only word on the length and wins.
     #: A search without a passing trial gives no tuned model, with or without it.
     final_n_iter_override: int | None = None
 
@@ -1746,6 +1751,25 @@ _REMOVED_HPO_KEYS = {
     for key in ("n_iter_cap", "model_iter_caps", "sgld_step_cap")
 }
 
+#: synthcity plugins the pipeline does not run, and why.
+_REMOVED_SYNTHCITY_MODELS = {
+    "bayesian_network": "its search had nothing to tune, it does not scale to wide tables and it "
+    "stops on a column that is constant in the train rows",
+}
+
+#: Models with a training length that ``generation.hpo.epoch_ranges`` can set.
+EPOCH_RANGE_MODELS = (
+    "ctgan",
+    "tvae",
+    "rtvae",
+    "adsgan",
+    "pategan",
+    "ddpm",
+    "arf",
+    "tabpfgen_standard",
+    "tabpfgen_custom",
+)
+
 
 def _validate_external_datasets(external) -> None:
     """Check the shape of ``evaluation.external_datasets`` (files are read at evaluation)."""
@@ -1809,6 +1833,7 @@ def _validate_split(cfg: Config) -> None:
             "data.tuning_fraction above 0 (for example 0.2)"
         )
     _validate_hpo(cfg.generation.hpo)
+    _validate_synthcity_models(cfg.generation)
     if data.stratify_bins is not None:
         columns = (
             data.stratify_columns if data.stratify_columns is not None else [data.target_column]
@@ -1909,6 +1934,14 @@ def _validate_hpo(hpo: HPOConfig) -> None:
                 f"generation.hpo.epoch_ranges.{model} must be [low, high, step] with "
                 f"0 < low <= high, got {bounds!r}"
             )
+        low, high, step = bounds
+        if (high - low) % step:
+            reached = low + (high - low) // step * step
+            raise ValueError(
+                f"generation.hpo.epoch_ranges.{model}: steps of {step} from {low} never reach "
+                f"{high}, so the search would stop at {reached} while the untuned model trained "
+                f"for {high}; use {reached} or {reached + step} as the top"
+            )
     if not isinstance(hpo.constraints.enforce, bool):
         raise ValueError(
             f"generation.hpo.constraints.enforce must be true or false, got "
@@ -1922,6 +1955,36 @@ def _validate_hpo(hpo: HPOConfig) -> None:
             raise ValueError(
                 f"generation.hpo.constraints.{field.name} must be between 0 and 1 or null, got {value!r}"
             )
+
+
+def _validate_synthcity_models(generation: GenerationConfig) -> None:
+    """The models named, and that no setting trains one past its ``epoch_ranges`` entry."""
+    names, hpo = generation.synthcity.names, generation.hpo
+    for name in names:
+        if name in _REMOVED_SYNTHCITY_MODELS:
+            raise ValueError(
+                f"generation.synthcity.names: {name!r} was removed from the pipeline "
+                f"({_REMOVED_SYNTHCITY_MODELS[name]}); take it out of the list"
+            )
+    # Ignored without a word, a misspelt entry would leave the model on its
+    # library's much longer range.
+    unknown = sorted(set(hpo.epoch_ranges) - set(EPOCH_RANGE_MODELS) - set(names))
+    if unknown:
+        raise ValueError(
+            f"generation.hpo.epoch_ranges has entries for {unknown}, which it does not apply to; "
+            f"it sets the training length of {list(EPOCH_RANGE_MODELS)}. TabularARGN and CDTD "
+            "take theirs from generation.tabularargn.params and generation.cdtd.fit_params"
+        )
+    override = hpo.final_n_iter_override
+    if override and hpo.enabled and generation.synthcity.enabled:
+        for name in names:
+            # ARF has no n_iter, so the override does not reach it.
+            if name != "arf" and name in hpo.epoch_ranges and override > hpo.epoch_ranges[name][1]:
+                raise ValueError(
+                    f"generation.hpo.final_n_iter_override ({override}) is above the top of "
+                    f"generation.hpo.epoch_ranges.{name} ({hpo.epoch_ranges[name][1]}), the limit "
+                    "for every fit of the model; raise the range or lower the override"
+                )
 
 
 def _validate_xgboost_params(params) -> None:

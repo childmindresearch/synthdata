@@ -24,19 +24,6 @@ from synthdata.utils import get_logger
 
 logger = get_logger(__name__)
 
-#: Search-space choices left out of HPO because they make runs irreproducible.
-#: pgmpy's PC ("pc") and hill-climbing ("hillclimb") structure searches return
-#: different DAGs for the same data on repeated runs, even with NumPy and
-#: ``random`` seeded and PYTHONHASHSEED and n_jobs fixed (on the integration
-#: fixture: PC gave 3 different DAGs in 6 runs, hill climbing 3 in 5). A
-#: bayesian_network study then scored those trials differently each run and
-#: could pick a different winner. tree_search (Chow-Liu), synthcity's default,
-#: gave the same DAG every time.
-HPO_EXCLUDED_CHOICES: dict[str, dict[str, frozenset]] = {
-    "bayesian_network": {"struct_learning_search_method": frozenset({"pc", "hillclimb"})},
-}
-
-
 #: Hyperparameters held at a fixed value instead of searched. synthcity's ARF
 #: space searches ``delta`` over the integers 0-50, but arfpy asserts
 #: ``0 <= delta <= 0.5`` (stop once the discriminator's OOB accuracy is below
@@ -61,6 +48,10 @@ HPO_PARAM_RANGES: dict[str, dict[str, tuple[int, int, int]]] = {
     "arf": {"num_trees": (10, 50, 10)},
 }
 
+#: The parameter that sets how long a plugin trains, where it is not
+#: ``n_iter``: ARF's is its number of adversarial rounds.
+LENGTH_PARAMS: dict[str, str] = {"arf": "max_iters"}
+
 #: Searched epochs for plugins that take ``n_iter`` but leave it out of their
 #: own search space: ADS-GAN gets CTGAN's range (the same conditional GAN
 #: family); its default of 10000 epochs with early stopping is far too long
@@ -76,25 +67,78 @@ OOM_RETRIES = 3
 OOM_WAIT_SECONDS = 60.0
 
 
+def length_param(name: str) -> str | None:
+    """The plugin argument that sets its training length, None when it has none."""
+    param = LENGTH_PARAMS.get(name, "n_iter")
+    return param if plugin_accepts(name, param) else None
+
+
+def length_range(name: str, hpo_cfg) -> tuple[int, int, int] | None:
+    """Training length ``(low, high, step)`` that ``name`` may use, tuned or not.
+
+    The one place that decides it: ``hpo.epoch_ranges`` when it lists the
+    model, else ``EPOCH_RANGE_DEFAULTS``, else the range in the plugin's own
+    search space. None when the plugin has no training length.
+    """
+    param = length_param(name)
+    if param is None:
+        return None
+    default = EPOCH_RANGE_DEFAULTS.get(name)
+    if default is None:
+        space = get_plugin_class(name).hyperparameter_space()
+        dist = next((d for d in space if d.name == param), None)
+        if dist is not None:
+            default = (dist.low, dist.high, dist.step)
+    return epoch_range(hpo_cfg, name, default)
+
+
 def untuned_params(name: str, hpo_cfg) -> dict:
     """Params of the untuned (default) model: the library's, with training
-    length capped at the top of the searched range.
+    length capped at the top of the searched range (:func:`length_range`).
 
     Library defaults can be far longer than anything the search tries (ADS-GAN
-    10000 epochs, about 50 h on the 682-column sim data; CTGAN 2000). Capping
-    them at ``hpo.epoch_ranges`` (or ``EPOCH_RANGE_DEFAULTS``) keeps the
-    default model comparable with the tuned one and its fit time bounded. A
-    library default already below the cap is kept.
+    10000 epochs, about 50 h on the 682-column sim data; CTGAN 2000; TVAE and
+    RTVAE 1000, searched to 500). The cap keeps the default model comparable
+    with the tuned one and its fit time bounded. A library default already
+    below the cap is kept.
     """
-    if not plugin_accepts(name, "n_iter"):
+    param, bounds = length_param(name), length_range(name, hpo_cfg)
+    if param is None or bounds is None:
         return {}
-    from synthdata.generation.hpo import epoch_range
+    default = inspect.signature(get_plugin_class(name).__init__).parameters.get(param)
+    if default is None or default.default is inspect.Parameter.empty:
+        return {}
+    return {param: bounds[1]} if bounds[1] < default.default else {}
 
-    bounds = epoch_range(hpo_cfg, name, EPOCH_RANGE_DEFAULTS.get(name))
-    default = inspect.signature(get_plugin_class(name).__init__).parameters.get("n_iter")
-    if bounds is None or default is None or default.default is inspect.Parameter.empty:
-        return {}
-    return {"n_iter": bounds[1]} if bounds[1] < default.default else {}
+
+def max_length(name: str, hpo_cfg) -> dict[str, int]:
+    """``{parameter: top}`` of the plugin's training length, empty when it has none."""
+    param, bounds = length_param(name), length_range(name, hpo_cfg)
+    return {} if param is None or bounds is None else {param: bounds[1]}
+
+
+def cap_length(name: str, params: dict, hpo_cfg) -> dict:
+    """``params`` with the training length held to a range the config sets.
+
+    A search never leaves the range, but best params can also come from a file
+    (``hpo.best_params_path``) made with another one.
+    """
+    param = length_param(name)
+    if name not in hpo_cfg.epoch_ranges or param is None or param not in params:
+        return params
+    top = hpo_cfg.epoch_ranges[name][1]
+    if params[param] <= top:
+        return params
+    logger.warning(
+        "[%s] the best params ask for %s=%s, above the %s that generation.hpo.epoch_ranges "
+        "allows; training for %s",
+        name,
+        param,
+        params[param],
+        top,
+        top,
+    )
+    return {**params, param: top}
 
 
 def library_defaults(name: str, hpo_cfg) -> dict:
@@ -112,24 +156,20 @@ def default_trial_params(name: str, hpo_cfg) -> dict:
     """The library defaults that fall inside the searched space, as trial params.
 
     Enqueued as the first trial (``hpo.enqueue_defaults``), so the search
-    starts from the untuned model; a default outside the space (an excluded
-    choice, a value off the integer grid) is left for the sampler to draw.
+    starts from the untuned model; a default outside the space (a value off
+    the integer grid) is left for the sampler to draw.
     """
     defaults = library_defaults(name, hpo_cfg)
     plugin_cls = get_plugin_class(name)
-    native_iter = any(d.name == "n_iter" for d in plugin_cls.hyperparameter_space())
-    epochs = (
-        epoch_range(hpo_cfg, name, None if native_iter else EPOCH_RANGE_DEFAULTS.get(name))
-        if plugin_accepts(name, "n_iter")
-        else None
-    )
+    length, epochs = length_param(name), length_range(name, hpo_cfg)
     fixed = HPO_FIXED_PARAMS.get(name, {})
     ranges = HPO_PARAM_RANGES.get(name, {})
-    excluded = HPO_EXCLUDED_CHOICES.get(name, {})
     searched = hpo_cfg.search_params.get(name)
     trial_params = {}
     spaces = list(plugin_cls.hyperparameter_space())
-    names = [d.name for d in spaces] + (["n_iter"] if epochs and not native_iter else [])
+    names = [d.name for d in spaces]
+    if length is not None and length not in names:
+        names.append(length)
     for dist_name in names:
         if dist_name in fixed or dist_name not in defaults:
             continue
@@ -137,12 +177,12 @@ def default_trial_params(name: str, hpo_cfg) -> dict:
             continue
         value = defaults[dist_name]
         dist = next((d for d in spaces if d.name == dist_name), None)
-        if dist_name == "n_iter" and epochs is not None:
+        if dist_name == length and epochs is not None:
             low, high, step = epochs
             if isinstance(value, int) and low <= value <= high and (value - low) % step == 0:
                 trial_params[dist_name] = value
         elif hasattr(dist, "choices"):
-            if value in dist.choices and value not in excluded.get(dist_name, frozenset()):
+            if value in dist.choices:
                 trial_params[dist_name] = value
         elif dist is not None:
             low, high = ranges.get(dist_name, (dist.low, dist.high))[:2]
@@ -195,12 +235,11 @@ class _SearchSpaceTrial:
     """Optuna trial proxy that adjusts synthcity's own search space.
 
     synthcity's ``sample_hyperparameters_optuna`` reads the plugin's own search
-    space and calls ``trial.suggest_*`` per parameter. This proxy drops
-    excluded categorical choices, returns ``fixed`` values without searching
-    them, replaces integer ranges with ``ranges`` and the ``n_iter`` range with
-    ``epochs`` when given, and keeps
-    the rest of the space as synthcity defines it. With ``searched`` (a set of
-    names), any other parameter takes its ``defaults`` value instead of being
+    space and calls ``trial.suggest_*`` per parameter. This proxy returns
+    ``fixed`` values without searching them, replaces integer ranges with
+    ``ranges`` and the range of the ``length`` parameter with ``epochs`` when
+    given, and keeps the rest of the space as synthcity defines it. With
+    ``searched`` (a set of names), any other parameter takes its ``defaults`` value instead of being
     searched (``hpo.search_params``).
 
     A held value (``fixed`` or an unsearched default) never reaches
@@ -212,18 +251,18 @@ class _SearchSpaceTrial:
     def __init__(
         self,
         trial: optuna.Trial,
-        excluded: dict[str, frozenset] | None = None,
         epochs: tuple[int, int, int] | None = None,
         fixed: dict[str, object] | None = None,
         ranges: dict[str, tuple[int, int, int]] | None = None,
         searched: set | None = None,
         defaults: dict | None = None,
+        length: str | None = "n_iter",
     ):
         self._trial = trial
+        self._length = length
         self._searched = searched
         self._defaults = defaults or {}
         self._ranges = ranges or {}
-        self._excluded = excluded or {}
         self._epochs = epochs
         self._fixed = fixed or {}
         #: The held values this trial's fit uses, by parameter name.
@@ -242,13 +281,12 @@ class _SearchSpaceTrial:
     def suggest_categorical(self, name, choices):
         if self._held(name):
             return self._held_value(name)
-        drop = self._excluded.get(name, frozenset())
-        return self._trial.suggest_categorical(name, [c for c in choices if c not in drop])
+        return self._trial.suggest_categorical(name, choices)
 
     def suggest_int(self, name, low, high, step=1, log=False):
         if self._held(name):
             return self._held_value(name)
-        if name == "n_iter" and self._epochs is not None:
+        if name == self._length and self._epochs is not None:
             low, high, step = self._epochs
         elif name in self._ranges:
             low, high, step = self._ranges[name]
@@ -383,7 +421,7 @@ def fit_generate(
 
 
 def _epochs(name: str, plugin_kwargs: dict) -> float:
-    """Training epochs (iterations) of this fit: its ``n_iter`` or the plugin's default."""
+    """Training epochs of this fit: its ``n_iter`` or the plugin's default (0 without one)."""
     if "n_iter" in plugin_kwargs:
         return float(plugin_kwargs["n_iter"])
     if not plugin_accepts(name, "n_iter"):
@@ -490,30 +528,27 @@ def build_synthcity_objective(
     """
     plugin_cls = get_plugin_class(name)
     accepts_device = plugin_accepts(name, "device")
-    accepts_iter = plugin_accepts(name, "n_iter")
     accepts_patience_metric = plugin_accepts(name, "patience_metric")
-    native_iter = any(d.name == "n_iter" for d in plugin_cls.hyperparameter_space())
-    default_range = None if native_iter else EPOCH_RANGE_DEFAULTS.get(name)
-    epochs = epoch_range(hpo_cfg, name, default_range) if accepts_iter else None
+    length, epochs = length_param(name), length_range(name, hpo_cfg)
     trial_device = "cpu" if device == "mps" else device
     searched = hpo_cfg.search_params.get(name)
     defaults = library_defaults(name, hpo_cfg) if searched is not None else {}
 
     def objective(trial: optuna.Trial) -> float:
-        # Training length is searched, not capped: the plugin's own n_iter
-        # range unless hpo.epoch_ranges (or EPOCH_RANGE_DEFAULTS) sets one.
+        # Training length is searched within length_range, whose top also caps
+        # the untuned model.
         proxy = _SearchSpaceTrial(
             trial,
-            HPO_EXCLUDED_CHOICES.get(name),
             epochs,
             HPO_FIXED_PARAMS.get(name),
             HPO_PARAM_RANGES.get(name),
             searched=set(searched) if searched is not None else None,
             defaults=defaults,
+            length=length,
         )
         params = plugin_cls.sample_hyperparameters_optuna(proxy)
-        if epochs is not None and "n_iter" not in params:
-            params["n_iter"] = proxy.suggest_int("n_iter", *epochs)
+        if length is not None and epochs is not None and length not in params:
+            params[length] = proxy.suggest_int(length, *epochs)
         if proxy.held:
             # Held values are not in trial.params; run_study adds them to the
             # best params, so the final fit uses what this trial was scored with

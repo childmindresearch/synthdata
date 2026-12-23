@@ -83,7 +83,6 @@ generation:
 
   synthcity:
     enabled: true
-    # Bayesian network does not scale reliably to this dataset width.
     names: [ctgan, tvae, adsgan, rtvae, arf]
 
   tabpfn:

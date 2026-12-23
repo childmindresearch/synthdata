@@ -290,7 +290,10 @@ def _plan_work(name: str, gen_cfg) -> None:
     Untuned and tuned fits at the top of the searched epoch range, trials at
     its middle; the slots turn this into seconds with the model's speed.
     """
-    bounds = hpo_mod.epoch_range(gen_cfg.hpo, name, sc.EPOCH_RANGE_DEFAULTS.get(name))
+    try:
+        bounds = sc.length_range(name, gen_cfg.hpo)
+    except Exception:  # noqa: BLE001 - a plugin that does not load fails in its own fit
+        bounds = None
     top = float(bounds[1]) if bounds else 1.0
     middle = (bounds[0] + bounds[1]) / 2 if bounds else 1.0
     work = gpu_slots.plan(name)
@@ -831,13 +834,16 @@ def run_generation(
                             seed,
                             reserve_seconds=untuned_seconds,
                             default_params=sc.default_trial_params(name, gen_cfg.hpo),
+                            max_length=sc.max_length(name, gen_cfg.hpo),
                             headroom=hpo_eval_fn.headroom,
                         )
                         best_params.set("synthcity", name, params)
                     # No feasible trial ({}): fit the untuned model's params, so the
                     # fallback keeps the capped training length instead of the
                     # library default (RTVAE diverged at 1000 epochs on LORIS).
-                    tuned = dict(best_params.get("synthcity", name))
+                    tuned = sc.cap_length(
+                        name, dict(best_params.get("synthcity", name)), gen_cfg.hpo
+                    )
                     params = tuned or sc.untuned_params(name, gen_cfg.hpo)
 
                     # Decided before the training-length override below: with it
@@ -937,7 +943,9 @@ def run_generation(
                     dataset.categorical_columns,
                     dataset.target_column,
                     count,
-                    tabpfgen_params=gen_cfg.tabpfgen.standard_params,
+                    tabpfgen_params=tpfgen.capped_params(
+                        gen_cfg.tabpfgen.standard_params, "tabpfgen_standard", gen_cfg.hpo
+                    ),
                 ),
             )
 
@@ -955,9 +963,7 @@ def run_generation(
                             dataset.categorical_columns,
                             dataset.target_column,
                             hpo_n_samples,
-                            hpo_mod.epoch_range(
-                                gen_cfg.hpo, "tabpfgen_standard", tpfgen.SGLD_STEP_RANGE
-                            ),
+                            tpfgen.sgld_range("tabpfgen_standard", gen_cfg.hpo),
                             eval_fn,
                         )
                         params = _run_search(
@@ -968,9 +974,18 @@ def run_generation(
                             output_dir,
                             seed,
                             headroom=getattr(eval_fn, "headroom", None),
+                            max_length={
+                                "n_sgld_steps": tpfgen.sgld_range("tabpfgen_standard", gen_cfg.hpo)[
+                                    1
+                                ]
+                            },
                         )
                         best_params.set("tabpfgen", "tabpfgen_standard", params)
-                    params = best_params.get("tabpfgen", "tabpfgen_standard")
+                    params = tpfgen.capped_params(
+                        best_params.get("tabpfgen", "tabpfgen_standard"),
+                        "tabpfgen_standard",
+                        gen_cfg.hpo,
+                    )
 
                     _cached_or_build(
                         "tabpfgen_standard_hpo",
@@ -995,7 +1010,11 @@ def run_generation(
                     dataset.target_column,
                     count,
                     seed=seed,
-                    sgld_params=gen_cfg.tabpfgen.custom_params,
+                    sgld_params=tpfgen.capped_params(
+                        gen_cfg.tabpfgen.custom_params or tpfgen.CUSTOM_DEFAULTS,
+                        "tabpfgen_custom",
+                        gen_cfg.hpo,
+                    ),
                 ),
             )
 
@@ -1010,9 +1029,7 @@ def run_generation(
                             dataset.categorical_columns,
                             dataset.target_column,
                             hpo_n_samples,
-                            hpo_mod.epoch_range(
-                                gen_cfg.hpo, "tabpfgen_custom", tpfgen.SGLD_STEP_RANGE
-                            ),
+                            tpfgen.sgld_range("tabpfgen_custom", gen_cfg.hpo),
                             eval_fn,
                             seed=seed,
                         )
@@ -1024,9 +1041,16 @@ def run_generation(
                             output_dir,
                             seed,
                             headroom=getattr(eval_fn, "headroom", None),
+                            max_length={
+                                "n_sgld_steps": tpfgen.sgld_range("tabpfgen_custom", gen_cfg.hpo)[1]
+                            },
                         )
                         best_params.set("tabpfgen", "tabpfgen_custom", params)
-                    params = best_params.get("tabpfgen", "tabpfgen_custom")
+                    params = tpfgen.capped_params(
+                        best_params.get("tabpfgen", "tabpfgen_custom") or tpfgen.CUSTOM_DEFAULTS,
+                        "tabpfgen_custom",
+                        gen_cfg.hpo,
+                    )
 
                     _cached_or_build(
                         "tabpfgen_custom_hpo",

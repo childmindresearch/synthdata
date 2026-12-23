@@ -32,7 +32,7 @@ from .test_pipeline_end_to_end import BOUNDED_METRICS
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
-SYNTHCITY = ["ctgan", "tvae", "adsgan", "bayesian_network", "pategan", "rtvae", "ddpm", "arf"]
+SYNTHCITY = ["ctgan", "tvae", "adsgan", "pategan", "rtvae", "ddpm", "arf"]
 TABPFN = [
     "tabpfn_standard_raw",
     "tabpfn_custom_raw",
@@ -58,7 +58,9 @@ OVERRIDES = {
             "n_trials": 3,
             "epoch_ranges": {name: [10, 50, 10] for name in ("ctgan", "tvae", "adsgan", "rtvae")}
             | {"pategan": [1, 5, 1]},
-            "final_n_iter_override": 50,
+            # Not the fixture's 20: that is above PATE-GAN's top of 5 rounds, which
+            # the config refuses. Tuned models train for the length found.
+            "final_n_iter_override": None,
         },
     },
     "evaluation": {
