@@ -4,6 +4,9 @@ Fixtures here are deliberately in-memory / tmp_path-rooted so unit tests never
 touch the real ``data/``/``output/`` directories or require network access.
 """
 
+import os
+import tempfile
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -18,7 +21,24 @@ from synthdata.config import (
     PlotsConfig,
 )
 from synthdata.data import Dataset
+from synthdata.scratch import SYSTEM_TEMP_ENV_VAR, temp_env
 from synthdata.utils import ensure_dir
+
+
+@pytest.fixture(autouse=True)
+def _restore_temp_folder(monkeypatch):
+    """Undo, after each test, where loading a dataset sends this process's temporary files.
+
+    A run is one process for one dataset; the suite loads many, each in a
+    folder that pytest removes later.
+    """
+    monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
+    for name in (*temp_env(""), SYSTEM_TEMP_ENV_VAR):
+        # Setting and restoring also covers a name that is not set yet.
+        before = os.environ.get(name)
+        monkeypatch.setenv(name, before or "")
+        if before is None:
+            os.environ.pop(name)
 
 
 @pytest.fixture

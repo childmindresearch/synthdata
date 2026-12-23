@@ -184,3 +184,25 @@ def test_a_new_fit_clears_what_a_killed_run_left(tmp_path, monkeypatch):
     )
     sidecar.run_in_env(env, "run.py", _train(), {}, "m", scratch_dir=scratch)
     assert not dead.exists() and list(scratch.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shebang stand-in for uv")
+def test_the_runners_own_files_go_next_to_the_train_copy(tmp_path, monkeypatch):
+    """TabularARGN's libraries copy the rows to the temp folder and Hugging Face's cache."""
+    body = """
+        import argparse, json, os, pathlib, tempfile
+        import pandas as pd
+        p = argparse.ArgumentParser()
+        for a in ("--train", "--spec", "--out"):
+            p.add_argument(a)
+        a = p.parse_args()
+        where = [tempfile.gettempdir(), os.environ["HF_DATASETS_CACHE"], os.environ["JOBLIB_TEMP_FOLDER"]]
+        pathlib.Path(json.load(open(a.spec))["marker"]).write_text(json.dumps(where))
+        pd.read_parquet(a.train).to_parquet(a.out, index=False)
+    """
+    env = _fake_uv(tmp_path, monkeypatch, body)
+    marker, scratch = tmp_path / "where.json", tmp_path / "data" / "scratch"
+    sidecar.run_in_env(env, "run.py", _train(), {"marker": str(marker)}, "m", scratch_dir=scratch)
+    for folder in map(Path, json.loads(marker.read_text())):
+        assert folder.is_relative_to(scratch), folder
+        assert not folder.exists()

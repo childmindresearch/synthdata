@@ -36,8 +36,10 @@ that data. After each fit the process hands its cached memory back to the
 driver, so a worker doing CPU work between fits (scoring a trial) holds no
 GPU memory.
 
-The parent keeps the slot table in a temporary folder on local disk (under
-``TMPDIR``) and sets :data:`SLOTS_ENV_VAR` to it for its worker processes,
+The parent keeps the slot table in a temporary folder on local disk (the data
+folder's scratch folder, or the system temp folder when the data folder is on
+a network drive, see :func:`synthdata.scratch.folder_for_locks`; the table
+holds model names, process ids and memory sizes, no data) and sets :data:`SLOTS_ENV_VAR` to it for its worker processes,
 which all run on the same machine; the table is guarded by a file lock, and
 slots held by a process that died are freed. It is not kept in the output
 folder because that is often a network drive, where file locks and
@@ -59,6 +61,7 @@ from pathlib import Path
 import psutil
 from filelock import FileLock
 
+from synthdata.scratch import folder_for_locks
 from synthdata.utils import get_logger
 
 logger = get_logger(__name__)
@@ -137,7 +140,7 @@ def setup(
     memory-aware admission; without it only ``fits_per_gpu`` limits a GPU.
     """
     records.mkdir(parents=True, exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix="synthdata_gpu_slots_"))
+    folder = Path(tempfile.mkdtemp(prefix="synthdata_gpu_slots_", dir=folder_for_locks()))
     table = {
         "slots": fits_per_gpu,
         "gpus": {str(i): [] for i in range(n_gpus)},

@@ -393,6 +393,29 @@ def _child(fn, args, result_path: str, cores: int) -> None:
     os.replace(f"{result_path}.tmp", result_path)
 
 
+#: Attempts at reading the result of a worker that ended normally, one second apart.
+RESULT_READ_ATTEMPTS = 5
+
+
+def _read_outcome(result_path: str, exitcode: int | None) -> dict:
+    """The outcome a worker wrote.
+
+    The file is in the data folder, which can be a network drive, where a
+    file just written can be missing or cut short for a moment. A worker that
+    ended normally did write it, so that is retried before hours of training
+    are given up; a killed one is not waited for.
+    """
+    for attempt in range(1, RESULT_READ_ATTEMPTS + 1):
+        try:
+            with open(result_path, "rb") as f:
+                return pickle.load(f)
+        except (OSError, EOFError, pickle.UnpicklingError):
+            if exitcode != 0 or attempt == RESULT_READ_ATTEMPTS:
+                raise
+            time.sleep(1)
+    raise AssertionError("unreachable")
+
+
 #: Seconds a worker may take to exit after writing its result before it is stopped.
 EXIT_GRACE_SECONDS = 30
 
@@ -527,8 +550,7 @@ def run_per_model(
                     process, result_path, started, written = active.pop(name)
                     process.join()
                     try:
-                        with open(result_path, "rb") as f:
-                            outcomes[name] = pickle.load(f)
+                        outcomes[name] = _read_outcome(result_path, process.exitcode)
                     except (OSError, EOFError, pickle.UnpicklingError):
                         outcomes[name] = {
                             "error": f"process exited with code {process.exitcode} "

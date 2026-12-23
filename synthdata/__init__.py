@@ -15,6 +15,7 @@ Everything is driven by a single YAML config file (see ``configs/config.yaml``),
 :func:`synthdata.config.load_config`.
 """
 
+import atexit
 import ctypes
 import logging
 import os
@@ -28,12 +29,14 @@ from pathlib import Path
 # .env does nothing on its own -- nothing else in this package reads that file.
 from dotenv import load_dotenv
 
-from synthdata import helper_processes
+from synthdata import helper_processes, scratch
 from synthdata.config import Config, load_config
 
 load_dotenv()
 
 # Every process of the pipeline imports this package, spawned workers included.
+# Exit steps run in reverse order: the helpers stop first, then their files go.
+atexit.register(scratch.remove_own_scratch)
 helper_processes.register()
 
 # TabPFN sends anonymous usage events (dataset row and column counts, library

@@ -25,6 +25,7 @@ import pytest
 from synthdata.generation import cdtd_backend, sidecar
 
 from .conftest import new_run, run_full_pipeline
+from .test_files_stay_inside import leftovers, writes_outside
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
@@ -200,3 +201,9 @@ def test_both_are_evaluated_and_ranked(sidecar_run):
     for name in ("tabularargn__rep1", "cdtd__rep1"):
         assert name in combined.index
         assert np.isfinite(combined.loc[name, ("__all__", "overall", "rank")])
+
+
+def test_no_copy_of_the_rows_is_left_outside(sidecar_run):
+    """TabularARGN once left its train rows in Hugging Face's cache under the home folder."""
+    assert writes_outside(sidecar_run) == []
+    assert leftovers(sidecar_run) == []

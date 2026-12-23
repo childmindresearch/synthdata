@@ -12,10 +12,12 @@ streams its output to the log, and reads the synthetic rows back.
 The parquet is a copy of real rows, so the pipeline writes it under the data
 folder (:func:`scratch_dir_for`, ``<data_dir>/scratch/``), next to the splits
 it was read from and under the same access rules, not in the system temp
-folder. It is removed when the fit ends, also on an error. A run that is
+folder. The runner's own temporary files and caches go to the same folder
+(:func:`synthdata.scratch.temp_env`), since its libraries write copies of the
+rows too. It is removed when the fit ends, also on an error. A run that is
 killed outright (out of memory, a cluster time limit) cannot remove it, so
 each fit first removes what dead runs on this machine left behind
-(:func:`remove_stale_scratch`).
+(:func:`synthdata.scratch.remove_stale_scratch`).
 
 Parquet needs one type per column, so categorical columns travel as strings:
 :func:`encode_categories` writes them, :func:`decode_categories` maps them
@@ -25,95 +27,34 @@ back to the train values and casts numeric columns back to their train dtypes.
 import json
 import os
 import shutil
-import socket
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from synthdata.scratch import (
+    SCRATCH_PREFIX,
+    remove_stale_scratch,
+    scratch_dir_for,
+    temp_env,
+    write_owner,
+)
 from synthdata.utils import get_logger
 
 logger = get_logger(__name__)
 
+__all__ = [
+    "decode_categories",
+    "encode_categories",
+    "remove_stale_scratch",
+    "resolve_env_dir",
+    "run_in_env",
+    "scratch_dir_for",
+]
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
-#: Folder under the dataset's data folder for the train copies handed to a runner.
-SCRATCH_DIRNAME = "scratch"
-_SCRATCH_PREFIX = "synthdata_"
-_OWNER_FILENAME = "owner.json"
-#: A scratch folder this young with no owner record is a fit that is starting, not a leftover.
-_OWNER_GRACE_SECONDS = 60
-
-
-def scratch_dir_for(data_dir: str | Path) -> Path:
-    """``<data_dir>/scratch``: where a runner's copy of the train rows is written."""
-    return Path(data_dir) / SCRATCH_DIRNAME
-
-
-def _process_is_alive(pid: int) -> bool:
-    # psutil rather than os.kill(pid, 0), which sends a real signal on Windows.
-    import psutil
-
-    return psutil.pid_exists(pid)
-
-
-def _age_seconds(folder: Path) -> float:
-    try:
-        return time.time() - folder.stat().st_mtime
-    except OSError:
-        return 0.0
-
-
-def remove_stale_scratch(scratch_dir: str | Path) -> list[Path]:
-    """Remove the scratch folders of runs that are no longer alive; return them.
-
-    Each scratch folder records the machine and process that made it. One is
-    removed only when it was made on this machine by a process that no longer
-    exists. A folder from another machine (a shared drive), or with no
-    readable owner record, is left alone and reported, since a run may still
-    be using it. This assumes that runs sharing a data folder under one host
-    name also share its process table, which holds for cluster jobs on a node
-    and for Apptainer; two containers given the same host name but separate
-    process tables would not see each other's processes.
-    """
-    root = Path(scratch_dir)
-    removed = []
-    if not root.is_dir():
-        return removed
-    for folder in sorted(root.glob(f"{_SCRATCH_PREFIX}*")):
-        if not folder.is_dir():
-            continue
-        try:
-            owner = json.loads((folder / _OWNER_FILENAME).read_text(encoding="utf-8"))
-            host, pid = owner["host"], int(owner["pid"])
-        except (OSError, ValueError, KeyError, TypeError):
-            if _age_seconds(folder) < _OWNER_GRACE_SECONDS:
-                continue  # another fit has just made it and is about to write its record
-            logger.warning(
-                "Scratch folder %s holds a copy of train rows and has no owner record; "
-                "remove it by hand if no run is using it",
-                folder,
-            )
-            continue
-        if host != socket.gethostname():
-            logger.warning(
-                "Scratch folder %s holds a copy of train rows left by a run on %s; remove "
-                "it by hand if that run has ended",
-                folder,
-                host,
-            )
-            continue
-        if _process_is_alive(pid):
-            continue
-        shutil.rmtree(folder, ignore_errors=True)
-        removed.append(folder)
-        logger.warning(
-            "Removed %s: a copy of train rows left behind by a run that was killed", folder
-        )
-    return removed
 
 
 def resolve_env_dir(env_dir: str | Path) -> Path:
@@ -200,11 +141,9 @@ def run_in_env(
                 f"system temp folder), which is not writable: {exc}"
             ) from exc
         remove_stale_scratch(scratch_dir)
-    with tempfile.TemporaryDirectory(prefix=f"{_SCRATCH_PREFIX}{model}_", dir=scratch_dir) as tmp:
+    with tempfile.TemporaryDirectory(prefix=f"{SCRATCH_PREFIX}{model}_", dir=scratch_dir) as tmp:
         tmp = Path(tmp)
-        (tmp / _OWNER_FILENAME).write_text(
-            json.dumps({"host": socket.gethostname(), "pid": os.getpid()}), encoding="utf-8"
-        )
+        write_owner(tmp)
         train_df.to_parquet(tmp / "train.parquet", index=False)
         (tmp / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
         cmd = [
@@ -225,6 +164,10 @@ def run_in_env(
         ]
         # The parent's virtualenv must not leak into the child's interpreter.
         child_env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
+        # What the generator's libraries write on their own (TabularARGN: its
+        # workspace and a Hugging Face copy of the train rows) stays with the
+        # train copy and goes with it.
+        child_env.update(temp_env(tmp))
         # Progress bars redraw many times a second; one log line per minute is enough.
         child_env.setdefault("TQDM_MININTERVAL", "60")
         logger.info("[%s] running %s", model, " ".join(cmd))
