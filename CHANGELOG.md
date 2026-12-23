@@ -4,6 +4,15 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.55.2 (2026-12-22)
+
+Two corrections to files meant for sharing. No metric, score, rank, synthetic dataset or config key changes, so no new experiment id or golden re-record is needed. Run `synthdata-plot` on a finished run to rewrite its report and model cards; they leave out error text that an earlier version stored. Evaluate it again if its `checks.csv` has a `screens_ran` or `data_checks_ran` row, because that file keeps the text until then.
+
+### Fixed
+
+- **The model cards of AIM and MST said "no differential privacy".** They now state the guarantee from `released/<name>_privacy.json`: epsilon, delta, the privacy unit and the rows per patient, that it covers the released file and neither the scored copy nor the card's figures, and that epsilons add up over every released file. A card says so when the guarantee does not hold, with the reasons, and claims none when the record is missing or unreadable. The cards of all other models are unchanged. The report's privacy section points to these records.
+- **Error text could reach shareable files.** An error's message can quote a real value. `checks.csv` (`screens_ran`, `data_checks_ran`), the log-disparity table of `report.md` and the experiment's `manifest.json` (`generation_plot_failed`) now give the error's type only, and SynthEval's checkpoint files no longer hold it. The message is in the run log. A `checks.csv`, `report.md`, model card, `manifest.json` or checkpoint of an earlier version that still holds such a message is now listed as `real-detail`, so `synthdata-export` leaves it out by default.
+
 ## 0.55.1 (2026-12-22)
 
 The class-share check no longer warns about differentially private models for learning what they were given. Only `checks.csv`, the report and the model cards change, and only for runs with `generation.dp` on data with several rows per patient: no metric value, score, rank or synthetic dataset moves, no config key changes, and no new experiment id or golden re-record is needed. Evaluate an experiment again to get the corrected warnings.

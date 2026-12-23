@@ -24,7 +24,13 @@ from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.fairness_gaps import MIN_GROUP_ROWS
 from synthdata.evaluation.privacy_attacks import SUBGROUP_MIN_PATIENTS
 from synthdata.evaluation.sizes import unranked_models
-from synthdata.utils import get_logger, split_replicate_name
+from synthdata.utils import (
+    ERROR_LEFT_OUT,
+    SEE_THE_LOG,
+    get_logger,
+    shareable_error,
+    split_replicate_name,
+)
 
 logger = get_logger(__name__)
 
@@ -50,6 +56,19 @@ def _row(check, model, ok, value, limit, detail) -> dict:
         "limit": limit,
         "detail": detail,
     }
+
+
+def without_error_text(checks: pd.DataFrame | None) -> pd.DataFrame | None:
+    """A stored ``checks.csv`` as the report and the model cards may quote it.
+
+    Before 0.55.2 a check that raised stored the error's message, which can
+    quote a real value; ``synthdata-plot`` still reads those files.
+    """
+    if checks is None or not {"check", "detail"} <= set(checks.columns):
+        return checks
+    raised = checks["check"].isin(["screens_ran", "data_checks_ran"])
+    old = raised & ~checks["detail"].astype(str).str.endswith(SEE_THE_LOG)
+    return checks.assign(detail=checks["detail"].mask(old, ERROR_LEFT_OUT))
 
 
 def _row_hashes(frame: pd.DataFrame, columns: list) -> pd.Series:
@@ -559,7 +578,7 @@ def run_output_checks(
             )
         except Exception as exc:  # noqa: BLE001 -- a check must never stop the evaluation
             logger.warning("[checks] could not set up the HPO screens: %s", exc)
-            rows.append(_row("screens_ran", "", False, np.nan, np.nan, str(exc)))
+            rows.append(_row("screens_ran", "", False, np.nan, np.nan, shareable_error(exc)))
     for name, synthetic in sorted(synthetic_datasets.items()):
         if is_baseline(name):
             continue
@@ -578,7 +597,7 @@ def run_output_checks(
                 rows += _screen_rows(name, synthetic, screen_fn)
         except Exception as exc:  # noqa: BLE001 -- a check must never stop the evaluation
             logger.warning("[checks] %s: could not run the data checks: %s", name, exc)
-            rows.append(_row("data_checks_ran", name, False, np.nan, np.nan, str(exc)))
+            rows.append(_row("data_checks_ran", name, False, np.nan, np.nan, shareable_error(exc)))
     rows += _size_checks(sizes)
     rows += _real_reference_size_check(sizes, train)
     rows += _protected_column_checks(uncovered_protected)
