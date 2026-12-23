@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from synthdata.config import Config
+from synthdata.config import Config, select_models
 from synthdata.generation import env_preflight as ep
 from synthdata.generation.registry import enabled_generators
 from synthdata.generation.tabpfn_backend import TabPFNGenerator, missing_weights
@@ -168,6 +168,30 @@ def test_torch_that_does_not_import_stops_the_run(tmp_path, monkeypatch):
         ep.EnvPreflightError, match="(?s)cannot import its packages.*No module named torch"
     ):
         ep.check_env(env, sync=False, uv="uv")
+
+
+def test_an_environment_never_installed_is_reported_as_such(tmp_path, monkeypatch):
+    env = _env(tmp_path)
+
+    def run(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd, 1, "", "Traceback ...\nModuleNotFoundError: No module named 'torch'"
+        )
+
+    monkeypatch.setattr(ep.subprocess, "run", run)
+    with pytest.raises(ep.EnvPreflightError, match="not installed yet.*synthdata-setup") as error:
+        ep.check_env(env, sync=False, uv="uv")
+    assert "torch" not in str(error.value)
+
+
+def test_messages_use_the_names_of_generation_models():
+    gen = Config().generation
+    select_models(gen, ["ctgan", "arf", "mst"])
+    synthcity, dp = enabled_generators(gen)
+    assert synthcity.label(gen) == "ctgan, arf"
+    env = dp.environment(gen)
+    assert env is not None and env.label == "mst"
+    assert ep.SidecarEnv("cdtd", "envs/cdtd").label == "cdtd"
 
 
 def _only_environments(cfg):

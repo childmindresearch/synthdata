@@ -447,11 +447,16 @@ class DPGenerator(Generator):
         mechanism, epsilon = self._by_unit(gen_cfg)[unit]
         gen_cfg.dp.mechanisms, gen_cfg.dp.epsilons = [mechanism], [epsilon]
 
+    def label(self, gen_cfg: GenerationConfig) -> str:
+        return ", ".join(gen_cfg.dp.mechanisms)
+
     def needs_imputed(self, gen_cfg: GenerationConfig) -> bool:
         return False
 
     def environment(self, gen_cfg: GenerationConfig) -> SidecarEnv:
-        return SidecarEnv(self.section, gen_cfg.dp.env_dir, probe=OPENDP_PROBE)
+        return SidecarEnv(
+            self.section, gen_cfg.dp.env_dir, probe=OPENDP_PROBE, label=self.label(gen_cfg)
+        )
 
     def record_settings(self, cfg: Config, unit: str) -> dict:
         dp = cfg.generation.dp

@@ -66,12 +66,12 @@ def _sync(env: SidecarEnv, uv: str, log: Callable[[str], None]) -> None:
     )
     if current.returncode == 0:
         return
-    log(f"{env.model}: installing {env.env_dir} (several GB the first time)")
+    log(f"{env.label}: installing {env.env_dir} (several GB the first time)")
     # Not captured: uv shows its download progress on the terminal.
     done = subprocess.run(command, env=_child_env())
     if done.returncode != 0:
         raise EnvPreflightError(
-            f"{env.model}: `uv sync --frozen --project {env.env_dir}` failed (exit "
+            f"{env.label}: `uv sync --frozen --project {env.env_dir}` failed (exit "
             f"{done.returncode}; uv's messages are above). On a machine without internet "
             "access, run synthdata-setup first from one that has it and shares this folder"
         )
@@ -88,7 +88,7 @@ def check_env(
     env_dir = resolve_env_dir(env.env_dir)
     if not (env_dir / "pyproject.toml").exists():
         raise EnvPreflightError(
-            f"{env.model}: no uv project at {env_dir} (generation.{env.model}.env_dir)"
+            f"{env.label}: no uv project at {env_dir} (generation.{env.model}.env_dir)"
         )
     for source in env.sources:
         path = resolve_env_dir(source)
@@ -96,12 +96,12 @@ def check_env(
             _fetch_source(path)
         if _is_empty(path):
             raise EnvPreflightError(
-                f"{env.model}: {path} is missing or empty; fetch it with "
+                f"{env.label}: {path} is missing or empty; fetch it with "
                 f"`git submodule update --init {source}`"
             )
     uv = uv or shutil.which("uv")
     if uv is None:
-        raise EnvPreflightError(f"{env.model} runs through uv, which is not on PATH")
+        raise EnvPreflightError(f"{env.label} runs through uv, which is not on PATH")
     if sync:
         _sync(env, uv, log)
     probe = subprocess.run(
@@ -111,21 +111,25 @@ def check_env(
         env=_child_env(),
     )
     if probe.returncode != 0:
-        # Without a sync the likely reason is that it was never installed: the
-        # last line of the traceback says enough.
+        if not sync and "ModuleNotFoundError" in probe.stderr:
+            raise EnvPreflightError(
+                f"{env.label}: {env.env_dir} is not installed yet, or not completely; "
+                "install it with synthdata-setup"
+            )
+        # Without a sync the last line of the traceback says enough.
         hint = "" if sync else " (install them with synthdata-setup)"
         raise EnvPreflightError(
-            f"{env.model}: cannot import its packages in {env.env_dir}{hint}:\n"
+            f"{env.label}: cannot import its packages in {env.env_dir}{hint}:\n"
             f"{_tail(probe.stderr or probe.stdout, lines=15 if sync else 1)}"
         )
     try:
         info = json.loads(probe.stdout.strip().splitlines()[-1])
     except (IndexError, json.JSONDecodeError) as exc:
         raise EnvPreflightError(
-            f"{env.model}: unexpected torch check output: {_tail(probe.stdout)}"
+            f"{env.label}: unexpected torch check output: {_tail(probe.stdout)}"
         ) from exc
     cuda = f"CUDA available ({info['devices']} GPU)" if info["cuda"] else "no CUDA (runs on CPU)"
-    return f"{env.model}: {env.env_dir} ready, torch {info['torch']}, {cuda}"
+    return f"{env.label}: {env.env_dir} ready, torch {info['torch']}, {cuda}"
 
 
 def _check_one(
@@ -136,7 +140,7 @@ def _check_one(
 ) -> str:
     env = generator.environment(gen_cfg)
     status = (
-        f"{generator.section}: ready, main environment"
+        f"{generator.label(gen_cfg)}: ready, main environment"
         if env is None
         else check_env(env, sync=sync, log=log)
     )
@@ -147,7 +151,9 @@ def _check_one(
         try:
             generator.download(gen_cfg, log)
         except (RuntimeError, OSError) as exc:
-            raise EnvPreflightError(f"{generator.section}: a download failed: {exc}") from exc
+            raise EnvPreflightError(
+                f"{generator.label(gen_cfg)}: a download failed: {exc}"
+            ) from exc
     return status
 
 

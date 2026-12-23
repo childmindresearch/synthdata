@@ -626,6 +626,9 @@ class SynthcityGenerator(Generator):
     def units(self, gen_cfg: GenerationConfig) -> list[str]:
         return list(gen_cfg.synthcity.names)
 
+    def label(self, gen_cfg: GenerationConfig) -> str:
+        return ", ".join(gen_cfg.synthcity.names)
+
     def restrict(self, gen_cfg: GenerationConfig, unit: str) -> None:
         gen_cfg.synthcity.names = [unit]
 

@@ -53,6 +53,11 @@ class SidecarEnv:
     #: The import check run in the environment's Python (torch by default). It
     #: prints a JSON object with ``torch``, ``cuda`` and ``devices``.
     probe: str = TORCH_PROBE
+    #: What messages call it: the names of its models in ``generation.models``.
+    label: str = ""
+
+    def __post_init__(self) -> None:
+        self.label = self.label or self.model
 
 
 @dataclasses.dataclass
@@ -145,6 +150,10 @@ class Generator:
     def settings(self, gen_cfg: GenerationConfig) -> Any:
         """This generator's config section."""
         return getattr(gen_cfg, self.section)
+
+    def label(self, gen_cfg: GenerationConfig) -> str:
+        """The generator's models as ``generation.models`` names them, for messages."""
+        return self.section
 
     def enabled(self, gen_cfg: GenerationConfig) -> bool:
         return self.settings(gen_cfg).enabled
