@@ -107,7 +107,7 @@ Every dataset is scored next to two fixed **baselines**, which give the numbers 
 | --- | --- |
 | **Fidelity:** does it look like the real data? | Difference between its column associations and the holdout's (`corr_mat_diff_holdout`) |
 | **Utility:** can a model trained on it predict real outcomes? | Holdout macro AUPRC (`tstr_macro_auprc`) |
-| **Privacy:** can it expose a training patient? | `distance_mia_auc`, `anonymeter_linkability_risk`, `anonymeter_inference_risk` |
+| **Privacy:** can it expose a training patient? | `distance_mia_auc`, `anonymeter_linkability_risk`, `anonymeter_inference_full_record_risk` |
 | **Fairness:** are protected groups treated as with real data? | Difference in the gaps between groups' prediction rates (`demographic_parity_gap_error`) |
 
 - **Scores are placed between the two baselines**, then combined into one [weighted ranking](docs/user-manual.md#ranking). A metric whose baselines cannot be told apart is left out and reported.
@@ -124,7 +124,8 @@ Every dataset is scored next to two fixed **baselines**, which give the numbers 
 | --- | --- | --- |
 | **Singling out** | Can a rule such as "this age, sex and test result" pick out exactly one real person? Reads low even for a copy of the training data. | No |
 | **Linkability** | Given two separate halves of a person's record, can they be joined again? | Yes |
-| **Inference** | Knowing a person's quasi-identifiers, can a sensitive value be guessed? | Yes |
+| **Inference** | Knowing a person's quasi-identifiers, can a sensitive value be guessed? Reads near 0 when many people share them. | No |
+| **Inference, whole record** | Knowing everything about a person except one sensitive value, can that value be guessed? A worst case. | Yes |
 
 The fourth privacy score in the ranking, `distance_mia_auc`, asks whether training patients can be told from unseen ones by how close they are to a synthetic row (0.5 = no). [How each attack works](docs/metrics-guide.md#how-the-anonymeter-attacks-work).
 

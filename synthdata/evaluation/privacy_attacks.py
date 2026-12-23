@@ -4,9 +4,10 @@ default (``evaluation.privacy_attacks.unit``).
 
 Anonymeter (Giomi et al., PoPETs 2023) runs singling-out, linkability and
 attribute-inference attacks against the training rows and reports each as
-attack success *above* a baseline attack, with the test split as the control
+attack success *above* that of the same attack on the test split, the control
 set the generator never saw. Quasi-identifiers are the attacker's auxiliary
-knowledge and sensitive columns are the secrets it tries to infer.
+knowledge and sensitive columns are the secrets it tries to infer; a second,
+worst-case inference attack knows every column but the secret.
 
 The distance metrics (DCR, NNDR) carry no privacy guarantee: Ganev & De
 Cristofaro (2023) build reconstruction attacks against data that passes
@@ -45,13 +46,21 @@ ANONYMETER_NAME = "anonymeter"
 HOLDOUT_DISTANCE_NAME = "holdout_distance"
 DOMIAS_NAME = "domias"
 
-#: Anonymeter risks: attack success above the baseline attack, in [0, 1];
-#: lower is better. ``anonymeter_inference_risk`` is the worst secret.
+#: Anonymeter risks: attack success on training rows above the same attack on
+#: unseen test rows, in [0, 1]; lower is better. The two inference risks are
+#: the worst secret's: ``anonymeter_inference_risk`` for an attacker who knows
+#: the quasi-identifiers, ``anonymeter_inference_full_record_risk`` for one who
+#: knows every column but the secret (ranked by default; see
+#: :func:`anonymeter_risks`).
 ANONYMETER_METRICS = (
     "anonymeter_singling_out_risk",
     "anonymeter_linkability_risk",
     "anonymeter_inference_risk",
+    "anonymeter_inference_full_record_risk",
 )
+
+#: ``attack`` label of the inference attack that knows the whole record.
+FULL_RECORD_INFERENCE = "inference_full_record"
 
 #: Holdout-referenced distance heuristics -> True when lower is better.
 #: share and AUC are 0.5 when synthetic rows are no closer to the training
@@ -582,6 +591,7 @@ class AttackRisk:
     control_rate: float
     #: False when Anonymeter flags the analysis as untrustworthy: the attack
     #: did no better than random guessing, or the control attack always won.
+    #: For inference, random guessing is redrawn in :func:`_inference_results`.
     reliable: bool
     #: The counts behind the rates: attacks run on the training targets and
     #: how many succeeded, the same for the control targets, and the
@@ -608,9 +618,75 @@ def _anonymeter_frame(frame: pd.DataFrame, categorical: list) -> pd.DataFrame:
     return out
 
 
-def _risk(evaluator, attack: str, secret: str | None, confidence_level: float) -> AttackRisk:
-    risk = evaluator.risk(confidence_level=confidence_level)
-    results = evaluator.results(confidence_level=confidence_level)
+def _inference_hits(guesses: np.ndarray, secrets: np.ndarray, regression: bool) -> int:
+    """How many guesses are right, the k-th guess against the k-th secret.
+
+    Anonymeter's own rule: equal, or for a numeric secret within 5% of the
+    guess. Its code divides by the signed guess, so any negative guess passed
+    whatever the secret was, and a copy of the training rows scored a risk
+    near 0 on a secret with negative values. Flipping the sign of both numbers
+    where the guess is negative keeps their difference and makes the divisor
+    the guess's size; non-negative guesses are scored as before.
+    """
+    from anonymeter.evaluators.inference_evaluator import evaluate_inference_guesses
+
+    if regression:
+        flip = np.where(guesses < 0, -1.0, 1.0)
+        guesses, secrets = guesses * flip, secrets * flip
+    return int(
+        evaluate_inference_guesses(
+            guesses=pd.Series(guesses), secrets=pd.Series(secrets), regression=regression
+        ).sum()
+    )
+
+
+def _inference_results(
+    evaluator,
+    ori: pd.DataFrame,
+    synthetic: pd.DataFrame,
+    control: pd.DataFrame,
+    secret: str,
+    regression: bool,
+    n_attacks: int,
+    seed: int,
+    confidence_level: float,
+):
+    """Anonymeter's results object for an evaluated inference attack, from recounted guesses.
+
+    The guesses are the evaluator's; two counts of Anonymeter 1.1.0 are wrong
+    (docs/verification.md). Numeric secrets: see :func:`_inference_hits`.
+    Random guessing (the value of a random synthetic row): the library pairs
+    guesses with targets by row label (``reindex_like``), so a guess whose
+    label is not among the sampled targets becomes missing and counts as
+    wrong. The rate came out far too low (0.08 instead of 0.70 for a secret
+    with one common value) and every attack looked better than guessing. It
+    is redrawn here and paired by position, with a generator of its own, so
+    numpy's global one, which the attacks sample their targets with, is not
+    moved. The risk does not use it, only ``reliable``.
+    """
+    from anonymeter.stats.confidence import EvaluationResults
+
+    def hits(guesses: pd.Series, targets: pd.DataFrame) -> int:
+        truth = targets.loc[guesses.index, secret]
+        return _inference_hits(guesses.to_numpy(), truth.to_numpy(), regression)
+
+    rng = np.random.default_rng(seed)
+    truth = ori[secret].sample(n_attacks, random_state=rng)
+    random_guesses = synthetic[secret].sample(
+        n_attacks, replace=n_attacks > len(synthetic), random_state=rng
+    )
+    return EvaluationResults(
+        n_attacks=(n_attacks, n_attacks, n_attacks),
+        n_success=hits(evaluator._guesses_success, ori),
+        n_baseline=_inference_hits(random_guesses.to_numpy(), truth.to_numpy(), regression),
+        n_control=hits(evaluator._guesses_control, control),
+        confidence_level=confidence_level,
+    )
+
+
+def _risk(results, attack: str, secret: str | None, confidence_level: float) -> AttackRisk:
+    """One attack's row from Anonymeter's ``EvaluationResults``."""
+    risk = results.risk()
     attack_rate = float(results.attack_rate.value)
     baseline_rate = float(results.baseline_rate.value)
     control_rate = float(results.control_rate.value)
@@ -646,10 +722,18 @@ def anonymeter_risks(
 
     Singling out uses every column; linkability links the quasi-identifier
     part of a record to the rest of it (every other column); inference
-    guesses each sensitive
-    column from the quasi-identifiers. An attack whose columns are not
-    configured is skipped. Singling out takes ``seed``; linkability and
-    inference sample their targets with numpy's global generator, so it is
+    guesses each sensitive column from the quasi-identifiers. A second
+    inference attack guesses it from every other column. That attacker is a
+    worst case, not a realistic outsider, and is there because the first one
+    has no scale when the quasi-identifiers are coarse: many rows then share
+    a target's values, the attack copies the secret of one of them, and even
+    an exact copy of the training rows scores about 0. With the whole record
+    a copied row is found whatever the quasi-identifiers are. It attacks
+    every available target (``n_attacks`` limits the others), since fewer
+    only add noise to a ranked metric.
+
+    An attack whose columns are not configured is skipped. Singling out takes
+    ``seed``; linkability and inference sample their targets with numpy's global generator, so it is
     reseeded before each of them. Anonymeter's random linkability baseline
     draws from an unseeded generator, so only its ``baseline_rate`` varies
     between runs; the risk compares the attack with the control set, not
@@ -683,7 +767,7 @@ def anonymeter_risks(
             seed=seed,
         )
         singling_out.evaluate(mode=anonymeter_cfg.singling_out_mode)
-        risks.append(_risk(singling_out, "singling_out", None, level))
+        risks.append(_risk(singling_out.results(level), "singling_out", None, level))
 
         # The second half is the rest of the record, not only the sensitive
         # columns: one low-cardinality secret ties every record, and an exact
@@ -701,32 +785,44 @@ def anonymeter_risks(
                 n_neighbors=anonymeter_cfg.linkability_n_neighbors,
             )
             linkability.evaluate(n_jobs=1)
-            risks.append(_risk(linkability, "linkability", None, level))
+            risks.append(_risk(linkability.results(level), "linkability", None, level))
 
-        for secret in secrets if quasi_identifiers else []:
+        def infer(attack: str, secret: str, known: list, n: int) -> AttackRisk:
+            regression = secret not in categorical
             np.random.seed(seed)
             inference = InferenceEvaluator(
                 ori=ori,
                 syn=synthetic,
                 control=control,
-                aux_cols=[c for c in quasi_identifiers if c != secret],
+                aux_cols=[c for c in known if c != secret],
                 secret=secret,
-                regression=secret not in categorical,
-                n_attacks=n_attacks,
+                regression=regression,
+                n_attacks=n,
             )
             inference.evaluate(n_jobs=1)
-            risks.append(_risk(inference, "inference", secret, level))
+            results = _inference_results(
+                inference, ori, synthetic, control, secret, regression, n, seed, level
+            )
+            return _risk(results, attack, secret, level)
+
+        if quasi_identifiers:
+            risks += [infer("inference", s, quasi_identifiers, n_attacks) for s in secrets]
+        n_targets = min(len(control), len(ori))
+        risks += [infer(FULL_RECORD_INFERENCE, s, columns, n_targets) for s in secrets]
     return risks
 
 
 def summarize_anonymeter(risks: list[AttackRisk]) -> dict:
-    """The three ranked risks; inference is the worst secret's (NaN when skipped)."""
-    by_attack = {r.attack: r.risk for r in risks if r.attack != "inference"}
-    inference = [r.risk for r in risks if r.attack == "inference"]
+    """One risk per attack; an inference risk is the worst secret's (NaN when skipped)."""
+
+    def worst(attack: str) -> float:
+        return max((r.risk for r in risks if r.attack == attack), default=np.nan)
+
     return {
-        "anonymeter_singling_out_risk": by_attack.get("singling_out", np.nan),
-        "anonymeter_linkability_risk": by_attack.get("linkability", np.nan),
-        "anonymeter_inference_risk": max(inference) if inference else np.nan,
+        "anonymeter_singling_out_risk": worst("singling_out"),
+        "anonymeter_linkability_risk": worst("linkability"),
+        "anonymeter_inference_risk": worst("inference"),
+        "anonymeter_inference_full_record_risk": worst(FULL_RECORD_INFERENCE),
     }
 
 
@@ -781,8 +877,9 @@ def run_privacy_attack_evaluation(
         ori = ori.iloc[np.sort(drawn.to_numpy())]
         if not dataset.quasi_identifier_columns or not dataset.sensitive_columns:
             logger.info(
-                "[custom] Anonymeter linkability and inference need quasi-identifier and "
-                "sensitive columns; running singling out only"
+                "[custom] Anonymeter linkability needs quasi-identifier columns, inference "
+                "needs sensitive columns (and quasi-identifiers for the attack that knows "
+                "only those); attacks without their columns are skipped"
             )
 
     else:

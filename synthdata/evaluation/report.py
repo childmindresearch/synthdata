@@ -462,7 +462,7 @@ def _score_with_interval(row: pd.Series, dim: str) -> str:
 
 
 def _privacy_flags(attacks) -> list[str]:
-    """Anonymeter attacks that measurably beat their baseline, per candidate model."""
+    """Anonymeter attacks that measurably beat their control, per candidate model."""
     flags = []
     if attacks is not None and not attacks.empty and "ci_low" in attacks.columns:
         hits = attacks[(attacks["ci_low"] > 0) & attacks["reliable"].astype(bool)]
@@ -1703,7 +1703,7 @@ def _utility_section(cfg, extras, paths: _Paths, links: _Links) -> str:
 #: What each Anonymeter attack assumes and does (anonymeter 1.1.0 and
 #: ``privacy_attacks.anonymeter_risks``).
 _ANONYMETER_TABLE = [
-    "**The three Anonymeter attacks.** Each is run against the training rows and, the same "
+    "**The Anonymeter attacks.** Each is run against the training rows and, the same "
     "way, against holdout rows the generator never saw. The risk is only the extra success "
     "against the training rows: 0 = none, 1 = always succeeds.",
     "",
@@ -1716,6 +1716,8 @@ _ANONYMETER_TABLE = [
     "share a row, so the halves can be joined |",
     "| Inference | A person's quasi-identifiers | Takes the sensitive value of the nearest "
     "synthetic row | The guess is right (a number within 5%) |",
+    "| Inference, whole record | Everything about a person except one sensitive column (a worst "
+    "case) | The same | The same |",
 ]
 
 
@@ -1764,9 +1766,10 @@ def _privacy_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
             f"Individuals are counted per **{unit}**. How to read each column:",
             "",
             "- `anonymeter_*_risk`: attack success on the training rows above its success on "
-            "unseen test rows (0 = no extra success, 1 = every attack succeeds). Inference "
-            "is the worst sensitive column. With few, coarse quasi-identifiers it can read "
-            "near 0 even for `baseline_train_copy`.",
+            "unseen test rows (0 = no extra success, 1 = every attack succeeds). The inference "
+            "risks are the worst sensitive column's. With few, coarse quasi-identifiers "
+            "`anonymeter_inference_risk` can read near 0 even for `baseline_train_copy`; "
+            "`anonymeter_inference_full_record_risk` does not depend on them.",
             "- `dcr_closer_to_train_share`, `distance_mia_auc`: near 0.5 when synthetic rows "
             "are no closer to the training rows than to unseen real rows; higher means closer "
             "to training rows.",
@@ -1780,7 +1783,8 @@ def _privacy_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
             "- Singling-out risk is diluted, even for `baseline_train_copy`: Anonymeter's "
             "targets are subsampled to the size of the test split (its control set), so most "
             "records a released copy of train singles out are not among the targets and do "
-            "not count. Read it as a lower bound; linkability and the distance checks are the "
+            "not count. Read it as a lower bound; linkability, whole-record inference and the "
+            "distance checks are the "
             "copy-sensitive evidence (see docs/verification.md).",
         ]
         lines += [

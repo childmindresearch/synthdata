@@ -255,7 +255,7 @@ evaluation:
     - corr_mat_diff_holdout # fidelity
     - distance_mia_auc
     - anonymeter_linkability_risk
-    - anonymeter_inference_risk
+    - anonymeter_inference_full_record_risk
     - demographic_parity_gap_error
   # Bootstrap draws (holdout patients x seed replicates) behind the
   # intervals and ties; 0 = t-intervals over seeds only.
