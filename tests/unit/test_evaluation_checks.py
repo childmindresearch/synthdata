@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from synthdata.evaluation.checks import run_output_checks
+from synthdata.evaluation.checks import run_output_checks, without_error_text
 
 
 @pytest.fixture
@@ -213,6 +213,31 @@ def test_a_type_no_evaluator_scored_has_no_baseline_check():
     rows = pd.DataFrame(_baseline_checks(combined, ["train_copy", "marginals"]))
     assert "train_copy_has_the_lowest_privacy" not in set(rows["check"])
     assert (rows["status"] == "pass").all()
+
+
+def test_an_errors_text_goes_to_the_log_not_to_the_shareable_table(dataset, mocker, caplog):
+    """checks.csv is shareable, and an error's text can quote a value of a patient."""
+    from synthdata.config import HPOConstraintsConfig
+
+    secret = "could not convert string to float: 'patient 17'"
+    mocker.patch("synthdata.generation.hpo.build_screen_fn", side_effect=ValueError(secret))
+    mocker.patch("synthdata.evaluation.checks._dataset_checks", side_effect=ValueError(secret))
+
+    with caplog.at_level("WARNING"):
+        table = run_output_checks(
+            dataset, {"m": dataset.test_imputed_df}, pd.DataFrame(), True, HPOConstraintsConfig()
+        )
+
+    assert _status(table, "screens_ran", "") == "warn"
+    assert _status(table, "data_checks_ran", "m") == "warn"
+    assert table["detail"].str.startswith("ValueError").all()
+    assert table["detail"].str.contains("log").all()
+    assert "patient 17" not in table.to_csv()
+    assert caplog.text.count("patient 17") >= 2
+    # A table written before 0.55.2 is not quoted; a new one is, unchanged.
+    assert without_error_text(table).equals(table)
+    old = without_error_text(table.assign(detail=secret))
+    assert not old["detail"].str.contains("patient 17").any()
 
 
 def test_a_protected_column_no_metric_covers_is_a_named_warning(dataset):

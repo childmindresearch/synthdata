@@ -37,12 +37,16 @@ by subtracting printed counts from a printed total. Check an export against
 the data environment's own output rules before it leaves.
 """
 
+import csv
 import dataclasses
 import fnmatch
+import io
+import json
 import math
 import os
 import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -50,7 +54,13 @@ from urllib.parse import unquote
 import pandas as pd
 
 from synthdata import layout
-from synthdata.utils import SUPERSEDED_DIRNAME, ensure_dir, get_logger
+from synthdata.utils import (
+    ERROR_LEFT_OUT,
+    SEE_THE_LOG,
+    SUPERSEDED_DIRNAME,
+    ensure_dir,
+    get_logger,
+)
 
 logger = get_logger(__name__)
 
@@ -61,6 +71,11 @@ REPORT_INDEX_HEADER = "| File | Tier | What it holds |"
 STALE_HOLDS = (
     "Written by a version that did not suppress small counts (before 0.43.0); "
     "re-run the stage that writes it before sharing"
+)
+#: What a shareable file holds in which a version before 0.55.2 stored an error's message.
+ERROR_TEXT_HOLDS = (
+    "Holds the message of an error (stored before 0.55.2), which can quote a real value; "
+    "have a person read it before sharing"
 )
 INDEX_COLUMNS = ["area", "file", "tier", "holds", "folder"]
 
@@ -179,6 +194,9 @@ class Rule:
     only if the file named ``written_with`` sits next to it (this version
     writes the two together), or if its text has ``contains``; otherwise it is
     ``real-detail`` (:func:`classify`).
+
+    ``error_text`` tells from a file's text whether a version before 0.55.2
+    stored an error's message in it; such a file is ``real-detail`` too.
     """
 
     area: str
@@ -188,6 +206,42 @@ class Rule:
     export: bool = True
     written_with: str | None = None
     contains: str | None = None
+    error_text: Callable[[str], bool] | None = None
+
+
+def _checks_hold_error_text(text: str) -> bool:
+    """Whether a ``checks.csv`` quotes an error (:func:`synthdata.utils.shareable_error` does not)."""
+    return any(
+        row.get("check") in ("screens_ran", "data_checks_ran")
+        and not str(row.get("detail") or "").endswith(SEE_THE_LOG)
+        for row in csv.DictReader(io.StringIO(text))
+    )
+
+
+def _page_holds_error_text(text: str) -> bool:
+    """Whether a report or model card quotes an error: of a check, or in the log-disparity table."""
+    for line in text.splitlines():
+        if re.search(r"`(screens_ran|data_checks_ran)` on .*\(limit ", line) and not (
+            SEE_THE_LOG in line or ERROR_LEFT_OUT in line
+        ):
+            return True
+    section = text.partition("\n### Log disparity\n")[2].partition("\n#")[0]
+    has_errors = re.search(r"^\|.*\| error +\|", section, re.MULTILINE) is not None
+    return has_errors and SEE_THE_LOG not in section
+
+
+def _checkpoint_holds_error_text(text: str) -> bool:
+    """Whether a SynthEval ``status.json`` quotes the error of a failed model."""
+    return '"exception":' in text or '"traceback":' in text
+
+
+def _manifest_holds_error_text(text: str) -> bool:
+    """Whether a ``manifest.json`` quotes the error of a failed plot, or cannot be read."""
+    try:
+        runs = json.loads(text).get("runs", [])
+        return any("error" in run for run in runs if run["stage"] == "generation_plot_failed")
+    except (ValueError, AttributeError, KeyError, TypeError):
+        return True
 
 
 #: Area -> what its folder is, for the manual and the index.
@@ -382,8 +436,15 @@ RULES: tuple[Rule, ...] = (
         AGGREGATE,
         _REPORT_HOLDS,
         contains=REPORT_INDEX_HEADER,
+        error_text=_page_holds_error_text,
     ),
-    Rule("evaluation", "model_cards/*.md", AGGREGATE, "One model card per candidate model"),
+    Rule(
+        "evaluation",
+        "model_cards/*.md",
+        AGGREGATE,
+        "One model card per candidate model",
+        error_text=_page_holds_error_text,
+    ),
     Rule(
         "evaluation",
         "privacy_subgroups.csv",
@@ -418,6 +479,14 @@ RULES: tuple[Rule, ...] = (
     ),
     Rule(
         "evaluation",
+        "syntheval_benchmark/*status.json",
+        AGGREGATE,
+        "Whether SynthEval finished for a model",
+        export=False,
+        error_text=_checkpoint_holds_error_text,
+    ),
+    Rule(
+        "evaluation",
         "syntheval_benchmark/*",
         AGGREGATE,
         "SynthEval's raw results per model",
@@ -444,11 +513,17 @@ RULES: tuple[Rule, ...] = (
         REAL_DETAIL,
         "Importance of every feature to predictive models, by column name",
     ),
+    Rule(
+        "evaluation",
+        "checks.csv",
+        AGGREGATE,
+        "Metric table: one value per model and metric",
+        error_text=_checks_hold_error_text,
+    ),
     # Named one by one: a new table is unclassified until someone decides its tier.
     *(
         Rule("evaluation", name, AGGREGATE, "Metric table: one value per model and metric")
         for name in (
-            "checks.csv",
             "combined_evaluation.csv",
             "fairness_gaps.csv",
             "fairness_gaps_by_group.csv",
@@ -508,7 +583,13 @@ RULES: tuple[Rule, ...] = (
         for suffix in _FIGURES
     ),
     # -- experiment record ------------------------------------------------------
-    Rule("experiment", "manifest.json", AGGREGATE, "What each stage ran: code, packages, paths"),
+    Rule(
+        "experiment",
+        "manifest.json",
+        AGGREGATE,
+        "What each stage ran: code, packages, paths",
+        error_text=_manifest_holds_error_text,
+    ),
     Rule(
         "experiment",
         "config_snapshot*.json",
@@ -516,7 +597,14 @@ RULES: tuple[Rule, ...] = (
         "The configuration: column names and the levels it lists",
     ),
     Rule("experiment", INDEX_FILENAME, AGGREGATE, "This index"),
-    Rule("experiment", "report.md", AGGREGATE, _REPORT_HOLDS, contains=REPORT_INDEX_HEADER),
+    Rule(
+        "experiment",
+        "report.md",
+        AGGREGATE,
+        _REPORT_HOLDS,
+        contains=REPORT_INDEX_HEADER,
+        error_text=_page_holds_error_text,
+    ),
     # -- the folders of an experiment outside its stage folders (0.46.0 layout) --
     Rule(
         "released",
@@ -556,6 +644,14 @@ RULES: tuple[Rule, ...] = (
         AGGREGATE,
         "Cached metric scores of HPO trials",
         export=False,
+    ),
+    Rule(
+        "cache",
+        "evaluation/syntheval_benchmark/*status.json",
+        AGGREGATE,
+        "Whether SynthEval finished for a model",
+        export=False,
+        error_text=_checkpoint_holds_error_text,
     ),
     Rule(
         "cache",
@@ -622,6 +718,15 @@ def _find_rule(area: str, relative: str) -> Rule | None:
     return None
 
 
+def _holds_error_text(rule: Rule, path: Path, check_text: bool) -> bool:
+    if rule.error_text is None or not check_text:
+        return False
+    try:
+        return rule.error_text(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, csv.Error):
+        return True
+
+
 def _is_stale(rule: Rule, path: Path, check_text: bool) -> bool:
     """Whether ``path`` was left by a version before its rule's suppression (see :class:`Rule`)."""
     if rule.written_with is not None and not path.with_name(rule.written_with).exists():
@@ -643,19 +748,19 @@ def classify(
     """``(tier, what it holds)`` of a file, by its area and path inside the area.
 
     With ``folder`` (the area's folder) the file on disk is also checked for
-    being a leftover of a version that did not suppress small counts; such a
-    file is ``real-detail``. ``check_text`` False skips the checks that read
+    being a leftover of a version that did not suppress small counts, or that
+    stored an error's message in it; such a file is ``real-detail``. ``check_text`` False skips the checks that read
     the file, for a file that is about to be rewritten.
     """
     rule = _find_rule(area, Path(relative_path).as_posix())
     if rule is None:
         return UNCLASSIFIED, TIER_MEANING[UNCLASSIFIED]
-    if (
-        folder is not None
-        and _RANK[rule.tier] < _RANK[REAL_DETAIL]
-        and _is_stale(rule, Path(folder) / relative_path, check_text)
-    ):
-        return REAL_DETAIL, STALE_HOLDS
+    if folder is not None and _RANK[rule.tier] < _RANK[REAL_DETAIL]:
+        path = Path(folder) / relative_path
+        if _is_stale(rule, path, check_text):
+            return REAL_DETAIL, STALE_HOLDS
+        if _holds_error_text(rule, path, check_text):
+            return REAL_DETAIL, ERROR_TEXT_HOLDS
     return rule.tier, rule.holds
 
 
@@ -947,6 +1052,13 @@ def export(
             "treated as real-detail; re-run their stage to share them: %s",
             len(stale),
             ", ".join(stale["area"] + "/" + stale["file"]),
+        )
+    quoted = index[index["holds"] == ERROR_TEXT_HOLDS]
+    if not quoted.empty:
+        logger.warning(
+            "%d file(s) hold an error's message and are treated as real-detail: %s",
+            len(quoted),
+            ", ".join(quoted["area"] + "/" + quoted["file"]),
         )
     limit = _RANK[max_tier]
     plan: dict[Path, Path] = {}

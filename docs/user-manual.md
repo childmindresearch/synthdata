@@ -631,7 +631,7 @@ In the experiment folder `output/<name>/data_v_<version>/exp_v_<id>/`:
 
 - `generation/<model>.csv`: synthetic data, imputed (what evaluation scores).
 - `released/<model>.csv`: synthetic data with missing values put back (what you would share).
-- `released/<model>_privacy.json` (AIM and MST only): the privacy guarantee of that file and what it assumes.
+- `released/<model>_privacy.json` (AIM and MST only): the privacy guarantee of that file and what it assumes. The model's card states it under "Caveats", or says that it does not hold or cannot be confirmed.
 - `generation/hpo_best_params.json`, `generation/optuna_studies.db`: search results. The other files named below are in `generation/` too.
 - `generation_failures.json`: the models whose generation failed in this run, with the error. It is only there when something failed.
 - `generation_record.json`: what the folder's contents were made from (see below), and the SHA-256 of every synthetic CSV. It holds fingerprints and settings only, no column names or data values.
@@ -1072,7 +1072,7 @@ The output folders mix real rows, synthetic rows, tables that quote real values 
 | --- | --- | --- |
 | `real-rows` | Real patient rows: the source cache, the splits, the imputed data, the temporary files in `scratch/` | Never leaves the data environment. Treat it like the source data. |
 | `synthetic-rows` | Synthetic rows | `released/<model>.csv` is the release candidate, after you have read the privacy section of the report. The other synthetic CSVs (imputed, as scored) stay with the project team. |
-| `real-detail` | No rows, but a real value, the name of a level that few rows hold, an exact count that can be small, or one column's real distribution: the data and generation plots, the log-disparity pages, `split_report.csv`, `missing_blocks.csv`, `data_readiness_levels.csv`, the imputation reports, `released/*_recorded_values.csv` (exact shares of rows with a value), `optuna_studies.db` and the run log (both can hold error text that quotes a value) | Stays, unless a person has reviewed that file. |
+| `real-detail` | No rows, but a real value, the name of a level that few rows hold, an exact count that can be small, or one column's real distribution: the data and generation plots, the log-disparity pages, `split_report.csv`, `missing_blocks.csv`, `data_readiness_levels.csv`, the imputation reports, `released/*_recorded_values.csv` (exact shares of rows with a value), `optuna_studies.db` and the run log (both can hold error text that quotes a value; an `aggregate` file gives only an error's type) | Stays, unless a person has reviewed that file. |
 | `aggregate` | Model-level metrics, column names and what you typed into the config (including the rules in `evaluation.dependency_rules`): the metric tables, `report.md` as text, the model cards, the metric overview figures, `data_readiness.csv`, `missing_blocks_summary.csv` | Collaborators outside the data environment. Not public: these files name the dataset's columns. |
 | `no-data` | Timings, resource use, package versions, locks | Anywhere. |
 
@@ -1084,7 +1084,7 @@ A tier belongs to a kind of file and is the worst case of what that kind can hol
 
 **What `aggregate` promises.** These files show no count of fewer than `disclosure.min_cell_count` real rows or patients (default 5; set it to your data environment's output rule, often 10 or 11) and name no level that fewer than that many rows hold. A small count reads `<5` or is left blank, a share that would give one away next to its total reads as a bound or is left blank, a protected group that small is left out, and the levels of a split that are too small are pooled into one unnamed line in the report. The exact values are kept in the `real-detail` files, so nothing is lost inside the data environment. Two limits: only the small count itself is hidden, so it can sometimes be worked out by subtracting other printed counts from a total; and exact 0% and 100% are shown. Check what you take out against your data environment's own output rules.
 
-A `data_readiness.csv`, `privacy_subgroups.csv` or `report.md` written by a version before 0.43.0 can still name rare levels and small counts. Such a file is listed as `real-detail` and is not exported until you run its stage again (`synthdata-impute`, `synthdata-evaluate`, or `synthdata-plot` for the report).
+A `data_readiness.csv`, `privacy_subgroups.csv` or `report.md` written by a version before 0.43.0 can still name rare levels and small counts. Such a file is listed as `real-detail` and is not exported until you run its stage again (`synthdata-impute`, `synthdata-evaluate`, or `synthdata-plot` for the report). The same goes for a `checks.csv`, `report.md`, model card, `manifest.json` or SynthEval checkpoint in which a version before 0.55.2 stored an error's message, since it can quote a real value. `synthdata-evaluate` writes a clean `checks.csv` and `synthdata-plot` a clean report and cards; a manifest keeps its earlier entries, so have a person read it first.
 
 **Taking files out.** `synthdata-export` copies the files up to a tier into one folder:
 

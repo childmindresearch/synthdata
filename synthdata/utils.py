@@ -329,6 +329,20 @@ def cached_json(
     return data
 
 
+#: End of :func:`shareable_error`'s text, by which a stored one is recognised.
+SEE_THE_LOG = "see the log for its message"
+#: What stands in a report or card for a message an earlier version stored.
+ERROR_LEFT_OUT = "the error's message is left out because it can quote a real value"
+
+
+def shareable_error(exc: BaseException) -> str:
+    """What a shareable (``aggregate``) output says about an error: its type, not its text.
+
+    The text can quote a real value. Log it where the error is caught.
+    """
+    return f"{type(exc).__name__}; {SEE_THE_LOG}"
+
+
 def load_json(path: str | Path, default: dict | None = None) -> dict:
     p = Path(path)
     if not p.exists():

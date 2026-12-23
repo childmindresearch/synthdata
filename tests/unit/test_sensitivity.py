@@ -1,5 +1,6 @@
 """Unit tests for synthdata.sensitivity: tiers, the index and the export."""
 
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from synthdata.sensitivity import (
     SYNTHETIC_ROWS,
     UNCLASSIFIED,
 )
+from synthdata.utils import ERROR_LEFT_OUT, SEE_THE_LOG
 
 pytestmark = pytest.mark.unit
 
@@ -420,6 +422,53 @@ def test_profiler_files_are_not_all_shareable():
     assert sensitivity.classify("profile", "trials.csv")[0] == sensitivity.REAL_DETAIL
     assert sensitivity.classify("profile", "synthcity_workspace/x.bkp")[0] == sensitivity.REAL_ROWS
     assert sensitivity.classify("profile", "anything_else.bin")[0] == sensitivity.UNCLASSIFIED
+
+
+def test_a_file_that_quotes_an_error_is_not_shareable(tmp_path):
+    """Before 0.55.2 checks.csv and the manifest could hold an error's message."""
+    header = "check,model,status,value,limit,detail\n"
+    old = "data_checks_ran,m,warn,,,\"bad value: 'patient 17', here\"\n"
+    new = f"data_checks_ran,m,warn,,,ValueError; {SEE_THE_LOG}\n"
+    usual = "columns_match,m,warn,1,0,missing ['a']\n"
+    failed = {"stage": "generation_plot_failed", "model": "m", "error_type": "ValueError"}
+    cases = [
+        ("evaluation", "checks.csv", header + usual + new, header + usual + old),
+        (
+            "experiment",
+            "manifest.json",
+            json.dumps({"runs": [{"stage": "generation"}, failed]}),
+            json.dumps({"runs": [failed | {"error": "patient 17"}]}),
+        ),
+        ("experiment", "manifest.json", json.dumps({"runs": []}), "{ cut off"),
+        (
+            "cache",
+            "evaluation/syntheval_benchmark/main/m/status.json",
+            json.dumps({"state": "failed", "exception_type": "ValueError"}, indent=2),
+            json.dumps({"state": "failed", "exception": "patient 17"}, indent=2),
+        ),
+    ]
+    # The report and the cards, as they print a warning and the log-disparity table.
+    line = "- Check `data_checks_ran` on `m`: n/a (limit n/a); {}.\n"
+    table = "\n### Log disparity\n\n| model | error |\n| --- | --- |\n| m | {} |\n\n## 7. Data\n"
+    index = f"{sensitivity.REPORT_INDEX_HEADER}\n- Check `data_checks_ran` warns on `m`.\n"
+    logged = f"ValueError; {SEE_THE_LOG}"
+    for area, name in (
+        ("experiment", "report.md"),
+        ("evaluation", "report.md"),
+        ("evaluation", "model_cards/m.md"),
+    ):
+        cases += [
+            (area, name, index + line.format(logged), index + line.format("bad 'patient 17'")),
+            (area, name, index + line.format(ERROR_LEFT_OUT), index + line.format("patient 17")),
+            (area, name, index + table.format(logged), index + table.format("patient 17")),
+        ]
+    for area, name, clean, quoting in cases:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(clean)
+        assert sensitivity.classify(area, name, tmp_path)[0] == sensitivity.AGGREGATE
+        (tmp_path / name).write_text(quoting)
+        found = sensitivity.classify(area, name, tmp_path)
+        assert found == (sensitivity.REAL_DETAIL, sensitivity.ERROR_TEXT_HOLDS)
 
 
 def test_a_shareable_file_left_by_an_older_version_is_real_detail(tmp_path):

@@ -24,7 +24,7 @@ from synthdata.data import Dataset
 from synthdata.evaluation import feature_importance, ranking_agreement, sizes
 from synthdata.evaluation.baselines import is_baseline
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC, METRIC_TYPES
-from synthdata.evaluation.checks import LEARNED_SHARES_DETAIL
+from synthdata.evaluation.checks import LEARNED_SHARES_DETAIL, without_error_text
 from synthdata.evaluation.combine import (
     UNRANKED_FILENAME,
     mean_and_interval,
@@ -51,6 +51,7 @@ from synthdata.evaluation.privacy_attacks import (
 )
 from synthdata.sensitivity import band_count, drop_small_groups
 from synthdata.utils import (
+    SEE_THE_LOG,
     SUPERSEDED_DIRNAME,
     get_logger,
     model_sort_key,
@@ -274,6 +275,7 @@ def _load_extras(evaluation_dir: Path, combined: pd.DataFrame, extras: dict) -> 
                 extras[key] = pd.read_csv(path, **kwargs)  # ty: ignore[no-matching-overload]
             except (ValueError, pd.errors.ParserError) as exc:
                 logger.warning("[report] could not read %s: %s", path, exc)
+    extras["checks"] = without_error_text(extras.get("checks"))
     for key, result_key in (("privacy_attacks", "attacks"), ("privacy_subgroups", "subgroups")):
         if extras.get(key) is None:
             table = (extras.get("privacy_result") or {}).get(result_key)
@@ -1727,6 +1729,20 @@ def _privacy_section(cfg, combined, extras, paths: _Paths, links: _Links) -> str
         "worst case), and get a privacy review before releasing any data.",
         "",
     ]
+    from synthdata.generation.dp_backend import is_dp_model
+
+    table = extras.get("dataset_sizes")
+    # A set made elsewhere, or without a verified record, has no privacy record of its own.
+    others = set() if table is None else set(table.loc[table["source"] != sizes.GENERATED, "model"])
+    private = sorted({split_replicate_name(str(m))[0] for m in combined.index if m not in others})
+    private = [f"`{m}`" for m in private if is_dp_model(m)]
+    if private:
+        lines += [
+            f"For the differentially private models ({', '.join(private)}), "
+            "`released/<name>_privacy.json` says whether a formal guarantee holds and on what "
+            "terms. It is separate from the results below.",
+            "",
+        ]
     caveats = [
         "These are empirical attacks and distance checks, not guarantees. A low risk here "
         "means these particular attacks, with these settings and this many records, did not "
@@ -2005,7 +2021,9 @@ def _fairness_section(combined, extras, paths: _Paths, links: _Links, min_cell: 
         rows = []
         for model, report in sorted(reports.items()):
             if "error" in report:
-                rows.append({"model": model, "error": report["error"]})
+                # The type only: the report can be shared, and the text can quote a value.
+                kind = report.get("error_type") or "failed"
+                rows.append({"model": model, "error": f"{kind}; {SEE_THE_LOG}"})
                 continue
             stats = report["summary_stats"]
             page = paths.evaluation_plots / "log_disparity" / f"{model}.html"

@@ -16,6 +16,8 @@ from synthdata.evaluation.report import (
     save_evaluation_report,
 )
 from synthdata.experiment import imputation_output_dir
+from synthdata.sensitivity import _page_holds_error_text
+from synthdata.utils import ERROR_LEFT_OUT, SEE_THE_LOG
 
 pytestmark = pytest.mark.unit
 
@@ -91,6 +93,15 @@ class TestBuildEvaluationReport:
         assert "4,000 of the 6,000 training rows" in section
         assert "up to 12.6 percentage points" in section
         assert "aim_eps10" not in section
+        # The privacy section points to their guarantee, and only when there are such models.
+        assert "models (`aim_eps1`, `mst_eps1`)" in _section(text, "5. Privacy evidence")
+        assert "_privacy.json" not in _section(plain, "5. Privacy evidence")
+        # Not to a file of such a name made elsewhere: no privacy record is about it.
+        made = {"model": list(table.index), "source": ["generated", "external"]}
+        size = {"rows_supplied": 5, "rows_scored": 5, "reference_rows": 5, "note": ""}
+        sizes_table = pd.DataFrame(made).assign(**size)
+        text = build_evaluation_report(cfg, dataset, table, {"dataset_sizes": sizes_table})
+        assert "models (`mst_eps1`)" in _section(text, "5. Privacy evidence")
         # Checks saved before 0.55.1 compared with the train split: the report does not say otherwise.
         detail = "largest gap between a class's train and synthetic share"
         row = ["class_shares_match_train", "mst_eps1__rep2", "warn", 0.1, 0.02, detail]
@@ -241,10 +252,21 @@ class TestBuildEvaluationReport:
                         "share_significant_bh": 0.0,
                     }
                 },
-                "model_b": {"error": "boom", "error_type": "KeyError"},
+                "model_b": {"error": "patient 17", "error_type": "KeyError"},
             },
         }
+        row = ["data_checks_ran", "model_a", "warn", np.nan, np.nan, "bad value 'patient 17'"]
+        names = ["check", "model", "status", "value", "limit", "detail"]
+        extras["checks"] = pd.DataFrame([row], columns=names)  # as stored before 0.55.2
         text = build_evaluation_report(cfg, dataset, combined, extras)
+        assert "data_checks_ran" in text
+        # The report can be shared; an error's text can quote a patient.
+        assert "patient 17" not in text
+        assert "KeyError" in _section(text, "6. Fairness")
+        # The tier rule recognises this page as clean, and as it was before 0.55.2 as not.
+        assert not _page_holds_error_text(text)
+        assert _page_holds_error_text(text.replace(ERROR_LEFT_OUT, "bad value 'patient 17'"))
+        assert _page_holds_error_text(text.replace(f"KeyError; {SEE_THE_LOG}", "patient 17"))
         fairness_section = _section(text, "6. Fairness")
         assert "model_a" in fairness_section
         assert "model_b" in fairness_section

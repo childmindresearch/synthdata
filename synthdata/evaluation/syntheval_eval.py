@@ -11,7 +11,6 @@ import random
 import re
 import socket
 import time
-import traceback
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -580,8 +579,7 @@ def _model_worker(
                 "failed_at": time.time(),
                 "elapsed_seconds": time.time() - start,
                 "exception_type": type(exc).__name__,
-                "exception": str(exc),
-                "traceback": traceback.format_exc(),
+                # Its text and traceback can quote a value: compute.run_per_model logs them.
                 "shape": list(synthetic_frame.shape),
                 "plots_completed": False,
             },
