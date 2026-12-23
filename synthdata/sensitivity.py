@@ -287,7 +287,7 @@ RULES: tuple[Rule, ...] = (
         "data",
         "scratch/*",
         REAL_ROWS,
-        "Scratch copy of the train rows for a separate-environment generator",
+        "Temporary files of a run, which can hold train rows",
     ),
     Rule("data", "*", REAL_ROWS, "Real rows: source cache, splits, imputed data"),
     # -- imputation reports ---------------------------------------------------
@@ -500,6 +500,12 @@ RULES: tuple[Rule, ...] = (
         export=False,
     ),
     Rule("evaluation", "syntheval_preset.json", AGGREGATE, "The SynthEval metrics that ran"),
+    # One per class of a 3+ class target, or one for binary_target: the same
+    # fixed metric settings (syntheval_eval.build_binary_preset), nothing from the data.
+    *(
+        Rule("evaluation", name, AGGREGATE, "The two-class SynthEval metrics that ran")
+        for name in ("syntheval_ovr_*_preset.json", "syntheval_binary_target_preset.json")
+    ),
     Rule("evaluation", "*.lock", NO_DATA, "Lock file", export=False),
     Rule(
         "evaluation",

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.integration.conftest import THREAD_LIMITS, new_run
+from tests.integration.conftest import new_run, stage_env
 
 pytestmark = pytest.mark.integration
 
@@ -31,7 +31,7 @@ def test_detached_run_finishes_in_its_own_session_and_logs(tmp_path_factory):
             "--no-plot",
         ],
         cwd=run.cwd,
-        env={**os.environ, **THREAD_LIMITS, "MPLBACKEND": "Agg"},
+        env=stage_env(run.root),
         capture_output=True,
         text=True,
         timeout=60,

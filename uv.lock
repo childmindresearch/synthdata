@@ -4719,7 +4719,7 @@ provides-extras = ["testing", "goggle", "all"]
 
 [[package]]
 name = "synthdata"
-version = "0.55.2"
+version = "0.56.0"
 source = { editable = "." }
 dependencies = [
     { name = "adjusttext" },

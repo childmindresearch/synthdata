@@ -485,7 +485,7 @@ CDTD ([Mueller, Gruber & Fok, ICLR 2025](https://arxiv.org/abs/2312.10431)) is a
 uv sync --project envs/cdtd            # optional: downloads Python 3.13 and its own PyTorch
 ```
 
-Both generators run as a separate process, which reads the training rows from a file. That copy is written to `scratch/` under the dataset's data folder (next to the splits, not in the system temp folder) and removed when the fit ends, so the data folder must be writable. The Desbordante step of `synthdata-profile` and `synthdata-dependencies` does the same. A run that is killed outright cannot remove it, so the next fit removes what dead runs on the same machine left there and logs a warning; a leftover from another machine is reported and left for you to remove.
+Both generators run as a separate process, which reads the training rows from a file. That copy is written to `scratch/` under the dataset's data folder (next to the splits, not in the system temp folder) and removed when the fit ends, so the data folder must be writable. The files that the generator's own libraries write go to the same place (see [Where temporary files go](#where-temporary-files-go)). The Desbordante step of `synthdata-profile` and `synthdata-dependencies` does the same. A run that is killed outright cannot remove it, so the next fit removes what dead runs on the same machine left there and logs a warning; a leftover from another machine is reported and left for you to remove.
 
 You do not have to run these yourself. Whenever the generate stage is selected, `synthdata-run` checks every enabled generator that has its own environment before any stage starts, and stops at once with the reason if one fails:
 
@@ -942,6 +942,7 @@ Outputs are organized by dataset version, then experiment. Everything one experi
 
 ```
 data/<name>/data_v_<version>/            splits, split_report.csv, imputation_initial/, imputation_final/ (real rows)
+  scratch/                               temporary files of a run (can hold real rows; empty when none is going)
 output/<name>/                           output_dir in the config
   logs/                                  run logs and dashboards, one set per synthdata-run
   data_v_<version>/
@@ -972,6 +973,24 @@ The config names one folder, `output_dir` (for example `output/sim`). The keys `
 - A run with the same config, seed and machine reproduces the same data and metrics; the integration tests check this. GPU training can still differ slightly between machines or library versions.
 
 Use a fresh experiment id for new work, and do not edit a config between stages of the same experiment. Generation and evaluation refuse the edits that would mix results ([What a rerun checks](#what-a-rerun-checks)); edits to evaluation settings are not checked, so a second evaluation with other metric settings replaces the first as the experiment's current result. The first is not lost (next section).
+
+### Where temporary files go
+
+Many libraries write temporary files or caches without saying so, and some of those hold real rows. By default they would land in the system temp folder (`/tmp`), in shared memory (`/dev/shm`) or in your home folder, outside the data folder's access rules. Every command therefore sends them to `data/<name>/data_v_<version>/scratch/` before it reads the first row, in a folder only your user can open, and removes that folder when it ends. This needs no setting, and it overrides `TMPDIR`. The data folder must be writable and have room for these files; if it is not writable, the command stops.
+
+A run that is killed (out of memory, a cluster time limit, `kill`) cannot clean up. What it leaves stays inside `scratch/`, and the next command that works on the same data removes it and logs a warning. If you will not run anything on that data again, delete `scratch/` yourself once no run is using it.
+
+What is still written elsewhere holds no data: compiled code and font lists in `~/.cache`, downloaded model weights, named semaphores in `/dev/shm`, and, only when the data folder is on a network drive, the table that shares out the GPUs (model names, process numbers and memory sizes), because network drives do not lock files reliably.
+
+**Runs made before v0.56.0 did leave real rows outside.** Look for them on every machine and account that ran the pipeline on sensitive data, and delete them once no run is going:
+
+```bash
+ls -d ~/.cache/huggingface/datasets/parquet/default-*          # TabularARGN: a copy of the train rows per fit, kept after every run
+# Only after a killed run:
+ls -d /tmp/mostlyai_* /tmp/synthdata-* /tmp/synthdata_* /tmp/joblib_memmapping_folder_* /dev/shm/joblib_memmapping_folder_*
+```
+
+The first folder can also hold tables that you loaded with Hugging Face `datasets` for other work. If `HF_HOME`, `HF_DATASETS_CACHE` or `TMPDIR` was set, look there instead. On a cluster, `/tmp` and `/dev/shm` are on the node that ran the job.
 
 ### What a rerun keeps
 
@@ -1051,7 +1070,7 @@ The output folders mix real rows, synthetic rows, tables that quote real values 
 
 | Tier | What such a file holds | How far it may travel |
 | --- | --- | --- |
-| `real-rows` | Real patient rows: the source cache, the splits, the imputed data, a generator's scratch copy | Never leaves the data environment. Treat it like the source data. |
+| `real-rows` | Real patient rows: the source cache, the splits, the imputed data, the temporary files in `scratch/` | Never leaves the data environment. Treat it like the source data. |
 | `synthetic-rows` | Synthetic rows | `released/<model>.csv` is the release candidate, after you have read the privacy section of the report. The other synthetic CSVs (imputed, as scored) stay with the project team. |
 | `real-detail` | No rows, but a real value, the name of a level that few rows hold, an exact count that can be small, or one column's real distribution: the data and generation plots, the log-disparity pages, `split_report.csv`, `missing_blocks.csv`, `data_readiness_levels.csv`, the imputation reports, `released/*_recorded_values.csv` (exact shares of rows with a value), `optuna_studies.db` and the run log (both can hold error text that quotes a value; an `aggregate` file gives only an error's type) | Stays, unless a person has reviewed that file. |
 | `aggregate` | Model-level metrics, column names and what you typed into the config (including the rules in `evaluation.dependency_rules`): the metric tables, `report.md` as text, the model cards, the metric overview figures, `data_readiness.csv`, `missing_blocks_summary.csv` | Collaborators outside the data environment. Not public: these files name the dataset's columns. |

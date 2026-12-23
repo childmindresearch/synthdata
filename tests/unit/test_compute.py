@@ -2,6 +2,7 @@
 
 import io
 import os
+import pickle
 
 import pytest
 
@@ -251,3 +252,19 @@ def test_logged_usage_writes_a_line_the_dashboard_reads(caplog):
     (phase,) = parsed["phase_usage"]
     assert (phase["task"], phase["worker"]) == ("generation: ctgan__rep2", "generation: ctgan")
     assert phase["usage"]["ram_gib"] > 0
+
+
+def test_a_result_that_shows_up_late_is_still_read(tmp_path, monkeypatch):
+    """The result file can be on a network drive, which shows new files with a delay."""
+    path = tmp_path / "0.pkl"
+    naps = []
+
+    def nap(seconds):
+        naps.append(seconds)
+        path.write_bytes(pickle.dumps({"result": 1}))
+
+    monkeypatch.setattr(compute.time, "sleep", nap)
+    with pytest.raises(FileNotFoundError):  # a killed worker is not waited for
+        compute._read_outcome(str(path), -9)
+    assert compute._read_outcome(str(path), 0) == {"result": 1}
+    assert len(naps) == 1
