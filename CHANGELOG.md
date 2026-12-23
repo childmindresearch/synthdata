@@ -6,7 +6,11 @@ Each entry says what a user sees change, which config keys or output files are n
 
 ## 0.59.2 (2026-12-23)
 
-A clear message for an imputer that cannot run. No result, config key or output file changes, and no new experiment id or golden re-record is needed.
+CDTD uses the GPU on machines with drivers for CUDA 12.8, and an imputer that cannot run says so. No config key or output file changes, and no new experiment id or golden re-record is needed.
+
+### Changed
+
+- **CDTD's environment has a PyTorch for CUDA 12.8 on Linux x86_64** (2.11.0 instead of 2.14.1, which needs a driver for CUDA 13). With an older driver CDTD used to train on the CPU, for hours instead of minutes. The next run that includes CDTD downloads the new version; with `compute.sync_envs: false`, run `synthdata-setup --models cdtd` first. On the CPU the rows are the same as before. On a GPU they never repeated exactly (below), and training takes as long as before.
 
 ### Fixed
 

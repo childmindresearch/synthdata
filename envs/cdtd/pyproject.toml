@@ -28,12 +28,23 @@ dependencies = [
 package = false
 
 # PyPI's torch is CPU-only on Windows; take the CUDA 13.0 build there.
+# PyPI's Linux torch is a CUDA 13 build, which needs an NVIDIA driver for
+# CUDA 13; with an older one CDTD finds no GPU and trains on the CPU, for hours.
+# Take the CUDA 12.8 build on Linux x86_64 instead (as envs/tabularargn does).
+# It runs on drivers for CUDA 12.8 or newer and has Blackwell (sm_120) kernels.
+# That index stops at torch 2.11, which is within CDTD's torch>=2.9.1.
 [tool.uv.sources]
 torch = [
     { index = "pytorch-cu130", marker = "sys_platform == 'win32'" },
+    { index = "pytorch-cu128", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
 ]
 
 [[tool.uv.index]]
 name = "pytorch-cu130"
 url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
 explicit = true
