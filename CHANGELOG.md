@@ -4,6 +4,18 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.59.1 (2026-12-23)
+
+Rare cases around the training limit of 0.57.0, and DDPM on the CPU of a machine with a GPU. No metric value, score, rank or config key changes, and no new experiment id or golden re-record is needed.
+
+### Fixed
+
+- **A model whose library failed to load once blocked later reruns.** After the installation was repaired, the experiment stopped with `StaleOutputsError`, for every model. Its limit is now recorded as unknown, with a warning, and the other models go on. The model itself gets no new datasets in such a run, also when its library loads later on, because they were not checked against the earlier ones; the next run makes them. An experiment that an earlier version already recorded this way still needs a new id.
+- **A tuned model could go missing without a word**: with best params of your own (`generation.hpo.best_params_path`) that hold nothing but a training length above the limit, it was left out as if no trial had passed the screens. It is fitted again, at the limit.
+- **A model card could give the limited training length for a tuned dataset made before there was a limit.** Such a dataset is reused as it is. The card now gives the length from the best params and says that fits since 0.57.0 are held to the limit.
+- **DDPM stopped with `device: cpu` on a machine that has a GPU**, because part of its network used the GPU all the same. Runs on the GPU, and on machines without one, were not affected and give the same rows.
+- `tests/integration/test_dp_generators.py` still looked for the Bayesian network that 0.57.0 removed. CI does not run it, so only `scripts/scheduled_tests.sh` failed.
+
 ## 0.59.0 (2026-12-23)
 
 Models are chosen in one list and set themselves up. Results do not change: every remaining model gets the same data, settings and seeds as before, existing experiment ids stay valid, and the golden references need no re-recording for this release. Existing configs keep working, unless they turn on TabPFGen, which is removed.

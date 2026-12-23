@@ -955,7 +955,23 @@ def test_a_plugin_that_does_not_load_is_left_to_its_own_fit(make_config, mocker)
     mocker.patch(
         "synthdata.generation.synthcity_backend.get_plugin_class", side_effect=ValueError("no")
     )
-    assert record.unit_settings(cfg, "tvae")["model"] == {
-        "family": "synthcity",
-        "epoch_range": None,
-    }
+    assert record.unit_settings(cfg, "tvae")["model"]["untuned_length"] is None
+
+
+@pytest.mark.parametrize(
+    ("before", "now", "stale"),
+    [
+        ({}, {"untuned_length": {"n_iter": 500}}, True),  # sets from before the limit
+        ({}, {"untuned_length": None}, False),
+        ({"untuned_length": {"n_iter": 500}}, {"untuned_length": None}, False),
+        ({"untuned_length": None}, {"untuned_length": {"n_iter": 500}}, False),
+        ({"untuned_length": None}, {}, False),
+    ],
+)
+def test_an_unknown_training_limit_stops_nothing_and_forgets_nothing(before, now, stale):
+    stored = record._settle_unknown_length(before, now)
+    assert bool(record._differences("tvae.model", stored, now)) == stale
+    if before and before["untuned_length"]:
+        assert now == before
+    if before == {} and not stale:
+        assert now == {}  # still told apart from a set made with the limit

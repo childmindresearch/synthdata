@@ -23,6 +23,7 @@ from synthdata.generation.hpo import (
     score_candidate,
     trial_seed,
 )
+from synthdata.generation.record import require_known_length
 from synthdata.utils import get_logger, load_json, save_json
 
 logger = get_logger(__name__)
@@ -646,9 +647,14 @@ class SynthcityGenerator(Generator):
         if unit in LENGTH_PARAMS or not (listed or unit in EPOCH_RANGE_DEFAULTS):
             try:
                 capped = untuned_params(unit, hpo)
-            except Exception:  # noqa: BLE001 - a plugin that does not load fails in its own fit
-                capped = {}
-            if capped or listed:
+            except Exception as exc:  # noqa: BLE001 - it fails again, and is reported, in its own fit
+                logger.warning(
+                    "[%s] its training limit is unknown: the plugin did not load (%s)",
+                    unit,
+                    type(exc).__name__,
+                )
+                capped = None
+            if capped or capped is None or listed:
                 model["untuned_length"] = capped
         return model
 
@@ -677,19 +683,23 @@ class SynthcityGenerator(Generator):
         dataset, hpo = ctx.dataset, ctx.gen_cfg.hpo
 
         def fits(params, kind):
-            return lambda seed, count: fit_generate(
-                name,
-                params(),
-                train_loader,
-                count,
-                seed,
-                workspace=ctx.workspace,
-                device=ctx.device,
-                classification=dataset.target_is_categorical,
-                class_prior=ctx.class_prior,
-                discrete_columns=dataset.all_categorical_columns,
-                kind=kind,
-            )
+            def fit(seed, count):
+                require_known_length(ctx.output_dir, name)
+                return fit_generate(
+                    name,
+                    params(),
+                    train_loader,
+                    count,
+                    seed,
+                    workspace=ctx.workspace,
+                    device=ctx.device,
+                    classification=dataset.target_is_categorical,
+                    class_prior=ctx.class_prior,
+                    discrete_columns=dataset.all_categorical_columns,
+                    kind=kind,
+                )
+
+            return fit
 
         _plan_work(name, ctx.gen_cfg)
         # The untuned fits take about as long as the tuned ones will (same
@@ -707,6 +717,7 @@ class SynthcityGenerator(Generator):
         with ctx.skip_on_failure(f"{name}_hpo"):
             if not ctx.search_is_cached(self.section, name):
                 assert ctx.hpo_eval_fn is not None  # synthcity models read imputed data
+                require_known_length(ctx.output_dir, name)
                 objective = build_synthcity_objective(
                     name,
                     search_loader,
@@ -736,7 +747,7 @@ class SynthcityGenerator(Generator):
             # No feasible trial ({}): fit the untuned model's params, so the
             # fallback keeps the capped training length instead of the
             # library default (RTVAE diverged at 1000 epochs on LORIS).
-            tuned = cap_length(name, dict(ctx.best_params.get(self.section, name)), hpo)
+            tuned = dict(ctx.best_params.get(self.section, name))
             params = tuned or untuned_params(name, hpo)
 
             # Decided before the training-length override below: with it
@@ -746,6 +757,10 @@ class SynthcityGenerator(Generator):
             if not tuned or params == untuned_params(name, hpo):
                 ctx.skip_untuned_repeat(name)
                 return
+            # After that decision: params from a file that only the limit
+            # makes equal to the untuned ones are fitted all the same,
+            # because evaluation knows a fallback by its empty entry.
+            params = cap_length(name, params, hpo)
 
             override = hpo.final_n_iter_override
             if override and plugin_accepts(name, "n_iter"):
