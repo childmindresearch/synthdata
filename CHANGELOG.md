@@ -25,6 +25,24 @@ Models are chosen in one list and set themselves up. Results do not change: ever
 
 - **TabPFGen** (`generation.tabpfgen`). It was off in every shipped config because its output is near-copies of training rows (docs/verification.md). A section that is switched off is ignored; one that is switched on stops the run at start-up. Finished experiments that hold it stay readable.
 
+## 0.58.0 (2026-12-23)
+
+The privacy score ranks inference risk with a stronger attacker. **Privacy scores and overall ranks change for every run that uses the default `evaluation.primary_metrics`.** The synthetic data does not change, so no new experiment id is needed: evaluate the experiment again, and do not compare its privacy score or overall rank with those of earlier versions. The golden references are re-recorded.
+
+### Added
+
+- **`anonymeter_inference_full_record_risk`**: how much more often an attacker who knows every column of a person except one sensitive column guesses that column for training rows than for unseen ones (worst sensitive column). It needs `sensitive_columns` but no quasi-identifiers, and attacks every available row whatever `n_attacks` says. `privacy_attacks.csv`, the report and the model cards gain its rows (attack `inference_full_record`).
+
+### Changed
+
+- **It replaces `anonymeter_inference_risk` in the default primary metrics and in the shipped configs.** That attacker knows only the quasi-identifiers. When many people share the same values, even a copy of the training data scores near 0, so the metric had no scale and dropped out of the ranking. It is still computed and reported. A config that names it in `evaluation.primary_metrics` runs as before; to get the new ranking, replace the name.
+- The README, the report, the metrics guide and the manual explain the two inference attacks.
+
+### Fixed
+
+- **`baseline_rate` and `reliable` of the inference attacks in `privacy_attacks.csv`.** Anonymeter mismatches its random guesses with the targets, so the baseline was far too low and `reliable` was always true. Expect `reliable: false` where one value of a sensitive column is very common. The report no longer warns about an inference attack that does no better than such guesses. The risks do not use this rate and do not change.
+- **Inference risk of a numeric sensitive column with negative values.** Anonymeter counted every negative guess as correct, so even a copy of the training data scored near 0. Negative values now follow the same 5% rule as positive ones. `anonymeter_inference_risk` changes only for data with such a column.
+
 ## 0.57.0 (2026-12-23)
 
 The config now sets the limit on every model's training length, tuned or not; the Bayesian network is gone; DDPM takes any category codes. **Remove `bayesian_network` from `generation.synthcity.names`**, or the run stops at start-up. **Untuned CTGAN, TVAE, RTVAE and ARF change unless `generation.hpo.epoch_ranges` lists them**, and so can their tuned versions, because the first trial of their search changes. An experiment that holds one of those needs a new experiment id: a rerun stops with `StaleOutputsError`, which names the models. The other models give the same numbers. The golden references are re-recorded, because the fixture's Bayesian network is replaced by ARF.

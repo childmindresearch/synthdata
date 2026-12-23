@@ -552,7 +552,13 @@ class TestRunPrivacyEvaluation:
         )
         assert set(result["scores"]) == {"copy", "fresh"}
         attacks = result["attacks"]
-        assert set(attacks["attack"]) == {"singling_out", "linkability", "inference"}
+        # inference_full_record was added on purpose in 0.58.0 (docs/verification.md).
+        assert set(attacks["attack"]) == {
+            "singling_out",
+            "linkability",
+            "inference",
+            "inference_full_record",
+        }
         assert set(attacks.loc[attacks["attack"] == "inference", "secret"]) == {
             "diagnosis",
             "income",

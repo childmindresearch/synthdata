@@ -1197,9 +1197,10 @@ SINGLING_OUT_MODES = ("multivariate", "univariate")
 @dataclasses.dataclass
 class AnonymeterConfig:
     """Anonymeter attacks (Giomi et al., PoPETs 2023), each scored as attack
-    success above a baseline attack, with the test split as the control set."""
+    success above that of the same attack on the test split, the control set."""
 
-    #: Attack targets per attack (capped at the control-set size).
+    #: Attack targets per attack (capped at the control-set size). The
+    #: whole-record inference attack ignores it and attacks every target.
     n_attacks: int = 500
     #: "multivariate" (predicates over several columns; realistic for wide
     #: data) or "univariate" (one column at a time).
@@ -1333,7 +1334,8 @@ EVALUATION_BASELINES = ("train_copy", "marginals")
 #: Default ``evaluation.primary_metrics``: the mixed-type correlation
 #: difference against the holdout (fidelity), holdout TSTR macro AUPRC
 #: (utility), the holdout distance
-#: membership attack and Anonymeter linkability and inference (privacy),
+#: membership attack, Anonymeter linkability and Anonymeter inference by an
+#: attacker who knows the whole record but the secret (privacy),
 #: and the holdout demographic parity gap error (fairness). Reasons in
 #: docs/verification.md ("Primary metric set").
 DEFAULT_PRIMARY_METRICS = (
@@ -1341,7 +1343,7 @@ DEFAULT_PRIMARY_METRICS = (
     "corr_mat_diff_holdout",
     "distance_mia_auc",
     "anonymeter_linkability_risk",
-    "anonymeter_inference_risk",
+    "anonymeter_inference_full_record_risk",
     "demographic_parity_gap_error",
 )
 
