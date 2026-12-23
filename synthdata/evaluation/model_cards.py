@@ -435,7 +435,9 @@ def _privacy(attacks: pd.DataFrame | None, model: str) -> list:
         return ["No Anonymeter attack for this model."]
     return [
         "Anonymeter risk per attack (0 = the attacker does no better than on unseen "
-        "patients), mean over replicates; intervals in `privacy_attacks.csv`.",
+        "patients), mean over replicates; intervals in `privacy_attacks.csv`. The "
+        "`inference_full_record` attacker knows every column but the one in brackets, a "
+        "worst case.",
         "",
         *lines,
     ]
