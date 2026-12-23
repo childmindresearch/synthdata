@@ -4,6 +4,7 @@ Both variants operate on the *imputed* train split (unlike TabPFN, TabPFGen's
 SGLD sampler needs fully-observed numeric inputs).
 """
 
+import inspect
 from collections.abc import Callable
 
 import numpy as np
@@ -21,6 +22,37 @@ logger = get_logger(__name__)
 
 #: SGLD steps searched per trial, as (low, high, step); hpo.epoch_ranges overrides it.
 SGLD_STEP_RANGE = (100, 2000, 100)
+
+#: Settings of the untuned "custom" variant when the config gives none.
+CUSTOM_DEFAULTS = {"n_sgld_steps": 1000, "sgld_noise_scale": 0.1}
+
+
+def sgld_range(variant: str, hpo_cfg) -> tuple[int, int, int]:
+    """SGLD steps ``(low, high, step)`` that ``variant`` ("tabpfgen_...") may use, tuned or not."""
+    low, high, step = hpo_cfg.epoch_ranges.get(variant, SGLD_STEP_RANGE)
+    return low, high, step
+
+
+def capped_params(params: dict | None, variant: str, hpo_cfg) -> dict:
+    """``params`` of a fit of ``variant``, its SGLD steps held to a range the config sets.
+
+    Without an ``hpo.epoch_ranges`` entry they are left alone: the library
+    default (1000) is under the searched top, and a longer training can only
+    come from the config itself (``tabpfgen.standard_params``).
+    """
+    params = params or {}
+    default = inspect.signature(TabPFGen.__init__).parameters["n_sgld_steps"].default
+    steps, top = params.get("n_sgld_steps", default), sgld_range(variant, hpo_cfg)[1]
+    if variant not in hpo_cfg.epoch_ranges or steps <= top:
+        return params
+    logger.warning(
+        "[%s] %s SGLD steps are above the %s that generation.hpo.epoch_ranges allows; using %s",
+        variant,
+        steps,
+        top,
+        top,
+    )
+    return {**params, "n_sgld_steps": top}
 
 
 class TabPFGenSGLDLabels(TabPFGen):
@@ -171,9 +203,7 @@ def generate_tabpfgen_custom(
     n_per_class_needed = int(np.ceil(n_samples * train_proportions.max()))
     n_to_generate = n_per_class_needed * n_classes
 
-    generator = TabPFGenSGLDLabels(
-        **(sgld_params or {"n_sgld_steps": 1000, "sgld_noise_scale": 0.1})
-    )
+    generator = TabPFGenSGLDLabels(**(sgld_params or CUSTOM_DEFAULTS))
     x_synth_all, y_synth_all = generator.generate_classification(
         x_train, y_train, n_samples=n_to_generate, balance_classes=True
     )

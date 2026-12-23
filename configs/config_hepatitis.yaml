@@ -62,7 +62,7 @@ generation:
 
   synthcity:
     enabled: true
-    names: [ctgan, tvae, adsgan, bayesian_network, rtvae, arf]
+    names: [ctgan, tvae, adsgan, rtvae, arf]
 
   tabpfn:
     enabled: true

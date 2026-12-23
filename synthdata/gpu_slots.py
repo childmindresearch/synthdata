@@ -86,8 +86,8 @@ PRIOR_SECONDS_PER_EPOCH = {
 }
 _DEFAULT_PRIOR = 15.0
 
-#: Models that train on the GPU and so take a slot. Others (ARF, Bayesian
-#: network, marginals) accept a ``device`` but train on the CPU, so they
+#: Models that train on the GPU and so take a slot. Others (ARF,
+#: marginals) accept a ``device`` but train on the CPU, so they
 #: never wait for a slot.
 GPU_MODELS = frozenset(PRIOR_SECONDS_PER_EPOCH)
 

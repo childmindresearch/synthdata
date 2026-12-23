@@ -271,6 +271,9 @@ def test_pruner_off_and_removed_cap_keys():
         _validate_hpo(HPOConfig(pruner="hyperband"))
     with pytest.raises(ValueError, match="epoch_ranges"):
         _validate_hpo(HPOConfig(epoch_ranges={"ctgan": [100, 10, 10]}))
+    # The search would stop at 125 epochs and the untuned model at 140.
+    with pytest.raises(ValueError, match="use 125 or 150"):
+        _validate_hpo(HPOConfig(epoch_ranges={"ctgan": [25, 140, 25]}))
     with pytest.raises(ValueError, match="n_trials_per_model"):
         _validate_hpo(HPOConfig(n_trials_per_model={"ctgan": -1}))
     with pytest.raises(ValueError, match="epoch_ranges"):

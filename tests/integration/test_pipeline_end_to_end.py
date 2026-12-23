@@ -31,7 +31,7 @@ FEATURES = ["AGE", "SEX", "SITE", "SMOKER", "BMI", "LAB_A", "LAB_B", "SEVERITY",
 COLUMNS = [*FEATURES, "target"]
 CATEGORICAL = ["SEX", "SITE", "SMOKER", "SEVERITY", "DIAGNOSIS", "target"]
 NUMERIC = ["AGE", "BMI", "LAB_A", "LAB_B"]
-HPO_MODELS = ["bayesian_network", "ctgan"]
+HPO_MODELS = ["arf", "ctgan"]
 MODELS = sorted([*HPO_MODELS, *(f"{m}_hpo" for m in HPO_MODELS)])
 #: Dataset names: one replicate each (``<model>__rep1``).
 DATASETS = [f"{m}__rep1" for m in MODELS]
@@ -286,7 +286,10 @@ def test_hpo_studies_ran_and_recorded_best_params(pipeline_run):
         assert len(refit) == min(2, len(feasible)), model
         assert all(len(values) == 2 for values in refit.values()), model
         chosen = max(refit, key=lambda number: sum(refit[number]))
-        assert study.trials[int(chosen)].params == best["synthcity"][model], model
+        # Held hyperparameters (ARF's delta and early_stop) are not trial params.
+        winner = study.trials[int(chosen)]
+        fitted_with = winner.params | winner.user_attrs.get("held_params", {})
+        assert fitted_with == best["synthcity"][model], model
 
 
 def _hpo_studies(run, models=HPO_MODELS):

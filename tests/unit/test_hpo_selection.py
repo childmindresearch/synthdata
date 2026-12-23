@@ -353,6 +353,8 @@ def test_warm_start_takes_the_top_feasible_trials_of_the_same_study(tmp_path):
     cfg = _hpo(warm_start={"storage": str(tmp_path / "earlier.db"), "top_k": 2})
     assert warm_start_params(cfg, "hpo_tvae") == [{"x": 2}, {"x": 4}]
     assert warm_start_params(cfg, "hpo_ctgan") == []
+    # An earlier search may have trained longer than this run's limit.
+    assert warm_start_params(cfg, "hpo_tvae", {"x": 3}) == [{"x": 2}, {"x": 3}]
 
 
 # --- protected groups and fidelity -------------------------------------------
