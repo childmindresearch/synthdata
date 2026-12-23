@@ -4,6 +4,14 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.58.1 (2026-12-23)
+
+Documentation only. No code, config key, output file or result changes, so no new experiment id or golden re-record is needed.
+
+### Changed
+
+- **The README is shorter and written in a more formal register**, with a list of references. The development commands and repository layout moved to `docs/development.md`.
+
 ## 0.58.0 (2026-12-23)
 
 The privacy score ranks inference risk with a stronger attacker. **Privacy scores and overall ranks change for every run that uses the default `evaluation.primary_metrics`.** The synthetic data does not change, so no new experiment id is needed: evaluate the experiment again, and do not compare its privacy score or overall rank with those of earlier versions. The golden references are re-recorded.
