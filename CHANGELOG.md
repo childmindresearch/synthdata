@@ -25,6 +25,14 @@ Models are chosen in one list and set themselves up. Results do not change: ever
 
 - **TabPFGen** (`generation.tabpfgen`). It was off in every shipped config because its output is near-copies of training rows (docs/verification.md). A section that is switched off is ignored; one that is switched on stops the run at start-up. Finished experiments that hold it stay readable.
 
+## 0.58.1 (2026-12-23)
+
+Documentation only. No code, config key, output file or result changes, so no new experiment id or golden re-record is needed.
+
+### Changed
+
+- **The README is shorter and written in a more formal register**, with a list of references. The development commands and repository layout moved to `docs/development.md`.
+
 ## 0.58.0 (2026-12-23)
 
 The privacy score ranks inference risk with a stronger attacker. **Privacy scores and overall ranks change for every run that uses the default `evaluation.primary_metrics`.** The synthetic data does not change, so no new experiment id is needed: evaluate the experiment again, and do not compare its privacy score or overall rank with those of earlier versions. The golden references are re-recorded.
