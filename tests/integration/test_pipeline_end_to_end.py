@@ -1,10 +1,7 @@
 """End-to-end checks on one real impute → generate → evaluate → plot run.
 
 Every assertion here reads artifacts the real CLIs wrote for the committed
-clinic fixture (see ``fixtures/make_fixture.py``). Tests marked
-``xfail(strict=True)`` pin a known validity bug in the current pipeline: they
-fail today, and the strict marker makes the suite go red the moment the bug
-is fixed so the marker gets removed and the check starts guarding the fix.
+clinic fixture (see ``fixtures/make_fixture.py``).
 """
 
 from __future__ import annotations

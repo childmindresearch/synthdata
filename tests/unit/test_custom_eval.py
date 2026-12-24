@@ -8,9 +8,9 @@ from synthdata.config import FrameworkSelectionConfig, LogDisparityConfig
 from synthdata.evaluation.custom_eval import (
     build_log_disparity_summary_table,
     build_tstr_table,
+    dataset_tstr_scores,
     run_log_disparity_evaluation,
     run_tstr_evaluation,
-    tstr_and_tsts_scores,
 )
 
 pytestmark = pytest.mark.unit
@@ -193,9 +193,9 @@ class TestRunTstrEvaluation:
     def test_tsts_splits_a_synthetic_set_missing_a_class(self, tstr_dataset):
         real = tstr_dataset.train_imputed_df
         lone = pd.concat([real[real["target"] != 2], real[real["target"] == 2].head(1)])
-        tstr, tsts = tstr_and_tsts_scores(
+        tsts = dataset_tstr_scores(
             lone, tstr_dataset.test_imputed_df, "target", [], [0, 1, 2], [0]
-        )
+        ).tsts
         assert tsts is not None
         assert tsts.per_class_f1["2"] == 0
 
@@ -237,8 +237,8 @@ class TestTstsPatientSplit:
     def test_patient_split_removes_the_recognition_signal(self):
         frame, ids = self._encounters(300, 4, 1)
         test = frame.head(30)  # TSTR is not under test here
-        _, by_row = tstr_and_tsts_scores(frame, test, "target", [], [0, 1, 2], [0])
-        _, by_patient = tstr_and_tsts_scores(frame, test, "target", [], [0, 1, 2], [0], ids)
+        by_row = dataset_tstr_scores(frame, test, "target", [], [0, 1, 2], [0]).tsts
+        by_patient = dataset_tstr_scores(frame, test, "target", [], [0, 1, 2], [0], ids).tsts
         assert by_row.balanced_accuracy > 0.7  # recognises patients seen in fit
         assert by_patient.balanced_accuracy == pytest.approx(1 / 3, abs=0.1)
 
@@ -270,11 +270,12 @@ class TestTstsNeverCostsTstr:
         import numpy as np
 
         synthetic, test = self._frames()
-        clean = tstr_and_tsts_scores(synthetic, test, "target", [], [0.0, 1.0], [0])
+        clean = dataset_tstr_scores(synthetic, test, "target", [], [0.0, 1.0], [0])
         holed = synthetic.copy()
         holed.loc[0, "target"] = np.nan
-        tstr, tsts = tstr_and_tsts_scores(holed, test, "target", [], [0.0, 1.0], [0])
-        assert tstr.macro_auprc == pytest.approx(clean[0].macro_auprc, abs=0.02)
+        scores = dataset_tstr_scores(holed, test, "target", [], [0.0, 1.0], [0])
+        tstr, tsts = scores.tstr, scores.tsts
+        assert tstr.macro_auprc == pytest.approx(clean.tstr.macro_auprc, abs=0.02)
         assert tsts is not None
 
     def test_a_failing_tsts_fit_is_logged_and_tstr_returned(self, monkeypatch, caplog):
@@ -287,7 +288,8 @@ class TestTstsNeverCostsTstr:
 
         monkeypatch.setattr(custom_eval, "_tsts_scores", boom)
         with caplog.at_level("WARNING"):
-            tstr, tsts = tstr_and_tsts_scores(synthetic, test, "target", [], [0.0, 1.0], [0])
+            scores = dataset_tstr_scores(synthetic, test, "target", [], [0.0, 1.0], [0])
+            tstr, tsts = scores.tstr, scores.tsts
         assert tsts is None
         assert tstr.macro_auprc > 0.9
         assert "TSTS could not be scored" in caplog.text
@@ -296,6 +298,7 @@ class TestTstsNeverCostsTstr:
         # Before, the score rows held one class and macro AUPRC came out as a perfect 1.
         synthetic, test = self._frames()
         collapsed = synthetic.assign(target=1.0)
-        tstr, tsts = tstr_and_tsts_scores(collapsed, test, "target", [], [0.0, 1.0], [0])
+        scores = dataset_tstr_scores(collapsed, test, "target", [], [0.0, 1.0], [0])
+        tstr, tsts = scores.tstr, scores.tsts
         assert tsts is None
         assert tstr.macro_auprc < 0.6

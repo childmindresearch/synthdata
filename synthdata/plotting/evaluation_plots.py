@@ -737,30 +737,6 @@ def metric_priority(metric_type: str, metric: str) -> int:
     return len(order)
 
 
-def metric_overview_table(combined: pd.DataFrame, metric: tuple) -> pd.DataFrame:
-    """Mean and 95% interval over seed replicates of one raw metric, per model.
-
-    Rows are base models (``"ctgan__rep2"`` counts as ``"ctgan"``); columns
-    ``mean``, ``ci_low``, ``ci_high`` and ``n`` (NaN interval for one seed).
-    """
-    from synthdata.evaluation.combine import mean_and_interval
-
-    values = pd.to_numeric(combined[metric], errors="coerce")
-    models = pd.Series(
-        [split_replicate_name(name)[0] for name in combined.index], index=combined.index
-    )
-    rows = {}
-    for model, names in models.groupby(models, sort=False).groups.items():
-        mean, low, high = mean_and_interval(values[names], 0.95)
-        rows[model] = {
-            "mean": mean,
-            "ci_low": low,
-            "ci_high": high,
-            "n": values[names].notna().sum(),
-        }
-    return pd.DataFrame.from_dict(rows, orient="index")
-
-
 def _is_unranked(directions: pd.DataFrame | None, key: tuple) -> bool:
     return directions is not None and directions["direction"].get(key) == "unranked"
 

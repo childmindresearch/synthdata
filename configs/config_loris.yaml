@@ -228,7 +228,7 @@ evaluation:
   # Does a panel of predictive models rank on each synthetic dataset as on
   # real data? Reported, not ranked. ceiling_resamples: times the panel is
   # fitted again on real rows, resampled and re-split (the real-against-real
-  # ceiling). tabpfn: add TabPFN to the panel (optional install, GPU).
+  # ceiling). tabpfn: add TabPFN to the panel (needs a GPU on more than about 1,000 rows).
   # feature_importance: also compare which features the panel's models rely
   # on (permutation importance on the holdout) with halves of the real rows.
   # importance_splits: times the real rows are halved; importance_repeats:

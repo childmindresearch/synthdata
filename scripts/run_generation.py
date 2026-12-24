@@ -8,7 +8,7 @@ to resume/extend a specific past one. `synthdata-evaluate`/`synthdata-plot`
 automatically pick up the most recent experiment unless told otherwise.
 
 Usage:
-    synthdata-generate --config configs/config.yaml [--plot] [--tag baseline] [--dataset-version v2]
+    synthdata-generate --config configs/config_hepatitis.yaml [--plot] [--tag baseline] [--dataset-version v2]
 
 Requires imputed data (run `synthdata-impute` first). Models that need an
 environment of their own get it installed on first use (see `synthdata-setup`).

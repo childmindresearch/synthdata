@@ -112,7 +112,7 @@ def panel(seed: int, tabpfn: bool = False) -> dict:
     take row weights. ``xgb_depth4`` has the settings of the pipeline's fixed
     TSTR classifier (:data:`synthdata.evaluation.tstr.XGB_PARAMS`).
     ``tabpfn`` adds TabPFN as a seventeenth model (:class:`TabPFNPanelModel`;
-    needs the optional install and, beyond about 1,000 rows, a GPU).
+    needs a GPU beyond about 1,000 rows).
     """
     from lightgbm import LGBMClassifier
     from sklearn.ensemble import (

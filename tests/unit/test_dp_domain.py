@@ -47,7 +47,13 @@ def test_schema_domain_reads_no_data(tmp_path):
     assert domain["sex"].levels == ["F", "M"] and domain["sex"].size == 2
     # An ordinal column holds the codes of its order after loading.
     assert domain["grade"].levels == [0, 1, 2] and domain["grade"].size == 4
-    assert dp_domain.sizes(domain) == {"age": 10, "score": 11, "sex": 2, "grade": 4, "target": 2}
+    assert {name: column.size for name, column in domain.items()} == {
+        "age": 10,
+        "score": 11,
+        "sex": 2,
+        "grade": 4,
+        "target": 2,
+    }
 
 
 def test_a_small_grid_of_recorded_values_gets_one_level_each(tmp_path):
@@ -102,7 +108,9 @@ def test_encoding_is_row_by_row(tmp_path):
     part = dp_domain.encode(frame.iloc[10:20], domain)
 
     pd.testing.assert_frame_equal(whole.iloc[10:20], part)
-    assert (whole.max() < pd.Series(dp_domain.sizes(domain))).all() and (whole.min() >= 0).all()
+    assert (
+        whole.max() < pd.Series({name: column.size for name, column in domain.items()})
+    ).all() and (whole.min() >= 0).all()
 
 
 def test_values_outside_the_range_are_clipped_and_missing_has_its_own_code():

@@ -483,7 +483,7 @@ def test_a_csv_the_record_does_not_list_is_not_taken_for_cached_data(one_model, 
 
     assert fit.call_count == 2 and "has no entry for it" in caplog.text
     assert (result["tvae__rep1"]["age"] != -1.0).all()
-    assert record.recorded_sha256(_output(cfg), "tvae__rep1") is not None
+    assert "tvae__rep1" in record.read_record(_output(cfg))["datasets"]
 
 
 @pytest.mark.parametrize("legacy", [False, True], ids=["recorded folder", "adopted folder"])
@@ -570,7 +570,7 @@ def test_a_fit_is_recorded_before_its_shareable_copy_is_written(one_model, mocke
     )
     assert run_generation(cfg, dataset) == {}
     assert remask.call_count == 1 and fit.call_count == 1
-    assert record.recorded_sha256(_output(cfg), "ctgan__rep1") is not None
+    assert "ctgan__rep1" in record.read_record(_output(cfg))["datasets"]
 
     remask.side_effect = lambda df, *args: df
     assert list(run_generation(cfg, dataset)) == ["ctgan__rep1"]

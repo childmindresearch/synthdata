@@ -1,6 +1,6 @@
 [project]
 name = "synthdata"
-version = "0.59.2"
+version = "0.59.3"
 description = "Sandbox for synthetic data generation and evaluation"
 authors = [
     {name = "Alp Erkent", email = "alp.erkent@childmind.org"},
@@ -9,12 +9,10 @@ license = "MIT"
 readme = "README.md"
 requires-python = "==3.11.*"
 dependencies = [
-    "altair",
     "jupyter",
     "marimo",
     "numpy",
     "pandas",
-    "openpyxl",
     "pyarrow",
     "pyyaml",
     # Pinned: model and metric results depend on it.
@@ -72,8 +70,8 @@ tabpfn = []
 # categorical encoding OOMs. mamba-ssm/causal-conv1d are pinned to exact
 # versions confirmed to build+run against this repo's pinned torch
 # (2.7.1+cu128) without forcing a torch/CUDA upgrade -- do NOT let these
-# float to "latest" (see /memories/repo/refidiff-notes.md for why newer
-# releases force a disruptive torch 2.13/CUDA13 stack bump). These two
+# float to "latest": newer releases force a disruptive torch 2.13/CUDA13
+# stack bump. These two
 # packages compile CUDA extensions at install time and MUST be built against
 # the already-installed torch (see [tool.uv] no-build-isolation-package
 # below), not a fresh isolated build environment.
@@ -221,7 +219,6 @@ filterwarnings = [
 ]
 markers = [
     "unit: fast, pure-logic tests with no I/O or external dependencies",
-    "cache: tests exercising file/SQLite caching and resumability logic",
     "integration: multi-module orchestration tests; tests/integration runs the real CLIs end to end on a fixture",
     "slow: full-size training (every generator, TabPFN, GPU); not run in CI",
     "regression: golden run, compares the fixture's metrics to tests/integration/fixtures/golden; opt-in, not run in CI",

@@ -19,7 +19,6 @@ from synthdata.dependencies import (
     _as_text,
     condition_rows,
     fd_rows,
-    g3_error,
     load_rules,
     make_rule,
     numeric_redundancy,
@@ -63,10 +62,11 @@ def _skip(frame, seed=2):
 
 
 def test_g3_counts_rows_to_remove_and_treats_blanks_as_values():
+    rule = make_rule([["x", None]], ["y", None])
     frame = pd.DataFrame({"x": ["a", "a", "a", "b"], "y": [1, 1, 2, 3]})
-    assert g3_error(frame, ["x"], "y") == pytest.approx(0.25)
+    assert rule_error(frame, rule)[1] == pytest.approx(0.25)
     blanks = pd.DataFrame({"x": [np.nan, np.nan, "b"], "y": [1, 1, 2]})
-    assert g3_error(blanks, ["x"], "y") == 0
+    assert rule_error(blanks, rule)[1] == 0
 
 
 def _search(train, holdout, **options):

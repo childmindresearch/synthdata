@@ -139,28 +139,3 @@ def make_dataset(tmp_path, sample_mixed_df):
         )
 
     return _make_dataset
-
-
-@pytest.fixture
-def real_synth_pair():
-    """Small paired real/synthetic DataFrames with two protected columns and a
-    binary target, with deliberately shifted proportions in ``sex`` -- for
-    log_disparity/evaluation-combine tests.
-    """
-    rng = np.random.default_rng(42)
-    n = 40
-    real = pd.DataFrame(
-        {
-            "sex": rng.choice(["M", "F"], size=n, p=[0.5, 0.5]),
-            "age_group": rng.choice(["young", "old"], size=n, p=[0.6, 0.4]),
-            "outcome": rng.integers(0, 2, size=n),
-        }
-    )
-    synth = pd.DataFrame(
-        {
-            "sex": rng.choice(["M", "F"], size=n, p=[0.2, 0.8]),
-            "age_group": rng.choice(["young", "old"], size=n, p=[0.6, 0.4]),
-            "outcome": rng.integers(0, 2, size=n),
-        }
-    )
-    return real, synth

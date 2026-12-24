@@ -31,9 +31,6 @@ import numpy as np
 import pandas as pd
 
 from synthdata.config import EVALUATION_BASELINES
-from synthdata.utils import get_logger
-
-logger = get_logger(__name__)
 
 BASELINE_PREFIX = "baseline_"
 

@@ -1,4 +1,4 @@
-"""Shared low-level helpers: seeding, device selection, logging, simple CSV/JSON caching."""
+"""Shared low-level helpers: seeding, device selection, logging, archiving, provenance."""
 
 import contextlib
 import hashlib
@@ -9,9 +9,7 @@ import platform
 import random
 import subprocess
 import sys
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -294,39 +292,6 @@ def provenance() -> dict:
         "gpus": _gpus(),
         "env": {name: os.environ.get(name) for name in _PROVENANCE_ENV},
     }
-
-
-def cached_csv(
-    path: str | Path,
-    build_fn: Callable[[], pd.DataFrame],
-    use_cache: bool = True,
-    **read_csv_kwargs: Any,
-) -> pd.DataFrame:
-    """Load a DataFrame from ``path`` if it exists (and use_cache), else build+save it."""
-    p = Path(path)
-    if use_cache and p.exists():
-        return pd.read_csv(p, **read_csv_kwargs)
-    df = build_fn()
-    ensure_dir(p.parent)
-    df.to_csv(p, index=False)
-    return df
-
-
-def cached_json(
-    path: str | Path,
-    build_fn: Callable[[], dict],
-    use_cache: bool = True,
-) -> dict:
-    """Load a dict from a JSON file if it exists (and use_cache), else build+save it."""
-    p = Path(path)
-    if use_cache and p.exists():
-        with open(p) as f:
-            return json.load(f)
-    data = build_fn()
-    ensure_dir(p.parent)
-    with open(p, "w") as f:
-        json.dump(data, f, indent=2)
-    return data
 
 
 #: End of :func:`shareable_error`'s text, by which a stored one is recognised.

@@ -209,7 +209,6 @@ def _groups(names: list) -> dict:
 def _scores(
     values: np.ndarray,
     spec: PrimarySpec,
-    names: list,
     picks: dict,
     weights: dict,
 ) -> dict:
@@ -313,7 +312,7 @@ def point_scores(raw: pd.DataFrame, spec: PrimarySpec, weights: dict) -> dict:
         raise ValueError(f"primary metrics need both baselines; missing {missing}")
     values = anchor_input(raw, spec).to_numpy()[None]
     picks = {m: p[None, :] for m, p in groups.items()}
-    out = _scores(values, spec, names, picks, weights)
+    out = _scores(values, spec, picks, weights)
     anchored = pd.DataFrame(
         out["anchored"][0], index=names, columns=pd.MultiIndex.from_tuples(spec.columns)
     )
@@ -935,7 +934,7 @@ def bootstrap_draws(
             for start, values, _ in chunks:
                 values[:, i, k] = term_draws[start : start + len(values)]
     for _, values, picks in chunks:
-        out = _scores(values, spec, names, picks, weights)
+        out = _scores(values, spec, picks, weights)
         for dim in ("overall", *TYPES):
             if dim in out:
                 draws.setdefault(dim, []).append(out[dim])

@@ -2,7 +2,7 @@
 """CLI: load a dataset and fill its missing values with ``imputation.method``.
 
 Usage:
-    synthdata-impute --config configs/config.yaml [--plot] [--dataset-version v2]
+    synthdata-impute --config configs/config_hepatitis.yaml [--plot] [--dataset-version v2]
 """
 
 import argparse

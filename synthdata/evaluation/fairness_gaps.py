@@ -40,9 +40,6 @@ import pandas as pd
 from sklearn.metrics import balanced_accuracy_score
 
 from synthdata.evaluation.tstr import tstr_predictor
-from synthdata.utils import get_logger
-
-logger = get_logger(__name__)
 
 #: Ranked metrics: mean |synthetic gap - real gap|, lower is better, ideal 0.
 FAIRNESS_GAP_METRICS = (

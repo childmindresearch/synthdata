@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from synthdata.config import DataReadinessConfig
-from synthdata.data_readiness import CHECKS, assess, save_readiness_report
+from synthdata.data_readiness import CHECKS, assess_with_levels, save_readiness_report
 
 pytestmark = pytest.mark.unit
 
@@ -31,7 +31,7 @@ def _findings(make_dataset, df, **kwargs):
     nominal = kwargs.pop("nominal", ["cat"])
     cfg = DataReadinessConfig(min_rows_per_column=kwargs.pop("min_rows_per_column", None), **kwargs)
     dataset = make_dataset(df=df, nominal_columns=nominal)
-    return assess(dataset, cfg)
+    return assess_with_levels(dataset, cfg)[0]
 
 
 def _flagged(findings, check):
@@ -94,7 +94,7 @@ def test_split_checks_and_small_groups(make_dataset):
     test_rows = dataset.test_df.index
     dataset.test_df.loc[test_rows[:2], "cat"] = 9  # a level train never has
     dataset.test_df.loc[test_rows[2:], "cat"] = 0  # the others rarely in test
-    findings = assess(dataset, DataReadinessConfig(min_rows_per_column=None))
+    findings = assess_with_levels(dataset, DataReadinessConfig(min_rows_per_column=None))[0]
     assert "cat" in _flagged(findings, "unseen_category")
     small = findings[findings["check"] == "small_group"]
     assert "cat" in set(small["column"]) and "in test" in small["action"].iloc[0]
@@ -104,7 +104,7 @@ def test_rows_per_column_and_identifier(make_dataset):
     df = _frame()
     df["patient_name"] = [f"p{i}" for i in range(N)]
     dataset = make_dataset(df=df, nominal_columns=["cat", "patient_name"])
-    findings = assess(dataset, DataReadinessConfig(min_rows_per_column=1000))
+    findings = assess_with_levels(dataset, DataReadinessConfig(min_rows_per_column=1000))[0]
     assert "patient_name" in _flagged(findings, "identifier_like")
     assert _flagged(findings, "rows_per_column") == {"(dataset)"}
 
@@ -136,7 +136,7 @@ def test_missingness_indicators_are_left_out(make_dataset):
     df["ind_b__missing"] = df["ind_a__missing"]  # missing together: identical indicators
     dataset = make_dataset(df=df, nominal_columns=["cat", "ind_a__missing", "ind_b__missing"])
     dataset.missing_indicator_columns = {"ind_a__missing": "a", "ind_b__missing": "b"}
-    findings = assess(dataset, DataReadinessConfig(min_rows_per_column=None))
+    findings = assess_with_levels(dataset, DataReadinessConfig(min_rows_per_column=None))[0]
     assert not set(findings["column"]) & {"ind_a__missing", "ind_b__missing"}
 
 
@@ -152,7 +152,7 @@ def test_shared_findings_name_no_level_and_band_small_counts(make_dataset):
     dataset.test_df.loc[test_rows[2:], "cat"] = 0  # so levels 1 and 2 have no test row
     cfg = DataReadinessConfig(min_rows_per_column=None)
     findings, levels = assess_with_levels(dataset, cfg, min_cell_count=5)
-    pd.testing.assert_frame_equal(findings, assess(dataset, cfg, min_cell_count=5))
+    pd.testing.assert_frame_equal(findings, assess_with_levels(dataset, cfg, min_cell_count=5)[0])
 
     text = findings.to_csv(index=False)
     assert "ZEBRA" not in text and "has " not in text and "levels " not in text
@@ -176,10 +176,10 @@ def test_shared_findings_name_no_level_and_band_small_counts(make_dataset):
     df2["target"] = np.where(np.arange(N) < 30, 1, 0)
     ds2 = make_dataset(df=df2, nominal_columns=["cat"])
     wide = DataReadinessConfig(min_rows_per_column=None, min_group_rows=20)
-    exact = assess(ds2, wide, min_cell_count=1)
+    exact = assess_with_levels(ds2, wide, min_cell_count=1)[0]
     exact_small = exact[exact["check"] == "small_group"]
     assert len(exact_small) and exact_small["value"].str.fullmatch(r"\d+").all()
-    banded = assess(ds2, wide, min_cell_count=20)
+    banded = assess_with_levels(ds2, wide, min_cell_count=20)[0]
     assert set(banded.loc[banded["check"] == "small_group", "value"]) == {"<20"}
 
 
