@@ -575,10 +575,15 @@ class CDTDConfig:
     (``uv sync --project envs/cdtd``) and run as a subprocess; see
     ``synthdata/generation/cdtd_backend.py``. It fits on the imputed train
     split, like the synthcity models. No HPO.
+
+    Warning: with the default training length it can memorize a small table.
+    On the diabetes example it leaked far more than any other generator; read
+    the warning in the user manual ("Generators") before sharing its data.
     """
 
     #: On by default (among the strongest models on the simulated clinical
-    #: data); the environment above is installed on first use.
+    #: data, but read the leakage warning above first); the environment above
+    #: is installed on first use.
     enabled: bool = True
     #: The environment's folder (relative paths are from the repo root).
     env_dir: str = "envs/cdtd"
@@ -589,7 +594,8 @@ class CDTDConfig:
     params: dict = dataclasses.field(default_factory=dict)
     #: Arguments for ``CDTD.fit()``: ``num_steps_train`` (default 30000),
     #: ``num_steps_warmup`` (1000), ``batch_size`` (4096, capped at the train
-    #: rows), ``lr`` (1e-3).
+    #: rows), ``lr`` (1e-3). The default length leaked on a small table (see the
+    #: warning above).
     fit_params: dict = dataclasses.field(default_factory=dict)
     #: Arguments for ``CDTD.sample()``: ``num_steps`` (default 200), ``batch_size``.
     sample_params: dict = dataclasses.field(default_factory=dict)

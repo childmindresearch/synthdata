@@ -4,6 +4,14 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.60.1 (2026-12-24)
+
+Documentation only. No metric, score, rank, output file or config key changes, and no new experiment id or golden re-record is needed.
+
+### Added
+
+- **A warning that CDTD can leak its training data**, in the manual, the `CDTDConfig` docstring and `docs/verification.md`. With its default training length it leaked far more than any other generator on the diabetes example. The manual says which metrics to read before sharing CDTD data, and which setting leaked less there. CDTD stays on by default, with the same settings.
+
 ## 0.60.0 (2026-12-24)
 
 The repository has two example configs, both on public data that anyone can prepare and run: hepatitis (small, minutes on a CPU) and diabetes (larger, several visits per patient, three classes, for a GPU). No metric, score, rank, output file or config key changes, and no new experiment id or golden re-record is needed.
