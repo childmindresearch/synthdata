@@ -261,8 +261,7 @@ class TestRefiDiffEndToEnd:
     def test_handles_string_valued_column_not_declared_categorical(self, tmp_path, caplog):
         """Regression test: a plain CSV can have a string-valued column (e.g. an
         ordinal band stored as text) that isn't listed in categorical_columns
-        -- confirmed on the real Loris dataset's BIA__BIA_Activity_Level
-        ("Very Light"/"Light"/"Moderate"/"Heavy"/"Exceptional"), which crashed
+        -- confirmed on a real dataset's ordinal text column, which crashed
         with `ValueError: could not convert string to float` before
         refidiff_backend started reusing synthdata.data.label_encode_non_numeric_columns
         as a fallback (mirroring tabimpute_backend's existing behavior).

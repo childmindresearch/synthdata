@@ -142,7 +142,8 @@ class TestModelList:
         with pytest.raises(ValueError, match="tabpfgen was removed"):
             self._load(tmp_path, rest + "  tabpfgen: {enabled: true}\n")
 
-    @pytest.mark.parametrize("name", ["hepatitis", "loris", "sim"])
+    # The sim and LORIS configs were removed in 0.60.0; diabetes took their place.
+    @pytest.mark.parametrize("name", ["hepatitis", "diabetes"])
     def test_the_shipped_configs_run_the_models_they_list(self, name):
         gen = load_config(REPO_ROOT / "configs" / f"config_{name}.yaml").generation
         assert gen.enabled_generators() == ["synthcity", "tabpfn", "tabularargn", "cdtd"]

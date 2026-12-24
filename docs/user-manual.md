@@ -108,6 +108,23 @@ output/hepatitis/data_v_1.0/exp_v_0.1/report.md
 
 `data_v_1.0` comes from `data.version` and `exp_v_0.1` from `experiment.id`; everything that experiment produced is in that one folder ([section 11](#11-experiments-caching-and-reproducibility)). Read [section 10](#10-reading-reportmd) to understand what you see. To make the first run faster, set `generation.hpo.enabled: false` (models train with library defaults) or shorten `generation.models` to two or three models.
 
+### A larger run (diabetes example)
+
+[`configs/config_diabetes.yaml`](../configs/config_diabetes.yaml) is the second example: 7,910 hospital stays of 5,600 patients, 37 features and a target with three classes (not readmitted, readmitted after 30 days, readmitted within 30 days). It is a sample of the public [Diabetes 130-US hospitals](https://archive.ics.uci.edu/dataset/296/diabetes+130-us+hospitals+for+years+1999-2008) table. Use it to check what the small example cannot: several rows per patient, more than two classes, and hyperparameter searches with enough data to tell trials apart. It is meant for a machine with an NVIDIA GPU.
+
+Prepare the data once, then start the run in the background:
+
+```bash
+uv run python -m scripts.prepare_diabetes          # add --source openml if the UCI site is down
+uv run synthdata-run --config configs/config_diabetes.yaml --detach
+```
+
+The first command downloads the table and writes `data/diabetes/source/diabetes_sample.csv`; the rules it applies are listed at the top of [the script](../scripts/prepare_diabetes.py). The report ends up in `output/diabetes/data_v_1.1/exp_v_0.1/report.md`.
+
+Two columns are ordered brackets, `age` (`[0-10)` to `[90-100)`) and `weight`. The pipeline works with their position in that order, counted from 0, and the output files show these codes, the synthetic data in `released/` included: age 6 means 60 to 69 years, and the age group `5-5` in the fairness and privacy tables means people in their 50s. The order is in the [variable schema](../configs/schemas/diabetes_variable_schema.csv).
+
+Plan for most of a day: a longer list of 17 models took 14.5 hours on one RTX PRO 6000 (100 minutes of it evaluation; imputation was already done), with each model's search capped at 6 hours. For a quick look, set `generation.hpo.enabled: false`, or list only `[tvae, arf]` under `generation.models`.
+
 ## 4. The config file
 
 A config has a few top-level keys and one section per stage. The example configs list only the settings worth reviewing; anything you leave out takes the default from [`synthdata/config.py`](../synthdata/config.py). A misspelled or unknown key stops the run and prints the list of valid keys, so a typo never fails silently.
@@ -135,8 +152,8 @@ The settings you will most often change, by section:
 | `data.source`, `data.path` | Where the data comes from | `csv`, `data/my.csv` |
 | `data.version` | Label for this version of the data; change it when the data changes | `"1.0"` |
 | `data.variable_schema_path` | CSV that says which columns are categorical or continuous | see [section 12](#12-setting-up-your-own-dataset) |
-| `data.target_column` | The outcome column | `readmission_group` |
-| `data.patient_id_column` | Groups rows by patient so no patient is in two splits | `research_subject_id` |
+| `data.target_column` | The outcome column | `target` |
+| `data.patient_id_column` | Groups rows by patient so no patient is in two splits | `patient_nbr` |
 | `data.quasi_identifier_columns`, `sensitive_columns`, `protected_columns`, `protected_bins` | Column roles for privacy and fairness, and the groups of a numeric protected column | see [section 5](#5-stage-1-load-and-split-the-data) |
 | `data.stratify_columns`, `stratify_bins` | What the split keeps balanced | `[target, gender, age]` |
 | `imputation.method` | How missing values are filled | `miceforest`, `missforest`, `simple` |
@@ -154,18 +171,17 @@ The settings you will most often change, by section:
 | `evaluation.rank_weights` | How much fidelity, utility, privacy and fairness count in the overall score. All four keys are required; a config from before 0.50.0 with three keys still loads, with fidelity at 1 and a warning | `{fidelity: 1, utility: 1, privacy: 1, fairness: 1}` |
 | `disclosure.min_cell_count` | Smallest count of real rows that the output files meant for sharing show exactly; see [What is safe to share](#what-is-safe-to-share) | `5` (default), `10`, `11` |
 
-The three example configs are templates, not defaults for your data:
+The two example configs are templates, not defaults for your data:
 
 - [`config_hepatitis.yaml`](../configs/config_hepatitis.yaml): small, one row per patient, CPU-friendly.
-- [`config_sim.yaml`](../configs/config_sim.yaml): a wide (680-column), multi-visit, three-class dataset with profiled GPU budgets. Start here for real clinical data.
-- [`config_loris.yaml`](../configs/config_loris.yaml): the LORIS dataset, which shows the `binary_target` option for a multi-class target.
+- [`config_diabetes.yaml`](../configs/config_diabetes.yaml): larger, several visits per patient, three classes, for a GPU. Start here for real clinical data. It also shows the options that the small example leaves at their defaults.
 
 ### Long runs and remote machines
 
 `synthdata-run` runs impute, generate and evaluate in order, each in its own process and each drawing its own figures, and stops at the first one that fails. Add `plot` to `--stages` to redraw every figure at the end as well. Only one run at a time may use an output root: a second `synthdata-run` on the same one stops at once with the first run's process id and log, since both would write the same experiment, HPO studies and GPU slot table. Everything the stages print goes to the terminal and to a log file:
 
 ```
-<output root>/logs/<UTC time>_run.log      for example output/sim/logs/20261010T080000Z_run.log
+<output root>/logs/<UTC time>_run.log      for example output/diabetes/logs/20261010T080000Z_run.log
 ```
 
 `<output root>` is `output_dir` in the config. Logs sit next to the data-version folders, not inside an experiment, so a run that fails before generation still has its log.
@@ -189,11 +205,11 @@ A second file, `<UTC time>_resources_by_task.csv`, splits `pipeline_ram_gib`, `p
 On a remote machine, add `--detach`. The run moves to the background in its own session, so closing the terminal or losing the SSH connection does not stop it. The command prints the log path and the process id and returns at once:
 
 ```bash
-uv run synthdata-run --config configs/config_sim.yaml --experiment-id sim_full --detach
+uv run synthdata-run --config configs/config_diabetes.yaml --experiment-id diabetes_full --detach
 # Running in the background (pid 41237).
-#   Log:    output/sim/logs/20261010T080000Z_run.log
-#   Follow: tail -f output/sim/logs/20261010T080000Z_run.log
-#   Status: output/sim/logs/20261010T080000Z_dashboard.html (open in a browser)
+#   Log:    output/diabetes/logs/20261010T080000Z_run.log
+#   Follow: tail -f output/diabetes/logs/20261010T080000Z_run.log
+#   Status: output/diabetes/logs/20261010T080000Z_dashboard.html (open in a browser)
 #   Stop:   kill -- -41237
 ```
 
@@ -222,7 +238,7 @@ To watch a run on a remote machine from your own computer, serve the page there 
 
 ```bash
 ssh -L 8765:localhost:8765 augur          # on your computer
-uv run synthdata-dashboard --config configs/config_sim.yaml --serve   # on augur
+uv run synthdata-dashboard --config configs/config_diabetes.yaml --serve   # on augur
 # then open http://localhost:8765/ on your computer
 ```
 
@@ -252,7 +268,7 @@ On a cluster, `auto` counts only what the job was given: the CPUs the job is bou
 #SBATCH --mem=100G                # memory_reserve_gib + workers x memory_per_worker_gib (16 + 6 x 14)
 #SBATCH --gres=gpu:2              # fits spread over every GPU the job gets; one works too, just slower
 #SBATCH --time=3-00:00:00         # generation takes about as long as the slowest model's HPO timeout
-uv run synthdata-run --config configs/config_sim.yaml --experiment-id sim_full
+uv run synthdata-run --config configs/config_diabetes.yaml --experiment-id diabetes_full
 ```
 
 The memory and GPU figures above are starting points; after a first run, set `--mem` and the GPU size from the peaks in the log (`peak use during generate: ...`), with some headroom. A batch job is stopped at its `--time` limit, even in the middle of a model's hyperparameter search. To end cleanly instead, set a time limit for the generation stage a little under the job's:
@@ -381,7 +397,7 @@ Whether a value is missing often carries information (a test that was not ordere
 
 #### Finding blocks: `missing_blocks.csv`
 
-`synthdata-impute` also writes `missing_blocks.csv` next to `data_readiness.csv` (advisory; nothing changes automatically). To get it without imputing, run `uv run synthdata-missing-blocks --config configs/config_sim.yaml`, which prints the table and a `blocks:` snippet to paste into the config. It uses the search-train rows. One row per block and per other column with any missing value (not only those that get a flag, since a rare gap can still be skip logic):
+`synthdata-impute` also writes `missing_blocks.csv` next to `data_readiness.csv` (advisory; nothing changes automatically). To get it without imputing, run `uv run synthdata-missing-blocks --config configs/config_diabetes.yaml`, which prints the table and a `blocks:` snippet to paste into the config. It uses the search-train rows. One row per block and per other column with any missing value (not only those that get a flag, since a rare gap can still be skip logic):
 
 | Column | Meaning |
 | --- | --- |
@@ -410,7 +426,7 @@ The labels are guesses to check against the codebook: the data cannot show why a
 
 #### Redundant columns and hierarchies: `dependencies.csv`
 
-`uv run synthdata-profile --config configs/config_sim.yaml` writes `missing_blocks.csv`, `dependencies.csv` and `skip_logic_comparison.csv` to the same folder (advisory; nothing changes). It needs the Desbordante environment below and stops with an error if it is missing; `--blocks-only` writes just `missing_blocks.csv`, which needs nothing extra. `synthdata-dependencies` writes only the dependencies files.
+`uv run synthdata-profile --config configs/config_diabetes.yaml` writes `missing_blocks.csv`, `dependencies.csv` and `skip_logic_comparison.csv` to the same folder (advisory; nothing changes). It needs the Desbordante environment below and stops with an error if it is missing; `--blocks-only` writes just `missing_blocks.csv`, which needs nothing extra. `synthdata-dependencies` writes only the dependencies files.
 
 Every column pair is scored exactly, and nothing is dropped to save time: `dependencies_pairs.parquet` has every ordered pair X -> Y of columns (continuous ones included) with its error on search-train and holdout, and `dependencies_rules.parquet` every significant one-condition rule. `dependencies.csv` is the readable shortlist: rules within `--max-error` (default 1%) on search-train, plus every UCC and every numeric column. Thresholds only pick the shortlist and the suggested action. On about 450 columns and 17,000 rows it takes roughly 15 to 30 minutes on one CPU core and little memory. With `--max-lhs 2` it also scores every pair of columns against every other column (`dependencies_pairs2.parquet`, rules within `--max-error` only, since all scores would be over 100 million rows at about 700 columns); that takes hours. Rules with three or more determining columns are not searched: no exhaustive search is feasible on wide data.
 
@@ -539,7 +555,7 @@ generation:
 
 The guarantee only holds if nothing else about the private rows reaches the output, so these models are handled differently from every other one:
 
-- **The domain must be public.** The values each column can take come from the variable schema, not from the data. Add these optional fields (columns of the schema CSV) for every feature and the target: `levels` (a JSON list of a categorical column's values, such as `["F", "M"]`; an ordinal column's `ordinal_order` serves), `min` and `max` (a continuous column's range), `decimals` (digits after the point; `0` for whole numbers), and `nullable` (`false` for a column that is never missing; default `true`). Take them from a codebook or from what is plausible for the measure, never from the rows. Write levels as the values read after loading: the text `"1"` and the number `1` are different levels. The fields can also go in a CSV of their own (`generation.dp.domain_path`, with a `column` field and the five above): editing the schema file itself changes its fingerprint, so the imputation cache is rebuilt and an existing experiment needs a new id, while a separate file leaves both alone. A value outside the declared range is clipped to it, and a level that is not declared stops the run. The run also stops before any model is fitted, naming the columns, when a field is missing. `domain: data` reads all of it from the training rows instead; that voids the guarantee, and the privacy record says so.
+- **The domain must be public** ([why](#why-the-domain-must-be-public)). The values each column can take come from the variable schema, not from the data. Add these optional fields (columns of the schema CSV) for every feature and the target: `levels` (a JSON list of a categorical column's values, such as `["F", "M"]`; an ordinal column's `ordinal_order` serves), `min` and `max` (a continuous column's range), `decimals` (digits after the point; `0` for whole numbers), and `nullable` (`false` for a column that is never missing; default `true`). Take them from a codebook or from what is plausible for the measure, never from the rows. Write levels as the values read after loading: the text `"1"` and the number `1` are different levels. The fields can also go in a CSV of their own (`generation.dp.domain_path`, with a `column` field and the five above): editing the schema file itself changes its fingerprint, so the imputation cache is rebuilt and an existing experiment needs a new id, while a separate file leaves both alone. A value outside the declared range is clipped to it, and a level that is not declared stops the run. The run also stops before any model is fitted, naming the columns, when a field is missing. `domain: data` reads all of it from the training rows instead; that voids the guarantee, and the privacy record says so.
 - **A continuous column is cut into `n_bins` equal-width bins** over its declared range (each value its own level when the range holds at most that many). More bins keep more detail but spread the noise over more cells. A generated value is drawn evenly inside its bin.
 - **The privacy unit is the patient.** At most `max_rows_per_patient` rows of each patient are used, picked at random. With more rows per patient the noise grows in proportion, so 1 is usually best unless most of your rows would be dropped. When patients have several rows, these models therefore learn a slightly different population from the other models: patients with many rows count for less, which can shift the class shares and other columns. Every score still compares them with the whole train split or the holdout, like every other model, and the report's fidelity section and these models' cards say how many rows per patient they used and how far the class shares move, or that this could not be worked out. `privacy_unit: row` uses every row and protects a single row; with several rows per patient that protects a patient less than epsilon says.
 - **They learn from the training rows before imputation**, with "missing" as one more value of a column, since an imputer fitted on the rows is outside the guarantee. There is no hyperparameter search, no class quota (`match_class_prior` does not apply: the classes come out in the model's own noisy shares) and no numeric format learned from the training rows.
@@ -548,6 +564,17 @@ The guarantee only holds if nothing else about the private rows reaches the outp
 - **Runs are not repeatable.** The library draws its noise from the operating system's secure random source, which takes no seed, so a rerun of the same settings gives a different dataset.
 
 What epsilon to choose is a policy question, not a technical one; values from 1 to 10 are common in published releases, and smaller is stronger. `delta` should be far below 1 divided by the square of the number of patients, and a run warns when it is not. `mst_params` and `aim_params` pass arguments to the library's `MST` and `AIM` (the defaults are the papers' budget splits; see [verification](verification.md)). MST takes minutes on tens of columns; AIM takes several times longer, and both score every pair of columns, so the time grows with the square of the number of columns. Time a run on your own table before planning on it; nothing is capped for you.
+
+#### Why the domain must be public
+
+The domain is the list of values each column can take: the levels of a categorical column, the range of a numeric one. MST and AIM add noise to how often each value occurs, but not to the list itself. If the list is read from the private rows, it gives something away before any noise is added:
+
+- a level that only one patient has is in the list only because that patient is in the data,
+- the highest value of a column is often one patient's exact value.
+
+The guarantee promises that taking one patient out hardly changes the output, and a list that changes with that patient breaks the promise, however small epsilon is. This has been shown in practice: with the domain read from the data, a membership attack on MST told almost perfectly whether an outlying record had been in the training data; with a domain given from outside, it did no better than guessing in nearly all settings ([Ganev et al. 2025](https://arxiv.org/abs/2504.08254); one dataset and one attack, aimed at a worst-case record outside the range of all others).
+
+So the domain is written down beforehand, from a source that does not depend on who is in the data, such as a codebook. [`configs/schemas/diabetes_dp_domain.csv`](../configs/schemas/diabetes_dp_domain.csv) is a complete example, one row per column, which the diabetes config reads through `generation.dp.domain_path`; `age` and `weight` are blank there because their order in the variable schema already lists their levels. Its values are those of the whole published table. That is acceptable only because that table is public: do not build the file for private data this way. Keep the file for private data out of the repository as well, since it describes the dataset's structure.
 
 ### Rows, class balance and replicates
 
@@ -564,7 +591,7 @@ All models are trained side by side, each in its own process that runs the model
 
 Every fit (an HPO trial, the untuned fit, the tuned fit or a replicate) runs on whichever GPU is training the fewest fits at that moment. A model uses the GPU only while it trains and samples, and leaves it for its CPU work (scoring a trial, screens, saving). With two GPUs, the work spreads over both as it goes; nothing is assigned in advance, so a model can run its trials on either GPU.
 
-With `compute.fits_per_gpu: auto` (the default), there is no limit on how many fits share a GPU. Measured on the LORIS data with one GPU (`scripts/gpu_concurrency.py`), CTGAN fits got 1.33 times as much done in total at two at once and 1.72 times at six. A DDPM fit shared with five CTGAN fits ran about 9 times slower, but the GPU got as much done in total, and DDPM runs at full speed again once the others finish. Holding fits back would only leave part of the GPU idle. On the larger simulated clinical table, sharing gained nothing (six fits each ran about 6 times slower), but it did not lose anything either.
+With `compute.fits_per_gpu: auto` (the default), there is no limit on how many fits share a GPU. Measured on a 1,090-column clinical table with one GPU (`scripts/gpu_concurrency.py`), CTGAN fits got 1.33 times as much done in total at two at once and 1.72 times at six. A DDPM fit shared with five CTGAN fits ran about 9 times slower, but the GPU got as much done in total, and DDPM runs at full speed again once the others finish. Holding fits back would only leave part of the GPU idle. On the larger simulated clinical table, sharing gained nothing (six fits each ran about 6 times slower), but it did not lose anything either.
 
 Set a number to cap the fits per GPU, for example when the GPU's memory is small: six models on one GPU held 1 to 21 GB each on the simulated data. Fits then wait for a place, and the model with the most estimated work left goes first: its remaining epochs times its seconds per epoch, from a rough table until its first fit finishes and from its own fits after that. `fits_per_gpu: 0` (or `null`) turns this off and keeps each model on one GPU, assigned in turn. To choose for a new dataset or GPU, run the script on an idle GPU:
 
@@ -589,14 +616,14 @@ For each model, [Optuna](https://optuna.org/) tries a number of settings ("trial
 1. Fit the model on search-train with the trial's settings.
 2. Generate synthetic rows, class by class, to the search-train class shares (as described above).
 3. Train a fixed XGBoost classifier on the synthetic rows and test it on the real tuning rows (**TSTR**, train on synthetic, test on real). The classifier weights rows by inverse class frequency, so every class counts equally in training, here and in evaluation. Every trial logs macro AUPRC, macro AUROC, macro-F1 and Cohen's kappa, each with a bootstrap standard error (how much the score would move with a different sample of tuning rows), plus the same scores for the classifier trained on real rows (**TRTR**, the ceiling). It also logs the worst protected group's AUPRC and three fidelity scores (`fid_marginal`, `fid_association`, `fid_detection_auc`; lower is closer to the real data), which are never optimized.
-4. Check the screens in `hpo.constraints`. A trial that copies training rows (`copy_margin`), drops categories (`min_category_coverage`, the worst categorical column) or classes, produces out-of-range values (`max_out_of_range`), leaves a class short (`max_class_share_gap`), drops a protected group (`min_protected_coverage`, 1.0 = every gender, age and ethnicity group with at least 1% of the rows; a numeric column is grouped by its `data.protected_bins`), shifts the protected group shares by more than the same number of real rows would (`max_protected_share_gap`), or sits closer to the training rows than to unseen rows (`max_dcr_closer_to_train`; 0.5 means no memorization) is marked infeasible and cannot be chosen as best. With `constraints.enforce: false` (the simulated and LORIS configs) every screen is still measured and stored on the trial (`screens`, `screen_details`), the log says which ones a trial failed, and the dashboard shows them in the trial's tooltip, but no trial is marked infeasible: the best score wins, and a search never falls back to the default settings for want of a passing trial. The final datasets are checked against the same screens in `checks.csv` either way (see Output checks).
+4. Check the screens in `hpo.constraints`. A trial that copies training rows (`copy_margin`), drops categories (`min_category_coverage`, the worst categorical column) or classes, produces out-of-range values (`max_out_of_range`), leaves a class short (`max_class_share_gap`), drops a protected group (`min_protected_coverage`, 1.0 = every gender, age and ethnicity group with at least 1% of the rows; a numeric column is grouped by its `data.protected_bins`), shifts the protected group shares by more than the same number of real rows would (`max_protected_share_gap`), or sits closer to the training rows than to unseen rows (`max_dcr_closer_to_train`; 0.5 means no memorization) is marked infeasible and cannot be chosen as best. With `constraints.enforce: false` (for data on which the screens reject nearly every trial, as happened on wide clinical tables) every screen is still measured and stored on the trial (`screens`, `screen_details`), the log says which ones a trial failed, and the dashboard shows them in the trial's tooltip, but no trial is marked infeasible: the best score wins, and a search never falls back to the default settings for want of a passing trial. The final datasets are checked against the same screens in `checks.csv` either way (see Output checks).
 
 **Which score is optimized** (`hpo.objective`). The default, `auto`, decides per model with a rule fixed in advance, so the choice can't be tuned to the results:
 
 1. Before any trial, it compares each candidate's real-data ceiling with chance. A candidate whose ceiling is less than `min_headroom_z` (2) bootstrap standard errors above chance is dropped: if even real data can't beat chance on that score, no synthetic data can be ranked by it. On the simulated data, macro-F1 failed this test (ceiling 0.305, always predicting the majority class 0.303).
 2. The first `n_startup_trials` (10) trials are random settings. Among the remaining candidates, it picks the score whose spread across those trials is largest compared to its noise (its reliability). Ties go to the first in `objective_candidates`.
 
-The choice and the table behind it are logged and stored in the study. Set `objective` to one score, such as `tstr_macro_auprc`, to fix it instead. You then get a warning if that score has no headroom. The simulated and LORIS configs fix it to `tstr_macro_auprc`: with `auto` each model can optimize a different score, so the gains of different models' searches can't be compared.
+The choice and the table behind it are logged and stored in the study. Set `objective` to one score, such as `tstr_macro_auprc`, to fix it instead. You then get a warning if that score has no headroom. The diabetes config fixes it to `tstr_macro_auprc`: with `auto` each model can optimize a different score, so the gains of different models' searches can't be compared.
 
 **How the search proceeds.** The first trial is the library's default settings (`enqueue_defaults`), followed by the best settings from an earlier run on similar data if you point `warm_start.storage` at its `optuna_studies.db`. After the start-up trials, Optuna's multivariate TPE sampler picks settings likely to score better. A study stops early when `patience` (10) trials in a row after the start-up trials bring no gain larger than the score's bootstrap standard error (`min_delta: null`). The trial and time budgets stay as upper limits.
 
@@ -641,7 +668,23 @@ A good way to set budgets for a new dataset:
 4. Set the timeout to trials × time per trial × 1.5, so one slow model cannot eat into another's budget.
 5. Check the whole run fits your time: the timeouts, plus `default_fit_h_est` for every model, plus one final fit per tuned model.
 
-[`config_sim.yaml`](../configs/config_sim.yaml) shows the result for a 12,600 by 682 search-train table on one GPU: about 30 hours per GAN or VAE and roughly 3.5 to 5 days in total. The timing table is in [verification.md, HPO budgets](verification.md#hpo-budgets). For a quick look at a new dataset, turn HPO off or use a handful of trials.
+The diabetes config keeps the libraries' own training lengths with a cap of 6 hours per model; in a full run on it, only the CTGAN and DDPM searches reached the cap. On a wide table that does not work. For a search-train table of 12,600 rows by 682 columns on one GPU, the steps above gave:
+
+```yaml
+generation:
+  hpo:
+    min_delta: 0.01 # about 1.5 bootstrap SEs there; gains of one SE were mostly seed noise
+    n_trials_per_model:
+      { ctgan: 40, tvae: 40, adsgan: 40, rtvae: 40, pategan: 40, ddpm: 40, arf: 25 }
+    timeout_seconds_per_model:
+      { ctgan: 155000, tvae: 160000, adsgan: 95500, rtvae: 188000, pategan: 19500,
+        ddpm: 103000, arf: 42000 }
+    epoch_ranges:
+      { ctgan: [25, 150, 25], tvae: [25, 300, 25], adsgan: [25, 150, 25],
+        rtvae: [25, 300, 25], pategan: [2, 10, 2], ddpm: [100, 1000, 100] }
+```
+
+That is up to 52 hours per GAN or VAE and roughly 3.5 to 5 days in total. The timings behind it, and those of a smaller but wider table, are in [verification.md, HPO budgets](verification.md#hpo-budgets). For a quick look at a new dataset, turn HPO off or use a handful of trials.
 
 ### Outputs
 
@@ -698,7 +741,7 @@ Evaluation scores the sets the generate stage recorded for this experiment. To s
 ```yaml
 evaluation:
   external_datasets:
-    ensemble: output/sim/handmade/ensemble.csv        # one file
+    ensemble: output/diabetes/handmade/ensemble.csv        # one file
     other_tool: [runs/a.csv, runs/b.csv]              # several files = seed replicates of one model
 ```
 
@@ -794,7 +837,7 @@ To tune them on your data, run imputation and then `python -m scripts.tune_tstr_
 
 Every classifier a metric trains to predict the target uses the same balanced class weights: SynthEval's `cls_acc`, `auroc_diff` and fairness metrics, and synthcity's performance metrics, on the real and the synthetic side alike. Privacy attacks keep their own classifiers unweighted, since they model an attacker.
 
-For a target with 3 or more classes, metrics that need two classes (AUROC difference, subgroup gaps) run once per class against the rest and are averaged with equal weight (`evaluation.class_averaging: ovr_macro`, per-class values in `ovr_per_class.csv`). Alternatively, set `class_averaging: binary` and define which classes count as positive in `evaluation.binary_target` (see `config_loris.yaml`).
+For a target with 3 or more classes, metrics that need two classes (AUROC difference, subgroup gaps) run once per class against the rest and are averaged with equal weight (`evaluation.class_averaging: ovr_macro`, per-class values in `ovr_per_class.csv`). Alternatively, set `class_averaging: binary` and define which classes count as positive in `evaluation.binary_target` (`config_diabetes.yaml` has an example, switched off).
 
 ### Utility: does model ranking carry over?
 
@@ -987,7 +1030,7 @@ output/<name>/                           output_dir in the config
       superseded/<UTC time>/             what a rerun of any stage replaced
 ```
 
-The config names one folder, `output_dir` (for example `output/sim`). The keys `generation.output_dir`, `evaluation.output_dir` and `plots.output_dir` of configs written before 0.46.0 are still read: without `output_dir`, the output root is the folder above `generation.output_dir`, which is where those configs put everything.
+The config names one folder, `output_dir` (for example `output/diabetes`). The keys `generation.output_dir`, `evaluation.output_dir` and `plots.output_dir` of configs written before 0.46.0 are still read: without `output_dir`, the output root is the folder above `generation.output_dir`, which is where those configs put everything.
 
 - **`data.version`**: change it whenever the source data changes, so old and new results never mix.
 - **`experiment.id`**: with a fixed id, rerunning resumes and extends that experiment (finished models and HPO trials are reused), provided the data and the settings they depend on are unchanged; otherwise generation stops (see [What a rerun checks](#what-a-rerun-checks)). With `id: null`, `synthdata-generate` makes a new id from the time and `experiment.tag`. Evaluation and plotting use the latest experiment unless you pass `--experiment-id`.
@@ -1041,9 +1084,9 @@ Until 0.46.0 an experiment was spread over one tree per stage (`synthetic_data/`
 To bring earlier outputs into the new layout, with the config they were run with:
 
 ```bash
-uv run synthdata-migrate-layout --config configs/config_sim.yaml --dry-run          # list the moves
-uv run synthdata-migrate-layout --config configs/config_sim.yaml --experiment-id <id>
-uv run synthdata-migrate-layout --config configs/config_sim.yaml --all              # every experiment of this data version
+uv run synthdata-migrate-layout --config configs/config_diabetes.yaml --dry-run          # list the moves
+uv run synthdata-migrate-layout --config configs/config_diabetes.yaml --experiment-id <id>
+uv run synthdata-migrate-layout --config configs/config_diabetes.yaml --all              # every experiment of this data version
 ```
 
 The command moves files; it deletes and overwrites nothing. It plans every move before the first one, so a move that cannot be done (a target that already exists, an experiment of another dataset) stops it with every file where it was. It refuses to run while a `synthdata-run` holds the output root; a stage command started by hand (`synthdata-generate`, `-evaluate`, `-plot`) takes no lock, so do not migrate while one is running. It also moves the data-level reports and figures of that data version into `dataset/`. These are more than a move, and each is recorded:
@@ -1065,7 +1108,7 @@ Each operating system and device (CPU or CUDA) keeps its own reference, because 
 
 ## 12. Setting up your own dataset
 
-1. **Copy a config.** Start from `configs/config_sim.yaml` for multi-visit clinical data, or `config_hepatitis.yaml` for small one-row-per-person data. Change `name`, `output_dir` and `data_dir`, `data.source`, `data.path` and `data.version`.
+1. **Copy a config.** Start from `configs/config_diabetes.yaml` for data with several visits per patient, or `config_hepatitis.yaml` for small one-row-per-person data. Change `name`, `output_dir` and `data_dir`, `data.source`, `data.path` and `data.version`.
 2. **Write the variable schema.** One row per feature and the target:
 
    ```csv
@@ -1112,9 +1155,9 @@ A `data_readiness.csv`, `privacy_subgroups.csv` or `report.md` written by a vers
 **Taking files out.** `synthdata-export` copies the files up to a tier into one folder:
 
 ```bash
-uv run synthdata-export --config configs/config_sim.yaml --dest /path/to/export        # aggregate and no-data
-uv run synthdata-export --config configs/config_sim.yaml --list                        # print every file's tier, copy nothing
-uv run synthdata-export --config configs/config_sim.yaml --dest /path/to/review --max-tier real-detail
+uv run synthdata-export --config configs/config_diabetes.yaml --dest /path/to/export        # aggregate and no-data
+uv run synthdata-export --config configs/config_diabetes.yaml --list                        # print every file's tier, copy nothing
+uv run synthdata-export --config configs/config_diabetes.yaml --dest /path/to/review --max-tier real-detail
 ```
 
 It takes the latest experiment (or `--experiment-id`), lays the files out as `<dest>/<area>/<file>` and writes a `sensitivity_index.csv` of what it copied. `report.md` and the model cards are rewritten on the way: a figure whose file stayed behind becomes the line "Figure not exported", and a link to a file that stayed behind keeps its label with "(not exported)". At the default tier that gives the report without the plots of real columns, with the metric overview figures still embedded. Caches, checkpoints and lock files are left behind, and so is any `unclassified` file. `--dest` must be an empty or new folder outside the data and output folders. Rows are never copied, whatever the tier; share synthetic data from `released/`. `--max-tier real-detail` is for a review inside the data environment, not for sending.

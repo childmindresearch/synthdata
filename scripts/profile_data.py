@@ -19,7 +19,7 @@ All advisory. Rows with a ``check_rule`` can be kept in a rules file for
 ``evaluation.dependency_rules``.
 
 Usage:
-    synthdata-profile --config configs/config_sim.yaml [--blocks-only]
+    synthdata-profile --config configs/config_diabetes.yaml [--blocks-only]
 """
 
 import argparse

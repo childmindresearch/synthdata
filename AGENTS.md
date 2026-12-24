@@ -9,8 +9,8 @@ This file holds only what the code cannot tell you: rules, their reasons, and tr
 ## Rules
 
 - Never say where the target dataset comes from or what event it was released for, in code, docs, configs, commit messages or PR text. It is not public; call it "the simulated clinical dataset" or "the clinical dataset".
-- Keep granular details of the simulated or real dataset out of the repository: no build scripts, and no column, level or transform descriptions in commits, the changelog, docs or PR text. The simulated data mirrors the real table, so details leak its structure. Only the config is committed.
-- Never commit data: files may hold patient rows. `data/` and `output/` are git-ignored and the `no-data-files` pre-commit hook (also run in CI) refuses data files outside the test fixtures and `configs/schemas/`. Hepatitis, a public dataset, is the only one whose schema is committed there; a schema of the clinical data would publish its structure.
+- Keep granular details of the simulated or real dataset out of the repository: no build scripts, and no column, level or transform descriptions in commits, the changelog, docs or PR text. The simulated data mirrors the real table, so details leak its structure.
+- Never commit data: files may hold patient rows. `data/` and `output/` are git-ignored and the `no-data-files` pre-commit hook (also run in CI) refuses data files outside the test fixtures and `configs/schemas/`. The two example datasets, hepatitis and diabetes, are public and the only ones whose schemas are committed there; a schema of the clinical data would publish its structure.
 - Never write real rows outside `data.data_dir` (not to the system temp folder, not to the output folders), so that real rows stay in one known place that is never exported. Libraries write such rows on their own (temporary files, `/dev/shm`, caches in the home folder), so `load_dataset` calls `scratch.confine_temp_files`, which sends the temporary files of the process and its children to `<data_dir>/scratch`: a command that reads real rows another way must call it first. A step that runs in its own environment gets its file copy there too: always pass `scratch_dir` to `sidecar.run_in_env`. A new library may need another variable in `scratch.temp_env`; `tests/integration/test_files_stay_inside.py` audits every process of a run for files created elsewhere.
 - Do not add code that saves a fitted generator for sharing or copies one out of the data environment. A trained model can leak training rows; only synthetic datasets are released.
 - Every change to how a generator or metric behaves compared with its paper or library goes in [docs/verification.md](docs/verification.md), in that model's or metric's row, with the reason and the evidence (known-answer check, upstream issue, paper section). The legend at the top of that file explains the statuses. Without the row, a reader cannot tell a deliberate deviation from a bug.
@@ -36,7 +36,8 @@ SYNTHDATA_UPDATE_GOLDEN=1 uv run --with catboost==1.2.10 pytest tests/integratio
 scripts/scheduled_tests.sh                                                # GPU box: sidecar generators + golden check
 
 uv run synthdata-run --config configs/config_hepatitis.yaml               # full pipeline on public data, minutes
-uv run synthdata-run --config configs/config_sim.yaml --detach            # long run in background
+uv run python -m scripts.prepare_diabetes                                 # once: data of the larger example
+uv run synthdata-run --config configs/config_diabetes.yaml --detach       # larger public data, GPU, most of a day
 ```
 
 - The checks to run before a push are listed once, in [.claude/skills/verify/SKILL.md](.claude/skills/verify/SKILL.md). They mirror `.github/workflows/ci.yml`; if the two disagree, the workflow is right. The integration tier needs `--with catboost==1.2.10`; CI runs it as two jobs side by side, and the one command of the skill covers both.
@@ -84,9 +85,9 @@ Break any of these and results are invalid even if every test runs. When you cha
 - A hyperparameter an HPO objective uses but does not search is not in `trial.params`. Store it in the trial's `held_params` attribute (`hpo.HELD_PARAMS_ATTR`), or the final fit will not match the trial.
 - How long a synthcity model may train comes from `synthcity_backend.length_range` only (`hpo.epoch_ranges`, else the library's own range). Read it there for the search, the untuned model and anything new, so that no fit trains past what the config or the search allows.
 - Create Optuna samplers through `hpo.make_sampler` or `hpo.create_study`: a sampler seeded with the plain seed on a study that already has trials repeats the earlier random draws.
-- TabPFN unsupervised generation costs roughly columns squared: hours per fit on the simulated data (~680 columns) and far longer on LORIS (~1090). Leave `tabpfn` out of `generation.models` for wide data.
+- TabPFN unsupervised generation costs roughly columns squared: hours per fit at about 680 columns and far longer at about 1,090. Leave `tabpfn` out of `generation.models` for wide data.
 - TabPFN telemetry is disabled in `synthdata/__init__.py`; keep it that way, the data are sensitive.
-- On wide, small datasets (LORIS) every HPO trial can fail the screens because generators are undertrained in short budgets; check the `hpo` logs before trusting `_hpo` models.
+- On wide, small datasets (about 2,000 rows by 1,000 columns) every HPO trial can fail the screens because generators are undertrained in short budgets; check the `hpo` logs before trusting `_hpo` models.
 
 ## Pull requests
 

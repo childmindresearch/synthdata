@@ -11,7 +11,7 @@ downloads pretrained weights. It can be run again at any time: what is in
 place is left alone.
 
 Usage:
-    synthdata-setup --config configs/config_sim.yaml   # the models of a config
+    synthdata-setup --config configs/config_diabetes.yaml   # the models of a config
     synthdata-setup --models tabpfn cdtd               # these models
     synthdata-setup --all                              # every model
     synthdata-setup --all --check                      # report only, install nothing

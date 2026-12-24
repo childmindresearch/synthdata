@@ -746,7 +746,7 @@ class SynthcityGenerator(Generator):
                 ctx.best_params.set(self.section, name, params)
             # No feasible trial ({}): fit the untuned model's params, so the
             # fallback keeps the capped training length instead of the
-            # library default (RTVAE diverged at 1000 epochs on LORIS).
+            # library default (RTVAE diverged at 1000 epochs on a wide clinical table).
             tuned = dict(ctx.best_params.get(self.section, name))
             params = tuned or untuned_params(name, hpo)
 

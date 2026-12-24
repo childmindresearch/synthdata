@@ -7,7 +7,7 @@ folder, prints the patterns, and prints a ``missing_indicators.blocks`` snippet
 for the blocks found. Labels are candidates to check against the codebook.
 
 Usage:
-    synthdata-missing-blocks --config configs/config_sim.yaml [--min-jaccard 0.9]
+    synthdata-missing-blocks --config configs/config_diabetes.yaml [--min-jaccard 0.9]
 """
 
 import argparse

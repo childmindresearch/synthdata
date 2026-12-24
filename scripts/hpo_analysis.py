@@ -17,7 +17,7 @@ Three views, each printed and written as CSV next to ``--out``:
 
 Examples::
 
-    uv run python scripts/hpo_analysis.py summary output/sim/.../optuna_studies.db
+    uv run python scripts/hpo_analysis.py summary output/diabetes/.../optuna_studies.db
     uv run python scripts/hpo_analysis.py compare optuna_studies.db \\
         --composite tstr_macro_auprc=1,fid_marginal=0.5
     uv run python scripts/hpo_analysis.py importance optuna_studies.db --metric tstr_macro_auprc

@@ -83,9 +83,8 @@ class TestFromDict:
         # Sibling RefiDiffConfig defaults are preserved.
         assert cfg.imputation.refidiff.denoiser == "auto"
 
-    @pytest.mark.parametrize(
-        "config_name", ["config_hepatitis.yaml", "config_loris.yaml", "config_sim.yaml"]
-    )
+    # The sim and LORIS configs were removed in 0.60.0; diabetes took their place.
+    @pytest.mark.parametrize("config_name", ["config_hepatitis.yaml", "config_diabetes.yaml"])
     def test_shipped_hpo_profiles_exclude_domias(self, config_name):
         root = Path(__file__).parents[2]
         cfg = load_config(root / "configs" / config_name)

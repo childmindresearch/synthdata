@@ -1,0 +1,39 @@
+column,levels,min,max,decimals,nullable
+race,"[""AfricanAmerican"", ""Asian"", ""Caucasian"", ""Hispanic"", ""Other""]",,,,true
+gender,"[""Female"", ""Male""]",,,,true
+age,,,,,false
+weight,,,,,true
+admission_type_id,"[""code_1"", ""code_2"", ""code_3"", ""code_4"", ""code_5"", ""code_6"", ""code_7"", ""code_8""]",,,,false
+discharge_disposition_id,"[""code_1"", ""code_10"", ""code_11"", ""code_12"", ""code_13"", ""code_14"", ""code_15"", ""code_16"", ""code_17"", ""code_18"", ""code_19"", ""code_2"", ""code_20"", ""code_22"", ""code_23"", ""code_24"", ""code_25"", ""code_27"", ""code_28"", ""code_3"", ""code_4"", ""code_5"", ""code_6"", ""code_7"", ""code_8"", ""code_9""]",,,,false
+admission_source_id,"[""code_1"", ""code_10"", ""code_11"", ""code_13"", ""code_14"", ""code_17"", ""code_2"", ""code_20"", ""code_22"", ""code_25"", ""code_3"", ""code_4"", ""code_5"", ""code_6"", ""code_7"", ""code_8"", ""code_9""]",,,,false
+time_in_hospital,,1,14,0,false
+payer_code,"[""BC"", ""CH"", ""CM"", ""CP"", ""DM"", ""FR"", ""HM"", ""MC"", ""MD"", ""MP"", ""OG"", ""OT"", ""PO"", ""SI"", ""SP"", ""UN"", ""WC""]",,,,true
+medical_specialty,"[""AllergyandImmunology"", ""Anesthesiology"", ""Anesthesiology-Pediatric"", ""Cardiology"", ""Cardiology-Pediatric"", ""DCPTEAM"", ""Dentistry"", ""Dermatology"", ""Emergency/Trauma"", ""Endocrinology"", ""Endocrinology-Metabolism"", ""Family/GeneralPractice"", ""Gastroenterology"", ""Gynecology"", ""Hematology"", ""Hematology/Oncology"", ""Hospitalist"", ""InfectiousDiseases"", ""InternalMedicine"", ""Nephrology"", ""Neurology"", ""Neurophysiology"", ""Obsterics&Gynecology-GynecologicOnco"", ""Obstetrics"", ""ObstetricsandGynecology"", ""Oncology"", ""Ophthalmology"", ""Orthopedics"", ""Orthopedics-Reconstructive"", ""Osteopath"", ""Otolaryngology"", ""OutreachServices"", ""Pathology"", ""Pediatrics"", ""Pediatrics-AllergyandImmunology"", ""Pediatrics-CriticalCare"", ""Pediatrics-EmergencyMedicine"", ""Pediatrics-Endocrinology"", ""Pediatrics-Hematology-Oncology"", ""Pediatrics-InfectiousDiseases"", ""Pediatrics-Neurology"", ""Pediatrics-Pulmonology"", ""Perinatology"", ""PhysicalMedicineandRehabilitation"", ""PhysicianNotFound"", ""Podiatry"", ""Proctology"", ""Psychiatry"", ""Psychiatry-Addictive"", ""Psychiatry-Child/Adolescent"", ""Psychology"", ""Pulmonology"", ""Radiologist"", ""Radiology"", ""Resident"", ""Rheumatology"", ""Speech"", ""SportsMedicine"", ""Surgeon"", ""Surgery-Cardiovascular"", ""Surgery-Cardiovascular/Thoracic"", ""Surgery-Colon&Rectal"", ""Surgery-General"", ""Surgery-Maxillofacial"", ""Surgery-Neuro"", ""Surgery-Pediatric"", ""Surgery-Plastic"", ""Surgery-PlasticwithinHeadandNeck"", ""Surgery-Thoracic"", ""Surgery-Vascular"", ""SurgicalSpecialty"", ""Urology""]",,,,true
+num_lab_procedures,,1,132,0,false
+num_procedures,,0,6,0,false
+num_medications,,1,81,0,false
+number_outpatient,,0,42,0,false
+number_emergency,,0,76,0,false
+number_inpatient,,0,21,0,false
+diag_1,"[""circulatory"", ""diabetes"", ""digestive"", ""genitourinary"", ""injury"", ""musculoskeletal"", ""neoplasms"", ""other"", ""respiratory""]",,,,true
+diag_2,"[""circulatory"", ""diabetes"", ""digestive"", ""genitourinary"", ""injury"", ""musculoskeletal"", ""neoplasms"", ""other"", ""respiratory""]",,,,true
+diag_3,"[""circulatory"", ""diabetes"", ""digestive"", ""genitourinary"", ""injury"", ""musculoskeletal"", ""neoplasms"", ""other"", ""respiratory""]",,,,true
+number_diagnoses,,1,16,0,false
+max_glu_serum,"["">200"", "">300"", ""Norm"", ""not_measured""]",,,,false
+A1Cresult,"["">7"", "">8"", ""Norm"", ""not_measured""]",,,,false
+metformin,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+repaglinide,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+nateglinide,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+chlorpropamide,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+glimepiride,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+glipizide,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+glyburide,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+pioglitazone,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+rosiglitazone,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+acarbose,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+tolazamide,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+insulin,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+glyburide_metformin,"[""Down"", ""No"", ""Steady"", ""Up""]",,,,false
+change,"[""Ch"", ""No""]",,,,false
+diabetesMed,"[""No"", ""Yes""]",,,,false
+target,"[0, 1, 2]",,,,false

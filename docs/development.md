@@ -22,7 +22,7 @@ uv run ty check             # type check; only errors fail, see [tool.ty] in pyp
 | --- | --- |
 | [`synthdata/`](../synthdata/) | Pipeline implementation |
 | [`scripts/`](../scripts/) | Command-line entry points |
-| [`configs/`](../configs/) | Example configurations (Hepatitis, simulated data, LORIS). The simulated and LORIS datasets are not distributed with the repository. |
+| [`configs/`](../configs/) | Example configurations on public data (Hepatitis: small; diabetes: larger) and their variable schemas |
 | [`docs/`](.) | [User manual](user-manual.md), [metrics guide](metrics-guide.md), [verification record](verification.md) |
 | [`tests/`](../tests/) | Unit and integration tests |
 | [`notebooks/`](../notebooks/) | Optional exploratory work |

@@ -4,6 +4,18 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.60.0 (2026-12-24)
+
+The repository has two example configs, both on public data that anyone can prepare and run: hepatitis (small, minutes on a CPU) and diabetes (larger, several visits per patient, three classes, for a GPU). No metric, score, rank, output file or config key changes, and no new experiment id or golden re-record is needed.
+
+### Added
+
+- **The diabetes example**: `configs/config_diabetes.yaml`, its variable schema and the public domain for the differentially private generators (`configs/schemas/diabetes_variable_schema.csv`, `diabetes_dp_domain.csv`), and `scripts/prepare_diabetes.py`, which downloads the "Diabetes 130-US hospitals" table (UCI id 296, or its copy on OpenML), checks it against the published counts and writes the sample that the config reads. The manual has the steps under "A larger run (diabetes example)", and explains what the domain file is for under "Why the domain must be public".
+
+### Removed
+
+- **`configs/config_sim.yaml` and `configs/config_loris.yaml`**, whose data were never distributed. A run that uses its own copy of either file is not affected. If you pass one of the two by its path in the repository, copy it out before you update. `config_diabetes.yaml` takes over as the template for data with repeated visits and explains the options that the two files explained; the search budgets for a wide table moved to the manual, "Setting HPO budgets".
+
 ## 0.59.3 (2026-12-24)
 
 Cleanup: code that nothing used is gone, and the documentation matches the code again. No metric, score, rank, output file or config key changes, and no new experiment id or golden re-record is needed.

@@ -252,7 +252,7 @@ class RefiDiffConfig:
     checkpoint_every: int = 1000
     #: Number of CatBoost boosting rounds used during each categorical
     #: warm-up/polishing refinement fit. ``100`` is the established practical
-    #: LORIS default; the upstream RefiDiff reference uses CatBoost's default
+    #: default; the upstream RefiDiff reference uses CatBoost's default
     #: budget (normally 1000), which should be selected explicitly for a
     #: reproduction profile.
     catboost_warmup_iterations: int = 100

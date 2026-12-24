@@ -11,7 +11,7 @@ and also written to
     <output root>/logs/<UTC time>_run.log
 
 where ``<output root>`` is the config's ``output_dir`` (for example
-``output/sim/logs/``). Next to it, ``<UTC time>_resources.csv``
+``output/diabetes/logs/``). Next to it, ``<UTC time>_resources.csv``
 records the run's RAM, CPU and GPU use once a minute, and
 ``<UTC time>_resources_by_task.csv`` splits it by model (see
 ``synthdata.resources``); the log gets each stage's peak use and its
@@ -36,7 +36,7 @@ on the same ``<output root>`` stops at once, since both would write the same
 experiment, HPO studies and GPU slot table.
 
 Usage:
-    synthdata-run --config configs/config_sim.yaml [--detach] [--experiment-id ID]
+    synthdata-run --config configs/config_diabetes.yaml [--detach] [--experiment-id ID]
                   [--stages impute generate evaluate [plot]] [--no-plot] [--strict-checks]
                   [--monitor-interval SECONDS] [--dashboard-interval SECONDS]
 """

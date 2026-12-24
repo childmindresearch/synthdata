@@ -1,8 +1,8 @@
 """Move outputs written before 0.46.0 into the one-folder-per-experiment layout.
 
-    synthdata-migrate-layout --config configs/config_sim.yaml --dry-run
-    synthdata-migrate-layout --config configs/config_sim.yaml --experiment-id 20261201T101500Z_baseline
-    synthdata-migrate-layout --config configs/config_sim.yaml --all
+    synthdata-migrate-layout --config configs/config_diabetes.yaml --dry-run
+    synthdata-migrate-layout --config configs/config_diabetes.yaml --experiment-id 20261201T101500Z_baseline
+    synthdata-migrate-layout --config configs/config_diabetes.yaml --all
 
 Experiments of the earlier layout (one tree per stage: ``synthetic_data/``,
 ``evaluation/``, ``plots/``, ``experiments/``) keep working where they are, so

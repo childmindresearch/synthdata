@@ -9,7 +9,7 @@ what signal the data has before it is used to judge generators:
 * rows: train minus the tuning split (all of train when there is none). The
   tuning split and the holdout are never read, so the HPO objective and the
   final scores stay out of sample;
-* score: macro AUPRC (the sim HPO objective), mean over ``--folds``
+* score: macro AUPRC (the example configs' fixed HPO objective), mean over ``--folds``
   patient-grouped, stratified folds (``StratifiedGroupKFold``);
 * the defaults and the config's current ``evaluation.xgboost_params`` are
   scored on the same folds, with the paired fold difference to the best
@@ -23,7 +23,7 @@ and prints the line to paste into the config.
 Imputation must have run (``synthdata-impute --config <path>``).
 
 Usage:
-    python -m scripts.tune_tstr_xgboost --config configs/config_sim.yaml [--trials 60] [--folds 5] [--device cuda]
+    python -m scripts.tune_tstr_xgboost --config configs/config_diabetes.yaml [--trials 60] [--folds 5] [--device cuda]
 """
 
 import argparse

@@ -12,7 +12,7 @@ On a remote machine, forward the port over SSH and open that address on
 your own computer:
 
     ssh -L 8765:localhost:8765 augur
-    synthdata-dashboard --config configs/config_sim.yaml --serve
+    synthdata-dashboard --config configs/config_diabetes.yaml --serve
 
 Usage:
     synthdata-dashboard --config CONFIG [--log RUN_LOG] [--serve] [--port 8765]
