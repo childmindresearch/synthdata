@@ -10,7 +10,7 @@ The repository has two example configs, both on public data that anyone can prep
 
 ### Added
 
-- **The diabetes example**: `configs/config_diabetes.yaml`, its variable schema and the public domain for the differentially private generators (`configs/schemas/diabetes_variable_schema.csv`, `diabetes_dp_domain.csv`), and `scripts/prepare_diabetes.py`, which downloads the "Diabetes 130-US hospitals" table (UCI id 296, or its copy on OpenML), checks it against the published counts and writes the sample that the config reads. The manual has the steps under "A larger run (diabetes example)".
+- **The diabetes example**: `configs/config_diabetes.yaml`, its variable schema and the public domain for the differentially private generators (`configs/schemas/diabetes_variable_schema.csv`, `diabetes_dp_domain.csv`), and `scripts/prepare_diabetes.py`, which downloads the "Diabetes 130-US hospitals" table (UCI id 296, or its copy on OpenML), checks it against the published counts and writes the sample that the config reads. The manual has the steps under "A larger run (diabetes example)", and explains what the domain file is for under "Why the domain must be public".
 
 ### Removed
 
