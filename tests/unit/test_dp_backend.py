@@ -306,6 +306,41 @@ def test_pipeline_writes_scored_set_release_and_privacy_record(clinic, fake_runn
     assert fake_runner == []
 
 
+def test_the_release_has_the_labels_of_ordinal_columns(clinic, fake_runner, tmp_path):
+    """Also one written with codes by an earlier version, which cannot be drawn again."""
+    cfg, _ = clinic
+    labels = ["none", "mild", "moderate", "severe"]
+    source = pd.read_csv(cfg.data.path)
+    source["SEVERITY"] = source["SEVERITY"].map(dict(enumerate(labels)))
+    source.to_csv(tmp_path / "labelled.csv", index=False)
+    schema = pd.read_csv(cfg.data.variable_schema_path, dtype=str, keep_default_na=False)
+    schema.loc[schema["column"] == "SEVERITY", "ordinal_order"] = json.dumps(labels)
+    schema.to_csv(tmp_path / "labelled_schema.csv", index=False)
+    cfg.data.path = str(tmp_path / "labelled.csv")
+    cfg.data.variable_schema_path = str(tmp_path / "labelled_schema.csv")
+    cfg.generation.dp.mechanisms, cfg.generation.dp.epsilons = ["mst"], [1.0]
+    dataset = load_dataset(cfg)
+    run_generation(cfg, dataset)
+
+    out = Path(cfg.generation.output_dir)
+    released = layout.released_dir(out) / "mst_eps1__rep1.csv"
+    first = released.read_bytes()
+    # "none" is a label here; read as text so pandas keeps it.
+    release = pd.read_csv(released, dtype=str, keep_default_na=False)
+    assert set(release["SEVERITY"]) <= {*labels, ""} and len(set(release["SEVERITY"])) > 2
+    assert set(pd.read_csv(out / "mst_eps1__rep1.csv")["SEVERITY"]) <= {0, 1, 2, 3}
+
+    codes = {label: str(code) for code, label in enumerate(labels)}
+    release["SEVERITY"] = release["SEVERITY"].replace(codes)
+    release.to_csv(released, index=False)
+    stored = record.read_record(out)
+    del stored["datasets"]["mst_eps1__rep1"]["released_labels"]
+    record.record_path(out).write_text(json.dumps(stored))
+    fake_runner.clear()
+    run_generation(cfg, dataset)
+    assert released.read_bytes() == first and fake_runner == []
+
+
 def test_missing_codes_of_complete_columns_are_redrawn_from_the_sample():
     domain = {
         "a": dp_domain.ColumnDomain("a", "levels", levels=["x", "y", "z"], nullable=False),

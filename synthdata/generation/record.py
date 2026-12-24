@@ -16,7 +16,8 @@ folder, closes that gap. It holds:
 - ``latest``: the models, searches and replicate count of the latest
   generation run;
 - ``datasets``: the SHA-256 of every synthetic CSV a run wrote or loaded
-  from cache;
+  from cache, and whether its shareable copy holds the labels of ordinal
+  columns (``released_labels``; copies written before 0.61.0 hold codes);
 - ``adopted``: only in a folder taken over from an older version, the CSVs
   that were in it then and have no entry in ``datasets`` yet.
 
@@ -418,9 +419,30 @@ def record_dataset(output_dir, name: str, path) -> None:
         record = read_record(output_dir)
         if record is None:
             return
-        record["datasets"][name] = {"sha256": file_fingerprint(path)}
+        entry = record["datasets"].get(name, {})
+        record["datasets"][name] = {**entry, "sha256": file_fingerprint(path)}
         if name in record.get("adopted", []):
             record["adopted"].remove(name)
+        _save_record(output_dir, record)
+
+
+def release_has_labels(output_dir, name: str) -> bool | None:
+    """Whether ``released/<name>.csv`` was written with ordinal labels (None: not known).
+
+    The file alone cannot always tell: the labels of a column can be numbers
+    that are also codes. Not known without a record or an entry for ``name``.
+    """
+    entry = (read_record(output_dir) or {}).get("datasets", {}).get(name)
+    return None if entry is None else bool(entry.get("released_labels"))
+
+
+def note_release_has_labels(output_dir, name: str) -> None:
+    """Note that ``released/<name>.csv`` holds labels, not codes (see above)."""
+    with FileLock(f"{record_path(output_dir)}.lock"):
+        record = read_record(output_dir)
+        if record is None or name not in record["datasets"]:
+            return
+        record["datasets"][name]["released_labels"] = True
         _save_record(output_dir, record)
 
 

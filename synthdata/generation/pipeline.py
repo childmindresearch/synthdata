@@ -27,6 +27,7 @@ from synthdata.data import (
     in_reference_order,
     read_like,
     remask_synthetic,
+    restore_ordinal_labels,
 )
 from synthdata.generation import cart_fill, class_quota, numeric_format, record
 from synthdata.generation import hpo as hpo_mod
@@ -48,6 +49,7 @@ from synthdata.utils import (
     set_global_seed,
     split_replicate_name,
     start_archive_run,
+    versioned_write,
 )
 
 logger = get_logger(__name__)
@@ -351,7 +353,10 @@ def run_generation(
                 )
 
     remask = cfg.imputation.missing_indicators.remask_synthetic and bool(
-        dataset.missing_indicator_columns or dataset.missing_block_columns
+        dataset.missing_indicator_columns
+        or dataset.missing_block_columns
+        # Nothing to blank, but the scored set holds codes instead of labels.
+        or dataset.encoded_ordinal_orders
     )
 
     cart = {}
@@ -387,7 +392,10 @@ def run_generation(
         return filled, pd.DataFrame(report)
 
     def _write_released(name, df, overwrite, replicate_seed):
-        """Save the re-masked copy that is shared (evaluation scores the filled one)."""
+        """Save the copy that is shared: re-masked, with the labels of ordinal columns.
+
+        Evaluation scores the filled one, which keeps the codes.
+        """
         released = layout.released_dir(output_dir) / f"{name}.csv"
         if remask and (overwrite or not released.exists()):
             ensure_dir(released.parent)
@@ -398,12 +406,57 @@ def run_generation(
                 filled, report = _cart_fill(df, replicate_seed)
                 out = pd.concat([out, filled], axis=1)
                 report.to_csv(released.with_name(f"{name}_recorded_values.csv"), index=False)
-            out.to_csv(released, index=False)
+            _save_release(name, released, out)
+        elif released.exists():
+            _relabel_earlier_release(name, released)
+
+    def _save_release(name, released, frame):
+        """Write a new shareable copy with labels in place of ordinal codes."""
+        frame = restore_ordinal_labels(frame, dataset.encoded_ordinal_orders)
+        # Noted first and written whole: an interruption leaves no copy, which
+        # a rerun writes again, and never one whose values could be taken for codes.
+        record.note_release_has_labels(output_dir, name)
+        partial = released.with_name(f"{released.name}.tmp")
+        frame.to_csv(partial, index=False)
+        os.replace(partial, released)
+
+    def _relabel_earlier_release(name, released):
+        """Put the labels into a shareable copy that a version before 0.61.0 wrote with codes.
+
+        Works on the file itself, as text, so every other value stays as it
+        was, and a differentially private release (which cannot be drawn
+        again) is covered too: the labels come from the schema, not the rows.
+        The earlier file moves to ``superseded/``.
+        """
+        orders = dataset.encoded_ordinal_orders
+        # None: no record says what the file holds, so it is left alone.
+        if not orders or record.release_has_labels(output_dir, name) is not False:
+            return
+        frame = pd.read_csv(released, dtype=str, keep_default_na=False)
+        columns = [c for c in orders if c in frame.columns]
+        frame[columns] = frame[columns].replace("", None)
+        try:
+            frame = restore_ordinal_labels(frame, orders)
+        except ValueError as exc:
+            # Only the type: the text quotes values.
+            logger.warning(
+                "[%s] %s was written by an earlier version and its ordinal columns do not hold "
+                "that version's codes (%s), so it is left as it is",
+                name,
+                released,
+                type(exc).__name__,
+            )
+            return
+        reason = "it held position codes in place of the labels of ordinal columns"
+        with versioned_write(released, output_dir, reason) as draft:
+            frame.to_csv(draft, index=False)
+        record.note_release_has_labels(output_dir, name)
+        logger.info("[%s] put the ordinal labels back into %s", name, released)
 
     def _write_private_release(name, made):
         """Save a differentially private model's release and its privacy record."""
         released = ensure_dir(layout.released_dir(output_dir)) / f"{name}.csv"
-        made["release"].to_csv(released, index=False)
+        _save_release(name, released, made["release"])
         save_json(released.with_name(f"{name}{PRIVACY_RECORD_SUFFIX}"), made["report"])
 
     def _skip_untuned_repeat(name):
@@ -541,16 +594,19 @@ def run_generation(
             if df is not None:
                 logger.info("[%s] using cached synthetic data at %s", name, path)
                 synthetic_datasets[name] = df
+                record.record_dataset(output_dir, name, path)
+                released = layout.released_dir(output_dir) / f"{name}.csv"
                 if not private:
                     _write_released(name, df, overwrite=False, replicate_seed=replicate_seed)
-                elif not (layout.released_dir(output_dir) / f"{name}.csv").exists():
+                elif released.exists():
+                    _relabel_earlier_release(name, released)
+                else:
                     logger.warning(
                         "[%s] the scored set is cached but its release is no longer in %s; "
                         "only a new fit can make it again (generation.force_retrain)",
                         name,
                         layout.released_dir(output_dir),
                     )
-                record.record_dataset(output_dir, name, path)
                 return df
 
         logger.info(

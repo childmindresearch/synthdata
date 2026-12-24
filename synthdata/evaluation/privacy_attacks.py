@@ -327,6 +327,7 @@ def protected_group_masks(
     protected_columns: list,
     categorical: list,
     protected_bins: dict | None = None,
+    group_names: dict | None = None,
 ) -> dict:
     """``{(column, group): (train_mask, holdout_mask)}`` for every protected group.
 
@@ -339,6 +340,9 @@ def protected_group_masks(
     ``categorical`` must list the ordinal columns as well as the nominal ones
     (``Dataset.categorical_columns``). It only decides the groups; the
     classifiers and distances still read an ordinal column as ordered.
+    ``group_names`` (``Dataset.protected_group_names``) names an ordinal
+    column's groups by their labels instead of their codes; which rows are in
+    a group and the order of the groups do not depend on it.
     """
     from synthdata.evaluation.syntheval_eval import (
         PROTECTED_MIN_GROUP_SHARE,
@@ -351,9 +355,13 @@ def protected_group_masks(
     _, (train_bin, hold_bin), protected, _, groups = binarize_protected(
         train, [train, holdout], protected_columns, list(categorical), protected_bins
     )
+
+    def _name(column, group):
+        return (group_names or {}).get(column, {}).get(str(group), str(group))
+
     masks = {}
     for name, (column, group) in groups.items():
-        masks[(column, str(group))] = (
+        masks[(column, _name(column, group))] = (
             train_bin[name].to_numpy() == 1,
             hold_bin[name].to_numpy() == 1,
         )
@@ -362,7 +370,7 @@ def protected_group_masks(
             continue
         shares = train[column].value_counts(normalize=True)
         for value in shares.index[shares >= PROTECTED_MIN_GROUP_SHARE]:
-            masks[(column, str(value))] = (
+            masks[(column, _name(column, value))] = (
                 (train[column] == value).to_numpy(),
                 (holdout[column] == value).to_numpy(),
             )
@@ -900,6 +908,7 @@ def run_privacy_attack_evaluation(
             list(dataset.protected_columns or []),
             dataset.categorical_columns,
             dataset.protected_bins,
+            dataset.protected_group_names(),
         )
         if run_distances
         else {}

@@ -114,6 +114,21 @@ def load_external_datasets(
                     "supply the dataset before missing values are put back (not the "
                     "`released/` copies)."
                 )
+            text = [
+                c
+                for c in required_columns
+                if pd.api.types.is_numeric_dtype(reference[c])
+                and not pd.api.types.is_numeric_dtype(frame[c])
+                and not pd.api.types.is_bool_dtype(frame[c])
+            ]
+            if text:
+                raise ExternalDatasetError(
+                    f"evaluation.external_datasets.{name}: {path} holds text in {len(text)} "
+                    f"column(s) that the training data holds as numbers (first: {text[:5]}). "
+                    "Evaluation reads a column with an ordinal_order as position codes, counted "
+                    "from 0, like the CSVs in `generation/`; the `released/` copies hold its "
+                    "labels."
+                )
             datasets[key] = frame
             info[key] = {
                 "path": str(path.resolve()),

@@ -4,6 +4,21 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.61.0 (2026-12-24)
+
+The synthetic data to share has the original labels of ordinal columns again. The pipeline replaces the labels of a column with an `ordinal_order` in the variable schema by their position, counted from 0, and `released/` used to show these codes: an age of `[60-70)` came out as `6`, which reads as six years. No score, rank or config key changes, no model has to be fitted again, and no new experiment id or golden re-record is needed.
+
+### Fixed
+
+- **`released/<model>.csv` holds the labels**, for every generator, AIM and MST included, and also in columns that are so often missing that only their indicator is modelled. The CSVs in `generation/`, which evaluation scores, keep the codes. Code of your own that reads the codes from `released/` has to read the labels instead.
+- **Existing experiments**: run `synthdata-generate` again with the same config and `--experiment-id`. It reads the cached datasets, puts the labels into the earlier `released/` copies without a new fit, and moves the files with codes to `superseded/`. This also works for an experiment of a version that did not write `generation_record.json`. Copies you have already shared or exported still hold codes.
+- **The fairness and privacy tables name the groups of an ordinal protected column by their labels**: `[50-60)` instead of `5` or, with `data.protected_bins`, `5-5`; merged levels read `[0-10) to [40-50)`. This covers `fairness_gaps_by_group.csv`, `privacy_subgroups.csv`, `privacy_subgroups_detail.csv`, the log disparity pages and the report. Run `synthdata-evaluate` again to get the names in an experiment that is already evaluated. A `protected_map` of your own still decides the names in log disparity.
+
+### Changed
+
+- **A dataset without gaps but with such labels now gets a `released/` copy too**; before, only the CSV with codes existed. `imputation.missing_indicators.remask_synthetic: false` still writes none.
+- **`evaluation.external_datasets` refuses a file that holds text where the training data holds numbers** and says why: evaluation needs the codes, so a `released/` copy cannot be scored.
+
 ## 0.60.0 (2026-12-24)
 
 The repository has two example configs, both on public data that anyone can prepare and run: hepatitis (small, minutes on a CPU) and diabetes (larger, several visits per patient, three classes, for a GPU). No metric, score, rank, output file or config key changes, and no new experiment id or golden re-record is needed.

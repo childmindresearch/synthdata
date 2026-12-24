@@ -463,6 +463,7 @@ def prepare_data_for_analysis(
     protected_map: list[dict[Any, str] | None] | None = None,
     target_bins: list[float] | None = None,
     protected_bins: list[list[float] | None] | None = None,
+    group_names: list[dict[str, str] | None] | None = None,
 ) -> tuple[pd.DataFrame, list[str], dict[str, list[str]], list[str] | None]:
     """Prepare target and protected columns with mapping and optional binning.
 
@@ -480,6 +481,8 @@ def prepare_data_for_analysis(
         protected_map: Optional list of mapping dicts, aligned with protected_cols.
         target_bins: Optional list of bin edges for target column.
         protected_bins: Optional list of bin edge lists, aligned with protected_cols.
+        group_names: Optional list of ``{group: name}`` dicts, aligned with protected_cols,
+            applied to the groups after mapping and binning (ordinal codes to labels).
 
     Returns:
         Tuple of:
@@ -583,7 +586,17 @@ def prepare_data_for_analysis(
             values = binned.astype("object").fillna("OutOfRange")
             order_maps[derived_col] = labels + ["OutOfRange"]
 
-        out[derived_col] = values.astype(str)
+        values = values.astype(str)
+        names = group_names[idx] if group_names is not None else None
+        if names:
+            values = values.map(lambda group, names=names: names.get(group, group))
+            order_maps[derived_col] = (
+                [names.get(group, group) for group in order_maps[derived_col]]
+                if bins is not None
+                else list(dict.fromkeys(names.values()))
+            )
+
+        out[derived_col] = values
         derived_cols.append(derived_col)
 
     return out, derived_cols, order_maps, target_order
@@ -604,6 +617,7 @@ def compute_log_disparity_report(
     protected_map: list[dict[Any, str] | None] | None = None,
     target_bins: list[float] | None = None,
     protected_bins: list[list[float] | None] | None = None,
+    group_names: list[dict[str, str] | None] | None = None,
 ) -> dict[str, Any]:
     """Compute comprehensive log disparity fairness report for synthetic dataset.
 
@@ -627,6 +641,8 @@ def compute_log_disparity_report(
         target_bins: Optional list of bin edges for binning target column.
         protected_bins: Optional list of bin edge lists for binning protected
             columns, aligned with protected_cols.
+        group_names: Optional list of ``{group: name}`` dicts that name the groups,
+            aligned with protected_cols (see prepare_data_for_analysis).
 
     Returns:
         Dictionary containing:
@@ -677,6 +693,7 @@ def compute_log_disparity_report(
             protected_map=protected_map,
             target_bins=target_bins,
             protected_bins=protected_bins,
+            group_names=group_names,
         )
     )
 
@@ -688,6 +705,7 @@ def compute_log_disparity_report(
         protected_map=protected_map,
         target_bins=target_bins,
         protected_bins=protected_bins,
+        group_names=group_names,
     )
 
     # Aggregate counts
@@ -1261,8 +1279,11 @@ def _build_sunburst_trace(
 
         for c in protected_group_cols[:depth]:
             if c in protected_order_map:
+                known = protected_order_map[c]
+                # A value outside the map keeps its name instead of becoming NaN.
+                others = sorted(set(level_rows[c]) - set(known))
                 level_rows[c] = pd.Categorical(
-                    level_rows[c], categories=protected_order_map[c], ordered=True
+                    level_rows[c], categories=[*known, *others], ordered=True
                 )
 
         level_rows = level_rows.sort_values(sort_cols)

@@ -118,7 +118,8 @@ class DataConfig:
     #: ``{age: [0, 18, 30, 45, 60, 200]}``. Bins include their upper edge
     #: (the first also its lower edge); values outside every bin belong to
     #: no group. Edges on an ordinal column's codes (its ``ordinal_order``
-    #: counted from 0) merge its levels. Used by the fairness and per-group
+    #: counted from 0) merge its levels; the output names each group by its
+    #: labels. Used by the fairness and per-group
     #: privacy metrics, the HPO protected-group
     #: screens (which fall back to train quartiles without bins) and, unless
     #: ``evaluation.log_disparity.protected_bins`` is set, by log disparity.
@@ -143,6 +144,8 @@ class DataConfig:
     #: ``kind`` is ``categorical`` or ``continuous``. An optional
     #: ``ordinal_order`` uses square brackets to give the lowest-to-highest
     #: order for an ordinal categorical variable; a blank value means nominal.
+    #: The pipeline works with the position in that order, counted from 0; the
+    #: synthetic data in ``released/`` has the labels again.
     #:
     #: The schema is intentionally mandatory for new datasets. The loader validates exact
     #: coverage after source cleanup and fails on missing, duplicate, or stale declarations.
@@ -319,7 +322,9 @@ class MissingIndicatorConfig:
     #: tuning split get an indicator; rarer missingness gets none.
     min_missing_fraction: float = 0.05
     #: Write ``released/<model>.csv`` with values blanked where the synthetic
-    #: indicator is 1 and the indicator columns dropped.
+    #: indicator is 1, the indicator columns dropped and the labels of
+    #: ordinal columns in place of their codes. False writes no such copy
+    #: (except for the differentially private models, which always have one).
     remask_synthetic: bool = True
     #: Columns missing in at least this share of those rows keep only their
     #: indicator: their values are neither imputed nor generated, and the
@@ -1180,7 +1185,8 @@ class LogDisparityConfig:
     #: Readable labels for target values in the report, ``{value: label}``.
     target_map: dict | None = None
     #: Readable labels per protected column, aligned with
-    #: ``protected_columns`` (null entries keep the raw values).
+    #: ``protected_columns`` (null entries keep the raw values, or show the
+    #: labels of an ordinal column). Keys of an ordinal column are its codes.
     protected_map: list | None = None
     #: Bin edges per protected column, aligned with ``protected_columns``
     #: (null = use the values as groups), e.g. ``[null, [0, 18, 30, 60, 200]]``.
