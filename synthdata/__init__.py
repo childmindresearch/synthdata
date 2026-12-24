@@ -4,7 +4,7 @@ This package turns the exploratory work in ``notebooks/test_hepatitis_data.ipynb
 and ``notebooks/ctgan_hpo_hepatitis.ipynb`` into reusable, config-driven modules:
 
 - :mod:`synthdata.data` -- generic dataset loading (UCI or local CSV), typing, splitting
-- :mod:`synthdata.imputation` -- TabImpute-based missing data imputation
+- :mod:`synthdata.imputation` -- missing data imputation (miceforest by default)
 - :mod:`synthdata.generation` -- synthetic data generation (one backend per library, listed
   in :mod:`synthdata.generation.registry`), with Optuna hyperparameter optimization
 - :mod:`synthdata.evaluation` -- combined synthcity + SynthEval + custom (fairness/log-disparity)

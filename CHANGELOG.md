@@ -4,6 +4,19 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.59.2 (2026-12-23)
+
+CDTD uses the GPU on machines with drivers for CUDA 12.8, and an imputer that cannot run says so. No config key or output file changes, and no new experiment id or golden re-record is needed.
+
+### Changed
+
+- **CDTD's environment has a PyTorch for CUDA 12.8 on Linux x86_64** (2.11.0 instead of 2.14.1, which needs a driver for CUDA 13). With an older driver CDTD used to train on the CPU, for hours instead of minutes. The next run that includes CDTD downloads the new version; with `compute.sync_envs: false`, run `synthdata-setup --models cdtd` first. On the CPU the rows are the same as before. On a GPU they never repeated exactly (below), and training takes as long as before.
+
+### Fixed
+
+- **`imputation.method: tabimpute` now says that it does not work**, instead of failing with a missing-module error during imputation. The latest `tabimpute` (0.0.4) needs `tabpfn` 6.0.0, and the TabPFN generators need a newer version. `synthdata-run` stops before it starts when the impute stage is selected, and `synthdata-impute` stops with the same message unless it can reuse data that is already imputed; use `miceforest`, the default. Configs that name `tabimpute` still load, so finished experiments stay readable, and `--stages generate evaluate` still continues one from its imputed data. The manual, the shipped configs and docs/verification.md say so too.
+- **The documentation said that CDTD repeats exactly with one seed. That holds on the CPU, not on a GPU**: two GPU fits with the same seed give similar datasets with different rows (docs/verification.md has the measurements and the cause). Nothing in the model changed.
+
 ## 0.59.1 (2026-12-23)
 
 Rare cases around the training limit of 0.57.0, and DDPM on the CPU of a machine with a GPU. No metric value, score, rank or config key changes, and no new experiment id or golden re-record is needed.

@@ -1,6 +1,6 @@
 [project]
 name = "synthdata"
-version = "0.59.1"
+version = "0.59.2"
 description = "Sandbox for synthetic data generation and evaluation"
 authors = [
     {name = "Alp Erkent", email = "alp.erkent@childmind.org"},
@@ -40,8 +40,8 @@ dependencies = [
     "torch>=2.7.1",
     "torchvision>=0.22.1",
     "fairlearn>=0.13",
-    # TabPFN (generator, optional panel classifier) and TabImpute (imputer).
-    # They share this environment without a conflict.
+    # TabPFN (generator, optional panel classifier) and TabImpute (imputer),
+    # which cannot run with this TabPFN (synthdata/imputation/tabimpute_backend.py).
     "tabpfn",
     "tabpfn-extensions[unsupervised]",
     "tabimpute",

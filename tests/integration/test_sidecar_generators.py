@@ -116,8 +116,11 @@ def _toy(n=400, seed=0):
     return df
 
 
-def test_wrapper_reproduces_the_authors_recipe(tmp_path):
+def test_wrapper_reproduces_the_authors_recipe(tmp_path, monkeypatch):
     """Our runner adds nothing to the model: same seed, same rows as main.ipynb."""
+    # Both fits run on the CPU since 0.59.2: on a GPU two CDTD fits with one
+    # seed differ (docs/verification.md, row cdtd), so equal rows there were luck.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     toy = _toy()
     ours = cdtd_backend.run_cdtd(
         toy,

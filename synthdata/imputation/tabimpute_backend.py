@@ -6,16 +6,43 @@ category values via softmax + argmax). Includes a small compatibility shim for
 version drift between the pinned ``tabpfn`` version and the one ``tabimpute`` was
 built against (see the shim's docstring for details).
 
-This is the default imputation backend (``imputation.method: tabimpute``). For
-wide datasets where one-hot encoding many categorical columns causes
-out-of-memory errors, see :mod:`synthdata.imputation.refidiff_backend`.
+**It does not work with the TabPFN version this project installs**: the latest
+release, tabimpute 0.0.4, pins tabpfn 6.0.0 and loads a pickled part of its
+network whose classes are in ``tabpfn.model.encoders``, which later versions no
+longer have, and the TabPFN generators need a later one. :func:`incompatibility`
+says so before a run. The code is kept for a tabimpute release that works with
+the installed TabPFN; review that check and the shim when upgrading, since both
+look for this module.
+
+Selected with ``imputation.method: tabimpute``; the default is
+:mod:`synthdata.imputation.miceforest_backend`. For wide datasets where one-hot
+encoding many categorical columns causes out-of-memory errors, see
+:mod:`synthdata.imputation.refidiff_backend`.
 """
+
+from importlib.metadata import version
 
 import pandas as pd
 
 from synthdata.data import decode_label_encoded_columns, label_encode_non_numeric_columns
 
 _SHIM_APPLIED = False
+
+
+def incompatibility() -> str | None:
+    """Why TabImpute cannot run with the installed TabPFN, or None when it can."""
+    try:
+        import tabpfn.model.encoders  # noqa: F401 - only whether it is there
+    except ModuleNotFoundError as exc:
+        if not (exc.name or "").startswith("tabpfn.model"):
+            raise  # another package is missing
+        return (
+            "imputation.method: tabimpute does not work with the installed TabPFN version "
+            f"({version('tabpfn')}): tabimpute 0.0.4 needs tabpfn 6.0.0, and the TabPFN "
+            "generators need a newer one. Use imputation.method: miceforest, the default. (An "
+            "experiment whose data is already imputed can go on: --stages generate evaluate.)"
+        )
+    return None
 
 
 def _apply_tabpfn_compat_shim() -> None:
@@ -61,8 +88,11 @@ def impute_dataframe(
     """Impute missing values in ``feature_columns`` of ``df`` via TabImputeCategorical.
 
     The target column is assumed fully observed and is passed through unchanged.
-    Returns a new DataFrame with the same column order as ``df``.
+    Returns a new DataFrame with the same column order as ``df``. Raises
+    RuntimeError when the installed TabPFN cannot run TabImpute.
     """
+    if problem := incompatibility():
+        raise RuntimeError(problem)
     _apply_tabpfn_compat_shim()
     from tabimpute.interface import TabImputeCategorical
 
