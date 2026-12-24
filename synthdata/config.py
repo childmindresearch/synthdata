@@ -575,6 +575,10 @@ class CDTDConfig:
     (``uv sync --project envs/cdtd``) and run as a subprocess; see
     ``synthdata/generation/cdtd_backend.py``. It fits on the imputed train
     split, like the synthcity models. No HPO.
+
+    Warning: with the default training length it can memorize a small table.
+    On the diabetes example it leaked far more than any other generator; read
+    the warning in the user manual ("Generators") before sharing its data.
     """
 
     #: On by default (among the strongest models on the simulated clinical
