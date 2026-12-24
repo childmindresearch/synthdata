@@ -9,7 +9,7 @@ synthdata.dependencies), with the full tables in ``dependencies_*.parquet``.
 Advisory: nothing is changed.
 
 Usage:
-    synthdata-dependencies --config configs/config_sim.yaml [--max-lhs 1] [--max-error 0.01]
+    synthdata-dependencies --config configs/config_diabetes.yaml [--max-lhs 1] [--max-error 0.01]
 """
 
 import argparse

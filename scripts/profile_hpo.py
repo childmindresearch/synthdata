@@ -15,7 +15,7 @@ No data rows are written. Imputation must have run: pass ``--impute`` or run
 ``synthdata-impute --config <path>`` first.
 
 Usage:
-    python -m scripts.profile_hpo --config configs/config_sim.yaml [--impute] [--trials 2] [--models ctgan arf]
+    python -m scripts.profile_hpo --config configs/config_diabetes.yaml [--impute] [--trials 2] [--models ctgan arf]
 """
 
 import argparse

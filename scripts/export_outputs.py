@@ -19,7 +19,7 @@ time: check the export folder against your data environment's output rules
 before it leaves.
 
 Usage:
-    synthdata-export --config configs/config_sim.yaml --dest /path/to/export
+    synthdata-export --config configs/config_diabetes.yaml --dest /path/to/export
                      [--max-tier no-data|aggregate|real-detail] [--experiment-id ID]
                      [--dataset-version VERSION] [--list]
 """

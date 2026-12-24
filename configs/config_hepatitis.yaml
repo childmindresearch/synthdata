@@ -29,7 +29,7 @@ data:
   # Source normalization (dataset quirks): uppercase names, 1/2 codes to 0/1.
   uppercase_columns: true
   remap_binary_one_two: true
-  # Column roles (see config_sim.yaml). UCI Hepatitis has no linkable
+  # Column roles (explained in config_diabetes.yaml). UCI Hepatitis has no linkable
   # identifiers beyond age and sex; the liver biopsy result is the secret.
   # Every row is a different patient, so there is no patient_id_column.
   quasi_identifier_columns: [AGE, SEX]
@@ -84,7 +84,7 @@ generation:
     enabled: true
     # Objective scored on the tuning split by a fixed XGBoost trained on the
     # synthetic rows; auto picks one of the candidates per model (see
-    # config_sim.yaml and docs/user-manual.md).
+    # config_diabetes.yaml and docs/user-manual.md).
     objective: auto
     # Screens a trial must pass to be chosen as best (the protected-column and
     # memorization screens keep their defaults).

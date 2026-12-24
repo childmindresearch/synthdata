@@ -9,7 +9,7 @@ generator and samples from it, not during its CPU work (TSTR scoring,
 screens, saving).
 
 With ``compute.fits_per_gpu: auto`` there is no limit on the fits sharing a
-GPU: measured on the LORIS data (scripts/gpu_concurrency.py), CTGAN fits
+GPU: measured on a 1,090-column clinical table (scripts/gpu_concurrency.py), CTGAN fits
 sharing one GPU trained 1.33 times faster in total at two at once and 1.72
 times at six, and a mix of DDPM and CTGAN fits got as much done as CTGAN
 alone, so holding fits back only left the GPU part idle. A number caps the

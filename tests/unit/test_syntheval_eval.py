@@ -40,10 +40,10 @@ pytestmark = pytest.mark.unit
 
 class TestBuildBinaryTargetSeries:
     def test_maps_positive_and_negative_classes(self):
-        series = pd.Series([0, 1, 2, 0, 2], name="CGAS_class")
+        series = pd.Series([0, 1, 2, 0, 2], name="severity_class")
         out = build_binary_target_series(series, positive_classes=[0, 1], negative_classes=[2])
         assert out.tolist() == [1, 1, 0, 1, 0]
-        assert out.name == "CGAS_class"
+        assert out.name == "severity_class"
 
     def test_output_is_int_dtype(self):
         # Must be int (not float): SynthEval's AnalysisConfig only treats
@@ -75,8 +75,8 @@ class TestJoblibCleanup:
         assert shutdown_calls == [(True, True)]
 
     def test_unmapped_value_raises(self):
-        series = pd.Series([0, 1, 2], name="CGAS_class")
-        with pytest.raises(ValueError, match="CGAS_class"):
+        series = pd.Series([0, 1, 2], name="severity_class")
+        with pytest.raises(ValueError, match="severity_class"):
             build_binary_target_series(series, positive_classes=[0], negative_classes=[2])
 
     def test_unmapped_value_message_lists_offending_value(self):

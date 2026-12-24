@@ -36,7 +36,7 @@ The generators to run are listed under `generation.models` in the configuration;
 
 ## Usage
 
-Copy [`configs/config_hepatitis.yaml`](configs/config_hepatitis.yaml) (small; runs on a CPU) or [`configs/config_sim.yaml`](configs/config_sim.yaml) (wide, with repeated visits per patient) and adapt its `data` section. Then run the pipeline:
+Copy [`configs/config_hepatitis.yaml`](configs/config_hepatitis.yaml) (small; runs on a CPU) or [`configs/config_diabetes.yaml`](configs/config_diabetes.yaml) (larger, with repeated visits per patient; for a GPU) and adapt its `data` section, or run either as it is: both use public data. The diabetes table is prepared once with `uv run python -m scripts.prepare_diabetes`; hepatitis downloads by itself. Then run the pipeline:
 
 ```bash
 uv run synthdata-run --config path/to/config.yaml           # all stages
