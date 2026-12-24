@@ -619,8 +619,9 @@ class TestMaskOutliersAsMissing:
         pd.testing.assert_series_equal(out_calm.loc[fit_index, "x"], out_wild.loc[fit_index, "x"])
         assert out_wild["x"].iloc[-2:].isna().all()
         assert out_calm["x"].iloc[-2:].notna().all()
-        # The log counts masked cells and never prints a value.
-        assert "999" not in caplog.text
+        # The log counts masked cells and never prints a value. Messages only: the full
+        # text also holds the line number of the call.
+        assert "999" not in "".join(caplog.messages)
         assert "outlier value(s)" in caplog.text
 
     def test_column_constant_in_the_fit_rows_is_skipped_with_a_warning(self, caplog):

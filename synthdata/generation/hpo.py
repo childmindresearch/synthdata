@@ -137,6 +137,9 @@ HEADROOM_SKIP_ATTR = "headroom_skip"
 #: Study attribute: fingerprint of the data and settings the search ran on
 #: (see :func:`check_study_fingerprint`).
 STUDY_FINGERPRINT_ATTR = "search_fingerprint"
+#: Study attribute: "quadratic" when its trials' kappa has quadratic weights
+#: (see :func:`check_kappa_weights`).
+KAPPA_WEIGHTS_ATTR = "kappa_weights"
 #: User attribute that makes an objective function fit with another seed
 #: (the top-k refit; see :func:`trial_seed`).
 REFIT_SEED_ATTR = "refit_seed"
@@ -622,7 +625,7 @@ def build_hpo_eval_fn(
     match_prior: bool = True,
     workspace: str | Path | None = None,
     protected_columns: Sequence[str] = (),
-    ordinal_target: bool = False,
+    target_order: list | None = None,
     protected_bins: dict | None = None,
     xgb_params: dict | None = None,
     n_samples: int | None = None,
@@ -647,6 +650,8 @@ def build_hpo_eval_fn(
     (``{objective: {"trtr", "chance", "se", "z"}}``) for ``objective: auto``.
     ``protected_columns`` get the protected-group screens and per-group TSTR,
     grouped by ``protected_bins`` where given (see :func:`protected_groups`).
+    ``target_order`` lists an ordinal target's levels from low to high; kappa
+    then has quadratic weights, as in the holdout TSTR.
     ``xgb_params`` overrides the TSTR classifier's defaults
     (``evaluation.xgboost_params``), so HPO selects against the same
     classifier that evaluation scores with. The real-vs-synthetic detection
@@ -659,7 +664,7 @@ def build_hpo_eval_fn(
             "synthcity_composite for a numeric target"
         )
     prior = search_train_df[target_column].value_counts(normalize=True)
-    classes = target_classes(pd.Series(prior.index), ordinal_target)
+    classes = target_classes(pd.Series(prior.index))
     seeds = [seed + i for i in range(hpo_cfg.tstr_seeds)]
     groupers = protected_groups(
         search_train_df, list(protected_columns), protected_bins=protected_bins
@@ -676,7 +681,7 @@ def build_hpo_eval_fn(
             seeds,
             n_bootstrap=hpo_cfg.n_bootstrap,
             groups=tuning_groups,
-            ordinal=ordinal_target,
+            target_order=target_order,
             xgb_params=xgb_params,
         )
 
@@ -809,6 +814,9 @@ def build_hpo_eval_fn(
         )
         return TrialScore(value, constraints, attrs)
 
+    if "tstr_kappa" in headroom and target_order is not None and len(classes) > 2:
+        # With two classes the weighted and the unweighted kappa are the same.
+        headroom["tstr_kappa"]["weights"] = "quadratic"
     # The real-data ceiling and chance level per objective, read by the
     # generation stage for its log (see HPOEvalFn).
     eval_fn.headroom = headroom  # ty: ignore[missing-attribute]
@@ -966,6 +974,33 @@ def check_study_fingerprint(study: optuna.Study, fingerprint: str | None) -> Non
             f"{stored[:12]} != {fingerprint[:12]}). Its trials cannot be mixed with new ones: "
             "start a new experiment, or point generation.hpo.storage at a new file."
         )
+
+
+def check_kappa_weights(study: optuna.Study, hpo_cfg: HPOConfig, headroom: dict) -> None:
+    """Stop before new trials join ones whose kappa was scored with other weights.
+
+    Before 0.61.0 an ordinal target's kappa was unweighted. That matters only
+    for a study that selects, or may still choose to select, on kappa. Called
+    when a search is run or resumed, so the cached result of a finished one
+    stays usable. ``headroom`` (of the eval function) says which kappa it computes.
+    """
+    objective = study.user_attrs.get(STUDY_OBJECTIVE_ATTR) or hpo_cfg.objective
+    selects = hpo_cfg.objective_candidates if objective == "auto" else [objective]
+    weights = headroom.get("tstr_kappa", {}).get("weights")
+    if "tstr_kappa" not in selects:
+        return
+    stored = study.user_attrs.get(KAPPA_WEIGHTS_ATTR)
+    # A headroom skip has no trials, but it was decided on the same kappa.
+    if stored != weights and (study.trials or HEADROOM_SKIP_ATTR in study.user_attrs):
+        raise StaleOutputsError(
+            f"The stored Optuna study {study.study_name!r} was scored with "
+            f"{stored or 'unweighted'} kappa, and this run uses {weights or 'unweighted'} kappa "
+            "(quadratic for an ordinal target, since synthdata 0.61.0), so its trials cannot be "
+            "compared with new ones. Start a new experiment, or point generation.hpo.storage at "
+            "a new file."
+        )
+    if weights is not None:
+        study.set_user_attr(KAPPA_WEIGHTS_ATTR, weights)
 
 
 def check_stored_study(
@@ -1564,6 +1599,7 @@ def run_study(
     objective_fn = _with_fail_reason(objective_fn)
     study = create_study(study_name, hpo_cfg, output_dir, seed)
     check_study_fingerprint(study, fingerprint)
+    check_kappa_weights(study, hpo_cfg, headroom or {})
     n_stored = len(study.trials)
     started = time.monotonic()
 
@@ -1673,6 +1709,7 @@ def run_study(
         )
     elif objective is None and hpo_cfg.objective == "auto":
         probe = create_study(f"{study_name}_probe", hpo_cfg, output_dir, seed, random=True)
+        check_kappa_weights(probe, hpo_cfg, headroom or {})
         n_probe_stored = len(probe.trials)
         if not probe.trials:
             enqueue(probe)

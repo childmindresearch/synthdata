@@ -243,6 +243,7 @@ def main() -> None:
         cfg.seed,
         match_prior=match_prior,
         workspace=workspace,
+        target_order=dataset.target_order,
         xgb_params=cfg.evaluation.xgboost_params,
         n_samples=cfg.generation.rows_for(len(dataset.search_train_imputed_df)),
     )

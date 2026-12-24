@@ -1123,7 +1123,7 @@ Each operating system and device (CPU or CUDA) keeps its own reference, because 
    target,categorical,
    ```
 
-   `kind` is `categorical` or `continuous`. For an ordered categorical column, `ordinal_order` lists its values from lowest to highest; leave it blank for unordered categories. Columns in `drop_columns` and the patient ID are left out.
+   `kind` is `categorical` or `continuous`. For an ordered categorical column, `ordinal_order` lists its values from lowest to highest; leave it blank for unordered categories. This holds for the target too: its order decides whether Cohen's kappa is quadratic-weighted. Columns in `drop_columns` and the patient ID are left out.
 3. **Set the target and patient ID.** `data.target_column` and, if a person can have several rows, `data.patient_id_column`. Add `drop_rows_missing_target: true` if some targets are missing.
 4. **Assign column roles** ([section 5](#column-roles)). Decide with someone who knows the data what an attacker could plausibly know (quasi-identifiers) and what must stay secret (sensitive).
 5. **Choose stratification.** Target first, then the most important protected columns, with bins for continuous ones.

@@ -330,7 +330,7 @@ def run_generation(
             workspace=layout.cache_dir(output_dir) / "synthcity_workspace",
             protected_columns=dataset.protected_columns,
             protected_bins=dataset.protected_bins,
-            ordinal_target=dataset.target_column in dataset.ordinal_columns,
+            target_order=dataset.target_order,
             xgb_params=cfg.evaluation.xgboost_params,
             n_samples=hpo_n_samples,
         )

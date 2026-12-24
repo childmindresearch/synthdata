@@ -613,7 +613,7 @@ class TestAnonymeterNoise:
         column = ("custom", "privacy", "anonymeter_inference_risk")
         raw = pd.DataFrame({column: dict(zip(names, risk, strict=True))})
         raw.columns = pd.MultiIndex.from_tuples(raw.columns)
-        rows = primary.holdout_rows(np.arange(10), None, None, {"attacks": attacks}, False)
+        rows = primary.holdout_rows(np.arange(10), None, None, {"attacks": attacks}, None)
         spec = primary.resolve_primary(["anonymeter_inference_risk"], raw, pd.DataFrame())
         return raw, spec, rows, column
 

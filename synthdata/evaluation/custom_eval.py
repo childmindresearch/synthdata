@@ -232,7 +232,7 @@ def dataset_tstr_scores(
     classes: list,
     seeds: list,
     groups: pd.Series | None = None,
-    ordinal: bool = False,
+    target_order: list | None = None,
     xgb_params: dict | None = None,
 ) -> DatasetTSTRScores:
     """TSTR (fit on all synthetic rows, score on the real test split), TSTS
@@ -262,7 +262,7 @@ def dataset_tstr_scores(
         nominal_columns,
         classes,
         seeds,
-        ordinal=ordinal,
+        target_order=target_order,
         xgb_params=xgb_params,
         keep_rows=True,
     )
@@ -274,7 +274,7 @@ def dataset_tstr_scores(
             classes,
             seeds,
             groups,
-            ordinal,
+            target_order,
             xgb_params,
             test_df,
         )
@@ -289,7 +289,7 @@ def dataset_tstr_scores(
 
 
 def _tsts_scores(
-    synthetic_df, target, nominal_columns, classes, seeds, groups, ordinal, xgb_params, test_df
+    synthetic_df, target, nominal_columns, classes, seeds, groups, target_order, xgb_params, test_df
 ) -> tuple[TSTRScores, TSTRScores, np.ndarray] | None:
     """TSTS of one synthetic dataset, its fit's score on ``test_df`` and the
     resampling unit of each row TSTS was scored on; None when the dataset
@@ -327,7 +327,7 @@ def _tsts_scores(
             nominal_columns,
             classes,
             seeds,
-            ordinal=ordinal,
+            target_order=target_order,
             xgb_params=xgb_params,
             keep_rows=True,
         )
@@ -385,8 +385,7 @@ def run_tstr_evaluation(
     target = dataset.target_column
     train_df = dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df")
     test_df = dataset.test_imputed_df
-    ordinal = target in dataset.ordinal_columns
-    classes = target_classes(train_df[target], ordinal)
+    classes = target_classes(train_df[target])
     seeds = [seed + i for i in range(n_seeds)]
 
     # Models are scored in parallel processes per compute_cfg; a failed one
@@ -413,7 +412,7 @@ def run_tstr_evaluation(
             dataset.nominal_columns,
             classes,
             seeds,
-            ordinal=ordinal,
+            target_order=dataset.target_order,
             xgb_params=xgb_params,
             keep_rows=True,
         )
@@ -426,7 +425,9 @@ def run_tstr_evaluation(
         )
         reference = None
     run = run_per_model(
-        functools.partial(dataset_tstr_scores, ordinal=ordinal, xgb_params=xgb_params),
+        functools.partial(
+            dataset_tstr_scores, target_order=dataset.target_order, xgb_params=xgb_params
+        ),
         {
             name: (
                 syn_df[train_df.columns],
@@ -526,7 +527,7 @@ def run_fairness_gap_evaluation(
     if not masks:
         logger.info("[custom] fairness gaps: no protected group to compare; skipping")
         return {}
-    classes = target_classes(train_df[target], target in dataset.ordinal_columns)
+    classes = target_classes(train_df[target])
     real = real_holdout_predictions(
         size_matched_real_rows(train_df, reference_rows, seed, target),
         test_df,

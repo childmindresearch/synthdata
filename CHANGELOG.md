@@ -6,18 +6,21 @@ Each entry says what a user sees change, which config keys or output files are n
 
 ## 0.61.0 (2026-12-24)
 
-The synthetic data to share has the original labels of ordinal columns again. The pipeline replaces the labels of a column with an `ordinal_order` in the variable schema by their position, counted from 0, and `released/` used to show these codes: an age of `[60-70)` came out as `6`, which reads as six years. No score, rank or config key changes, no model has to be fitted again, and no new experiment id or golden re-record is needed.
+The synthetic data to share has the original labels of ordinal columns again. The pipeline replaces the labels of a column with an `ordinal_order` in the variable schema by their position, counted from 0, and `released/` used to show these codes: an age of `[60-70)` came out as `6`, which reads as six years. An ordinal target is now scored with the quadratic-weighted kappa that the manual describes. **Without an ordinal target** no score or rank changes, no model has to be fitted again, and no new experiment id is needed. **With one**, the kappa scores change, and ranks with them: run `synthdata-evaluate` again before comparing with an earlier run. No config key changes, and no golden re-record is needed.
 
 ### Fixed
 
 - **`released/<model>.csv` holds the labels**, for every generator, AIM and MST included, and also in columns that are so often missing that only their indicator is modelled. The CSVs in `generation/`, which evaluation scores, keep the codes. Code of your own that reads the codes from `released/` has to read the labels instead.
 - **Existing experiments**: run `synthdata-generate` again with the same config and `--experiment-id`. It reads the cached datasets, puts the labels into the earlier `released/` copies without a new fit, and moves the files with codes to `superseded/`. This also works for an experiment of a version that did not write `generation_record.json`. Copies you have already shared or exported still hold codes.
 - **The fairness and privacy tables name the groups of an ordinal protected column by their labels**: `[50-60)` instead of `5` or, with `data.protected_bins`, `5-5`; merged levels read `[0-10) to [40-50)`. This covers `fairness_gaps_by_group.csv`, `privacy_subgroups.csv`, `privacy_subgroups_detail.csv`, the log disparity pages and the report. Run `synthdata-evaluate` again to get the names in an experiment that is already evaluated. A `protected_map` of your own still decides the names in log disparity.
+- **Kappa is quadratic-weighted for an ordinal target**, so predicting a class next to the true one costs less than predicting one far away. The manual said so, but a target with an `ordinal_order` was never recognised as ordinal and got the unweighted kappa. This changes every kappa column of `tstr_holdout.csv` (`tstr_kappa`, `tsts_kappa`, the kappa transfer gap and its terms), the ranking that uses them, and the kappa logged by HPO. Kappa does not change for a nominal target or one with two classes, and macro AUPRC, macro-F1 and balanced accuracy do not change for any target.
+- **An unfinished search on kappa is not continued across this change.** With an ordinal target of three or more classes and `tstr_kappa` as the HPO `objective` (or added to `objective_candidates`; it is not there by default), `synthdata-generate` stops when it would add trials to a search of an earlier version, whose trials were scored without the weights. Start a new experiment for it. The cached datasets of a finished search can still be reused.
 
 ### Changed
 
 - **A dataset without gaps but with such labels now gets a `released/` copy too**; before, only the CSV with codes existed. `imputation.missing_indicators.remask_synthetic: false` still writes none.
 - **`evaluation.external_datasets` refuses a file that holds labels where the training data holds codes** and says why: evaluation needs the codes, so a `released/` copy cannot be scored. When number labels could also be codes, it warns.
+- **An ordinal target's `ordinal_order` has to list every value in the data**, as for an ordinal feature. A value it lacks stops the load with a message that names it.
 
 ## 0.60.1 (2026-12-24)
 

@@ -149,6 +149,10 @@ class Dataset:
     #: their indicator, which the released synthetic data holds again, and
     #: leaves out those whose labels are the positions (``[0, 1, 2]``).
     encoded_ordinal_orders: dict = dataclasses.field(default_factory=dict)
+    #: The target's values from low to high when it is declared ordinal, else
+    #: ``None``. The target is not listed in ``ordinal_columns``, which holds
+    #: features only, and keeps its own values when a variable schema is used.
+    target_order: list | None = None
     #: User-facing copies with configured ordinal labels restored.
     full_imputed_decoded_df: pd.DataFrame | None = None
     train_imputed_decoded_df: pd.DataFrame | None = None
@@ -612,6 +616,39 @@ def encode_ordinal_columns(df: pd.DataFrame, ordinal_categories: dict) -> pd.Dat
             )
         out[col] = out[col].map(cat_to_idx).astype(float)
     return out
+
+
+def level_key(value):
+    """``value`` in a form that is equal for the same level read in different ways.
+
+    A level written 1 in the variable schema can be 1, 1.0 or "1" in a frame,
+    depending on the column's type and on whether it was read back from a CSV.
+    """
+    text = str(value)
+    if text in ("True", "False"):
+        return float(text == "True")
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
+def ordinal_target_order(values: pd.Series, order: list) -> list:
+    """``order``, the target's declared levels, after checking that it lists every value.
+
+    The same rule as for an ordinal feature (:func:`encode_ordinal_columns`):
+    a value without a declared place stops the load, because no distance to
+    the other classes is defined for it.
+    """
+    known = {level_key(level) for level in order}
+    unknown = [v for v in values.dropna().unique().tolist() if level_key(v) not in known]
+    if unknown:
+        raise ValueError(
+            f"The ordinal_order of the target column {values.name!r} does not include observed "
+            f"value(s) {sorted(unknown, key=str)}; every value present in the data must be "
+            f"listed in its order (declared: {order})."
+        )
+    return list(order)
 
 
 def decode_ordinal_columns(df: pd.DataFrame, ordinal_categories: dict) -> pd.DataFrame:
@@ -1352,6 +1389,7 @@ def load_dataset(cfg: Config) -> Dataset:
     modeling_columns = feature_columns + [target_column]
     variable_schema = {}
     variable_schema_fingerprint = None
+    target_order = None
 
     if cfg.data.variable_schema_path:
         variable_schema, variable_schema_fingerprint = load_variable_schema(
@@ -1362,6 +1400,9 @@ def load_dataset(cfg: Config) -> Dataset:
         )
         if ordinal_orders:
             df = encode_ordinal_columns(df, ordinal_orders)
+        declared = variable_schema[target_column]["ordinal_order"]
+        if declared is not None:
+            target_order = ordinal_target_order(df[target_column], declared)
     else:
         # Legacy explicit lists remain readable so existing recorded experiments
         # can be reproduced. New datasets must use variable_schema_path; no
@@ -1376,6 +1417,19 @@ def load_dataset(cfg: Config) -> Dataset:
         if ordinal_orders:
             df = encode_ordinal_columns(df, ordinal_orders)
         ordinal_columns = [c for c in cfg.data.ordinal_columns if c in feature_columns]
+        if target_column in ordinal_orders:
+            # Encoded above, unlike a target declared in a variable schema.
+            target_order = list(range(len(ordinal_orders[target_column])))
+        elif target_column in cfg.data.ordinal_columns:
+            levels = df[target_column].dropna().unique().tolist()
+            if any(isinstance(level_key(level), str) for level in levels):
+                logger.warning(
+                    "data.ordinal_columns lists the target %r, but its text values have no known "
+                    "order without data.ordinal_column_categories: it is scored as nominal",
+                    target_column,
+                )
+            else:
+                target_order = sorted(levels, key=level_key)
         nominal_columns = [
             c
             for c in cfg.data.nominal_columns
@@ -1569,6 +1623,7 @@ def load_dataset(cfg: Config) -> Dataset:
             # As text, because False == 0 in Python.
             if [str(label) for label in labels] != [str(code) for code in range(len(labels))]
         },
+        target_order=target_order,
     )
 
     paths = dataset.paths()

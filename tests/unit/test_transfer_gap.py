@@ -296,14 +296,14 @@ def test_rows_of_one_patient_stay_on_one_side_of_the_dataset_split(real):
 
 
 def test_ordinal_target_uses_quadratic_kappa(real):
-    """As holdout TSTR does: with ``ordinal`` the kappa of all four scores is
+    """As holdout TSTR does: with ``target_order`` the kappa of all four scores is
     quadratic-weighted; macro AUPRC does not change."""
     reference, holdout = real
     dataset = _draw(600, 3)
     plain = _score(dataset, real)
-    ordinal = _score(dataset, real, ordinal=True)
+    ordinal = _score(dataset, real, target_order=CLASSES)
     kw = {"target_column": "y", "nominal_columns": ["site"], "classes": CLASSES, "seeds": [0]}
-    expected = tstr_scores(dataset, holdout, ordinal=True, **kw).kappa
+    expected = tstr_scores(dataset, holdout, target_order=CLASSES, **kw).kappa
     assert ordinal["kappa"]["tstr"] == pytest.approx(expected, abs=1e-12)
     assert ordinal["kappa"]["tstr"] != pytest.approx(plain["kappa"]["tstr"], abs=1e-6)
     assert ordinal["macro_auprc"] == pytest.approx(plain["macro_auprc"])

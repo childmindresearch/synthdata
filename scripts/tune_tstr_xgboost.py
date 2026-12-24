@@ -183,7 +183,7 @@ def main(argv=None) -> None:
         raise SystemExit(f"No imputed data: run synthdata-impute --config {args.config} first")
     target = cfg.data.target_column
     groups = None if dataset.patient_ids is None else dataset.patient_ids.loc[frame.index]
-    classes = target_classes(frame[target], target in dataset.ordinal_columns)
+    classes = target_classes(frame[target])
     logger.info(
         "Tuning on %d %s rows, %d folds, %d trials",
         len(frame),
