@@ -40,17 +40,64 @@ def recorded_sources(names, record: dict | None) -> dict[str, str]:
     return {name: source for name in names}
 
 
+def _refuse_labels(name, path, frame, reference, columns: list, orders: dict) -> None:
+    """Raise when ``frame`` holds labels where evaluation reads ordinal codes.
+
+    Text in a column of numbers is clear. Number labels are when they are all
+    labels of the column but not all codes of it (1 to 3 for ``[1, 2, 3]``);
+    values that could be either get a warning when code 0 never occurs.
+    """
+    labelled, unclear = [], []
+    for column in columns:
+        values, order = frame[column], orders.get(column)
+        if not pd.api.types.is_numeric_dtype(reference[column]):
+            continue
+        if (
+            not pd.api.types.is_numeric_dtype(values)
+            or order is not None
+            and pd.api.types.is_bool_dtype(values)
+        ):
+            labelled.append(column)
+        elif order is not None and values.isin([v for v in order if not isinstance(v, str)]).all():
+            if not values.isin(range(len(order))).all():
+                labelled.append(column)
+            elif not (values == 0).any():
+                unclear.append(column)
+    if labelled:
+        raise ExternalDatasetError(
+            f"evaluation.external_datasets.{name}: {path} holds text or labels in "
+            f"{len(labelled)} column(s) that the training data holds as numbers "
+            f"(first: {labelled[:5]}). Evaluation reads a column with an ordinal_order as "
+            "position codes, counted from 0, like the CSVs in `generation/`; the `released/` "
+            "copies hold its labels."
+        )
+    if unclear:
+        logger.warning(
+            "[external] %s: the values of %d ordinal column(s) in %s could be codes or labels, "
+            "and are read as codes, counted from 0 (first: %s). A `released/` copy holds labels "
+            "and would be scored wrongly",
+            name,
+            len(unclear),
+            path,
+            unclear[:5],
+        )
+
+
 def load_external_datasets(
     external: dict,
     reference: pd.DataFrame,
     required_columns: list,
     taken: set[str],
+    ordinal_orders: dict | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, dict]]:
     """Read every ``evaluation.external_datasets`` file.
 
     ``reference`` gives the text columns their dtype (``data.read_like``),
     ``required_columns`` are the columns every metric needs (those of the
     imputed training data) and ``taken`` the model names already in use.
+    ``ordinal_orders`` (``Dataset.encoded_ordinal_orders``) tells a file with
+    labels, such as a ``released/`` copy, from one with the codes evaluation
+    reads.
     Returns ``({replicate name: frame}, {replicate name: {"path", "sha256",
     "rows"}})``. Raises :class:`ExternalDatasetError` for a name already in
     use, a missing or empty file, or a file without a required column: a
@@ -114,21 +161,7 @@ def load_external_datasets(
                     "supply the dataset before missing values are put back (not the "
                     "`released/` copies)."
                 )
-            text = [
-                c
-                for c in required_columns
-                if pd.api.types.is_numeric_dtype(reference[c])
-                and not pd.api.types.is_numeric_dtype(frame[c])
-                and not pd.api.types.is_bool_dtype(frame[c])
-            ]
-            if text:
-                raise ExternalDatasetError(
-                    f"evaluation.external_datasets.{name}: {path} holds text in {len(text)} "
-                    f"column(s) that the training data holds as numbers (first: {text[:5]}). "
-                    "Evaluation reads a column with an ordinal_order as position codes, counted "
-                    "from 0, like the CSVs in `generation/`; the `released/` copies hold its "
-                    "labels."
-                )
+            _refuse_labels(name, path, frame, reference, required_columns, ordinal_orders or {})
             datasets[key] = frame
             info[key] = {
                 "path": str(path.resolve()),

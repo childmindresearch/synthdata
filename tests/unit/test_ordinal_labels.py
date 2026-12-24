@@ -312,9 +312,78 @@ def test_names_set_in_the_config_win(protected):
     assert set(disparity["leaf_results"]["age__GROUP"]) == set(own.values())
 
 
-def test_an_external_dataset_with_labels_is_refused_with_the_reason(tmp_path):
-    reference = pd.DataFrame({"age": [0, 1, 2], "x": [0.1, 0.2, 0.3]})
-    path = tmp_path / "labels.csv"
-    restore_ordinal_labels(reference, ORDERS).to_csv(path, index=False)
+def _external(tmp_path, frame, reference, orders):
+    path = tmp_path / "external.csv"
+    frame.to_csv(path, index=False)
+    columns = list(reference.columns)
+    return load_external_datasets({"own": str(path)}, reference, columns, set(), orders)
+
+
+@pytest.mark.parametrize(
+    "orders", [{"level": AGES}, {"level": [1, 2, 3, 4]}, {"level": [True, False]}]
+)
+def test_an_external_dataset_with_labels_is_refused_with_the_reason(tmp_path, orders):
+    codes = range(len(orders["level"]))
+    reference = pd.DataFrame({"level": codes, "x": [0.5] * len(codes)})
+    labelled = restore_ordinal_labels(reference, orders)
     with pytest.raises(ExternalDatasetError, match="position codes"):
-        load_external_datasets({"own": str(path)}, reference, ["age", "x"], set())
+        _external(tmp_path, labelled, reference, orders)
+    # The codes themselves are read as before.
+    datasets, _ = _external(tmp_path, reference, reference, orders)
+    assert datasets["own__rep1"]["level"].tolist() == list(codes)
+
+
+def test_external_values_that_could_be_labels_or_codes_get_a_warning(tmp_path, caplog):
+    from synthdata.evaluation import external
+
+    reference = pd.DataFrame({"stage": [0, 1, 2]})
+    external.logger.addHandler(caplog.handler)
+    try:
+        _external(tmp_path, pd.DataFrame({"stage": [1, 2, 1]}), reference, ORDERS)
+    finally:
+        external.logger.removeHandler(caplog.handler)
+    assert "could be codes or labels" in caplog.text
+
+
+def test_a_run_stopped_while_relabelling_never_decodes_twice(one_model, monkeypatch):
+    """Number labels look like codes, so the record must tell which file is there."""
+    from synthdata import utils
+
+    cfg, dataset, _ = one_model
+    # Only stages 1 and 2 occur in the labelled file: both are codes as well.
+    dataset.train_df["stage"] = dataset.train_df["stage"].clip(upper=1)
+    dataset.train_imputed_df = dataset.train_df.copy()
+    run_generation(cfg, dataset)
+    released_path = _files(cfg)[1]
+    expected = released_path.read_bytes()
+
+    def rerun():
+        monkeypatch.setattr(utils, "_WRITTEN_BY_THIS_RUN", set())
+        run_generation(cfg, dataset)
+
+    note = record.note_release_has_labels
+
+    def stopped_after_the_swap(output_dir, name, once_it_is=None):
+        if once_it_is is None:
+            raise RuntimeError("stopped")
+        note(output_dir, name, once_it_is)
+
+    def stopped_before_the_swap(output_dir, name, once_it_is=None):
+        note(output_dir, name, once_it_is)
+        raise RuntimeError("stopped")
+
+    for stop in (stopped_after_the_swap, stopped_before_the_swap):
+        before = _as_an_earlier_version_left_it(cfg)
+        monkeypatch.setattr(record, "note_release_has_labels", stop)
+        rerun()
+        swapped = stop is stopped_after_the_swap
+        assert released_path.read_bytes() == (expected if swapped else before)
+        monkeypatch.setattr(record, "note_release_has_labels", note)
+        rerun()
+        assert released_path.read_bytes() == expected
+
+
+def test_bad_log_disparity_bins_fail_that_metric_only(protected):
+    protected.variable_schema = {"age": {"kind": "categorical", "ordinal_order": AGES}}
+    _, disparity, _ = _evaluate(protected, LogDisparityConfig(protected_bins=[[5]]))
+    assert disparity["error_type"] == "ValueError"

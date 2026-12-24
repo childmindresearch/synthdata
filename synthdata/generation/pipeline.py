@@ -24,6 +24,7 @@ from synthdata.compute import logged_usage, resolve_workers, run_per_model
 from synthdata.config import Config
 from synthdata.data import (
     Dataset,
+    file_fingerprint,
     in_reference_order,
     read_like,
     remask_synthetic,
@@ -430,7 +431,7 @@ def run_generation(
         """
         orders = dataset.encoded_ordinal_orders
         # None: no record says what the file holds, so it is left alone.
-        if not orders or record.release_has_labels(output_dir, name) is not False:
+        if not orders or record.release_has_labels(output_dir, name, released) is not False:
             return
         frame = pd.read_csv(released, dtype=str, keep_default_na=False)
         columns = [c for c in orders if c in frame.columns]
@@ -450,6 +451,7 @@ def run_generation(
         reason = "it held position codes in place of the labels of ordinal columns"
         with versioned_write(released, output_dir, reason) as draft:
             frame.to_csv(draft, index=False)
+            record.note_release_has_labels(output_dir, name, once_it_is=file_fingerprint(draft))
         record.note_release_has_labels(output_dir, name)
         logger.info("[%s] put the ordinal labels back into %s", name, released)
 

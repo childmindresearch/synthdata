@@ -17,7 +17,7 @@ The synthetic data to share has the original labels of ordinal columns again. Th
 ### Changed
 
 - **A dataset without gaps but with such labels now gets a `released/` copy too**; before, only the CSV with codes existed. `imputation.missing_indicators.remask_synthetic: false` still writes none.
-- **`evaluation.external_datasets` refuses a file that holds text where the training data holds numbers** and says why: evaluation needs the codes, so a `released/` copy cannot be scored.
+- **`evaluation.external_datasets` refuses a file that holds labels where the training data holds codes** and says why: evaluation needs the codes, so a `released/` copy cannot be scored. When number labels could also be codes, it warns.
 
 ## 0.60.0 (2026-12-24)
 

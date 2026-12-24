@@ -96,12 +96,16 @@ def run_log_disparity_evaluation(
     # Labels for the groups of ordinal columns, unless the config names them itself.
     orders = dataset.ordinal_category_orders
     configured = log_disparity_cfg.protected_map or [None] * len(protected_cols)
-    group_names = [
-        ordinal_group_names(orders[column], edges)
-        if column in orders and (edges is not None or mapped is None)
-        else None
-        for column, edges, mapped in zip(protected_cols, protected_bins, configured, strict=False)
-    ]
+
+    def _group_names():
+        return [
+            ordinal_group_names(orders[column], edges)
+            if column in orders and (edges is not None or mapped is None)
+            else None
+            for column, edges, mapped in zip(
+                protected_cols, protected_bins, configured, strict=False
+            )
+        ]
 
     # The imputed train split, which generators learn from and the train copy
     # repeats: against the raw split, a missing protected value is a subgroup
@@ -120,7 +124,7 @@ def run_log_disparity_evaluation(
                 target_map=log_disparity_cfg.target_map,
                 protected_map=log_disparity_cfg.protected_map,
                 protected_bins=protected_bins,
-                group_names=group_names,
+                group_names=_group_names(),
             )
         except (KeyError, ValueError) as exc:
             logger.warning("[custom] log_disparity failed for %s: %s", name, exc)
