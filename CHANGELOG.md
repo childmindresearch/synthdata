@@ -19,6 +19,14 @@ The synthetic data to share has the original labels of ordinal columns again. Th
 - **A dataset without gaps but with such labels now gets a `released/` copy too**; before, only the CSV with codes existed. `imputation.missing_indicators.remask_synthetic: false` still writes none.
 - **`evaluation.external_datasets` refuses a file that holds labels where the training data holds codes** and says why: evaluation needs the codes, so a `released/` copy cannot be scored. When number labels could also be codes, it warns.
 
+## 0.60.1 (2026-12-24)
+
+Documentation only. No metric, score, rank, output file or config key changes, and no new experiment id or golden re-record is needed.
+
+### Added
+
+- **A warning that CDTD can leak its training data**, in the manual, the `CDTDConfig` docstring and `docs/verification.md`. With its default training length it leaked far more than any other generator on the diabetes example. The manual says which metrics to read before sharing CDTD data, and which setting leaked less there. CDTD stays on by default, with the same settings.
+
 ## 0.60.0 (2026-12-24)
 
 The repository has two example configs, both on public data that anyone can prepare and run: hepatitis (small, minutes on a CPU) and diabetes (larger, several visits per patient, three classes, for a GPU). No metric, score, rank, output file or config key changes, and no new experiment id or golden re-record is needed.
