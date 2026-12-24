@@ -252,7 +252,7 @@ def _mean_by_model(series: pd.Series) -> pd.Series:
 
 
 def _baseline_checks(combined: pd.DataFrame, baselines: list | None = None) -> list:
-    """The three checks that the baselines land where they must.
+    """The four checks that the baselines land where they must.
 
     ``baselines``: the configured baseline kinds (``evaluation.baselines``).
     A check whose baseline or score is not there cannot run; when the

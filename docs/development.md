@@ -5,7 +5,7 @@
 ```bash
 uv sync --group dev
 uv run pre-commit install   # once: formatting, and refuses to commit data files
-uv run pytest -m "not integration"
+uv run pytest -m "not integration and not slow and not network"
 uv run --with catboost==1.2.10 pytest tests/integration -m "integration and not slow and not regression"
 uv run ruff check .
 uv run ruff format --check .
@@ -13,7 +13,7 @@ uv run ty check             # type check; only errors fail, see [tool.ty] in pyp
 ```
 
 - [ty](https://docs.astral.sh/ty/) is also a language server: its editor extension (VS Code: "ty" by Astral) shows type errors as you type.
-- After a dependency or submodule update, run the golden test (`uv run pytest tests/integration -m regression`), which flags any metric that moved. See the [integration test guide](../tests/integration/README.md).
+- After a dependency or submodule update, run the golden test (`uv run --with catboost==1.2.10 pytest tests/integration -m regression`), which flags any metric that moved. See the [integration test guide](../tests/integration/README.md).
 - Tests are under [`tests/`](../tests/). `pyproject.toml` lists the test markers and dependency extras.
 
 ## Repository layout

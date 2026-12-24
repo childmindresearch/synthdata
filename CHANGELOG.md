@@ -4,6 +4,21 @@ What changed in each release, for people running the pipeline. Every pull reques
 
 Each entry says what a user sees change, which config keys or output files are new, renamed or removed, and whether old results stay comparable (a change to a metric or generator needs a new experiment id and a re-recorded golden run).
 
+## 0.59.3 (2026-12-24)
+
+Cleanup: code that nothing used is gone, and the documentation matches the code again. No metric, score, rank, output file or config key changes, and no new experiment id or golden re-record is needed.
+
+### Removed
+
+- **Internal helpers that no command called**: `cached_csv` and `cached_json` (`utils`), `assess` (`data_readiness`; `assess_with_levels` stays), `g3_error` (`dependencies`; `rule_error` stays), `tstr_and_tsts_scores` (`custom_eval`; `dataset_tstr_scores` stays), `metric_overview_table` (`evaluation_plots`), `recorded_sha256` (`generation.record`), `sizes` and `ColumnDomain.missing_code` (`dp_domain`), and a few unused constants, arguments and loggers. Code of your own that imports one of them needs the function named here.
+- **The dependencies `altair` and `openpyxl`**, which nothing imported. The next `uv sync` uninstalls them.
+
+### Fixed
+
+- **The manual** named the wrong place for `report.md` and for archived model cards, the wrong report section for the readiness findings, the older `generation.synthcity.names` where the shipped configs use `generation.models`, and a TabPFN install step that 0.59.0 made unnecessary. Its table of output checks lacked seven checks.
+- **The metrics guide** lacked the transfer gap, ranking agreement, feature-importance agreement and two log-disparity columns, and gave the wrong rule for the groups left out of `privacy_subgroups.csv`.
+- **Usage texts of the commands** named a config file that does not exist, and an error message and several comments pointed to notes outside the repository.
+
 ## 0.59.2 (2026-12-23)
 
 CDTD uses the GPU on machines with drivers for CUDA 12.8, and an imputer that cannot run says so. No config key or output file changes, and no new experiment id or golden re-record is needed.

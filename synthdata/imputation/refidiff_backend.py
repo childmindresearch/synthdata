@@ -381,28 +381,6 @@ def _apply_refiners(X: np.ndarray, missing_mask: np.ndarray, refiners: list) -> 
     return X
 
 
-def _warmup_refine(
-    X: np.ndarray,
-    missing_mask: np.ndarray,
-    len_num: int,
-    catboost_warmup_iterations: int,
-    device: str = "cpu",
-    refine_indices: list[int] | None = None,
-    refinement_pass: str = "warm-up",
-) -> np.ndarray:
-    """Fit and apply one refinement pass on the same rows (see :func:`_fit_refiners`)."""
-    filled, _ = _fit_refiners(
-        X,
-        missing_mask,
-        len_num,
-        catboost_warmup_iterations,
-        device=device,
-        refine_indices=refine_indices,
-        refinement_pass=refinement_pass,
-    )
-    return filled
-
-
 # ---------------------------------------------------------------------------
 # Denoiser architectures
 # ---------------------------------------------------------------------------
@@ -541,8 +519,8 @@ class MlpResidualDenoiser(nn.Module):
 def _resolve_denoiser_cls(denoiser: str) -> tuple:
     """Resolve ``RefiDiffConfig.denoiser`` ("auto"/"mamba"/"mlp") to a denoiser class.
 
-    See /memories/repo/refidiff-notes.md for the specific mamba-ssm/causal-conv1d
-    version pins confirmed to build+run on this machine (do not let the
+    The ``refidiff`` extra in ``pyproject.toml`` pins the mamba-ssm and
+    causal-conv1d versions confirmed to build and run (do not let the
     `refidiff` extra float to "latest" -- newer releases force a disruptive
     torch/CUDA upgrade).
     """
@@ -555,8 +533,8 @@ def _resolve_denoiser_cls(denoiser: str) -> tuple:
         except ImportError as exc:
             raise ImportError(
                 "imputation.refidiff.denoiser='mamba' requires the mamba-ssm package. "
-                "Install it via `uv sync --extra refidiff` (see "
-                "/memories/repo/refidiff-notes.md for the pinned working versions), "
+                "Install it via `uv sync --extra refidiff` (pyproject.toml pins the "
+                "working versions), "
                 "or set imputation.refidiff.denoiser to 'auto' or 'mlp' to use the "
                 "MLP fallback instead."
             ) from exc
@@ -680,7 +658,7 @@ def _impute_mask(
 
     ``missing_mask`` uses the convention 1 == missing (imputed via the
     diffusion model), 0 == observed (kept close to ``x`` plus schedule
-    noise), consistently with :func:`_warmup_refine`'s ``missing_mask``.
+    noise), consistently with :func:`_fit_refiners`'s ``missing_mask``.
     """
     num_samples, dim = x.shape
     step_indices = torch.arange(num_steps, dtype=torch.float32, device=device)

@@ -290,7 +290,7 @@ def release_frame(raw: pd.DataFrame, dataset: Dataset, domain: dict) -> pd.DataF
     return dp_domain.as_declared_types(ordered, domain)
 
 
-def guarantee_caveats(cfg, dataset: Dataset) -> list[str]:
+def guarantee_caveats(cfg) -> list[str]:
     """Settings of this run under which the stated guarantee does not hold end to end.
 
     Each is a step outside the mechanism in which one private row can change
@@ -391,7 +391,7 @@ def generate_dp(
         sets[which] = dp_domain.decode(part, domain, seed + which)
     release = release_frame(sets[RELEASE], dataset, domain)
     scored = scored_frame(sets[SCORED], dataset, domain, seed)
-    caveats = guarantee_caveats(cfg, dataset)
+    caveats = guarantee_caveats(cfg)
     report |= {
         "mechanism": mechanism,
         "epsilon": float(epsilon),

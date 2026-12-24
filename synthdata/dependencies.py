@@ -144,11 +144,6 @@ def rule_error(frame: pd.DataFrame, rule: str | dict) -> tuple[int, float]:
     return int(applies.sum()), float(breaks[applies].mean())
 
 
-def g3_error(frame: pd.DataFrame, lhs: list, rhs: str) -> float:
-    """Share of rows to remove so that ``lhs`` -> ``rhs`` holds exactly (blanks are a value)."""
-    return rule_error(frame, make_rule([[c, None] for c in lhs], [rhs, None]))[1]
-
-
 def fd_rows(
     pairs: pd.DataFrame, categorical: list, max_error: float = 0.01, min_score: float = 0.5
 ) -> pd.DataFrame:

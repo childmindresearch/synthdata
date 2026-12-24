@@ -99,10 +99,6 @@ class ColumnDomain:
     def size(self) -> int:
         return self.n_values + (1 if self.nullable else 0)
 
-    @property
-    def missing_code(self) -> int | None:
-        return self.n_values if self.nullable else None
-
     def encode(self, values: pd.Series) -> np.ndarray:
         """Codes of ``values``; raises :class:`DomainError` on a value outside the domain."""
         missing = values.isna().to_numpy()
@@ -355,11 +351,6 @@ def as_declared_types(frame: pd.DataFrame, domain: dict[str, ColumnDomain]) -> p
         if name in out.columns and column.whole_numbers:
             out[name] = out[name].round().astype("Int64")
     return out
-
-
-def sizes(domain: dict[str, ColumnDomain]) -> dict[str, int]:
-    """``{column: number of codes}``, the form the mechanisms take."""
-    return {name: column.size for name, column in domain.items()}
 
 
 def fill_missing(frame: pd.DataFrame, domain: dict[str, ColumnDomain], seed: int) -> pd.DataFrame:

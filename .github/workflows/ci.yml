@@ -46,11 +46,9 @@ jobs:
         with:
           python-version: "3.11"
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
-      # Base dependencies only -- deliberately not the optional `tabpfn` extra
-      # (tabpfgen/tabpfn/tabpfn-extensions/tabimpute), which is heavy (git
-      # dependency) and not needed for the current test suite. See
-      # synthdata/generation/pipeline.py's lazy tabpfgen_backend import, which
-      # is what makes this possible.
+      # The main dependencies, which include TabPFN. Models with an
+      # environment of their own under envs/ are not installed here; the
+      # tests that run them are marked `slow` (scripts/scheduled_tests.sh).
       - run: uv sync
       # Type check with the project's dependencies installed (ty is in the dev
       # group). Only errors fail the job; see [tool.ty] in pyproject.toml.

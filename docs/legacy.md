@@ -6,6 +6,7 @@ Nothing here is part of the supported pipeline. It is kept for reference and tar
 
 - [`ctgan_hpo_hepatitis.ipynb`](../notebooks/ctgan_hpo_hepatitis.ipynb) and [`test_hepatitis_data.ipynb`](../notebooks/test_hepatitis_data.ipynb): earlier Hepatitis synthesis, imputation, HPO and evaluation work.
 - [`tabpfn_demo.ipynb`](../notebooks/tabpfn_demo.ipynb): TabPFN classification and synthesis. Set `TABPFN_TOKEN` (and optionally `HF_TOKEN`) in `.env` when the API is required.
+- [`classification_metrics.py`](../notebooks/classification_metrics.py): interactive guide to classification metrics on an imbalanced target (`uv run marimo edit notebooks/classification_metrics.py`).
 
 ## Imputation benchmark
 

@@ -11,7 +11,7 @@ and ``notebooks/ctgan_hpo_hepatitis.ipynb`` into reusable, config-driven modules
   evaluation, merged into a single ranked, multi-index table
 - :mod:`synthdata.plotting` -- all figures produced across the pipeline
 
-Everything is driven by a single YAML config file (see ``configs/config.yaml``), loaded via
+Everything is driven by a single YAML config file (see ``configs/config_hepatitis.yaml``), loaded via
 :func:`synthdata.config.load_config`.
 """
 

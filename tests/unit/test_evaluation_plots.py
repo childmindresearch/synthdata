@@ -48,7 +48,7 @@ def test_more_generators_than_palette_colors_still_plot():
 
 
 def test_metric_overview_folds_seeds_and_marks_directions():
-    from synthdata.plotting.evaluation_plots import metric_overview_table, plot_metric_overview
+    from synthdata.plotting.evaluation_plots import plot_metric_overview
 
     index = ["ctgan", "ctgan__rep1", "baseline_train_copy", "baseline_marginals"]
     combined = pd.DataFrame(
@@ -59,10 +59,6 @@ def test_metric_overview_folds_seeds_and_marks_directions():
         },
         index=index,
     )
-    table = metric_overview_table(combined, ("custom", "utility", "tstr_macro_f1"))
-    assert list(table.index) == ["ctgan", "baseline_train_copy", "baseline_marginals"]
-    assert table.loc["ctgan", "mean"] == pytest.approx(0.5)
-    assert table.loc["ctgan", "ci_low"] < 0.5 < table.loc["ctgan", "ci_high"]
     directions = pd.DataFrame(
         {"direction": ["higher", "lower"], "ideal": [float("nan"), 0.5]},
         index=pd.MultiIndex.from_tuples(
@@ -74,6 +70,10 @@ def test_metric_overview_folds_seeds_and_marks_directions():
         (ax,) = [a for a in fig.axes if a.get_visible()]
         assert "lower is better" in ax.get_title()
         assert any(line.get_xdata()[0] == 0.5 for line in ax.get_lines())  # the ideal line
+        # The two seeds of ctgan are one row, with a mark at their mean.
+        assert len(ax.get_yticks()) == 3
+        marks = [line.get_xdata()[0] for line in ax.get_lines() if len(line.get_xdata()) == 1]
+        assert marks == pytest.approx([0.575, 0.5, 0.95])
     finally:
         plt.close(fig)
     assert plot_metric_overview(combined, directions, "fairness") is None

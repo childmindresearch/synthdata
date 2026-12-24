@@ -1,6 +1,6 @@
 # What the metrics mean
 
-A plain-language guide to every number in `report.md` and `combined_evaluation.csv`. For how each metric was checked against its paper or library, and where ours differs, see [verification.md](verification.md).
+A plain-language guide to the metrics in `report.md` and `combined_evaluation.csv`. For how each metric was checked against its paper or library, and where ours differs, see [verification.md](verification.md).
 
 ## How to read any metric
 
@@ -62,6 +62,9 @@ Utility asks whether work done on the synthetic data gives the answer real data 
 | `tstr_kappa` | Agreement between predictions and truth beyond chance (Cohen's kappa). | 0 = chance, 1 = perfect. Ranked in the legacy composite. |
 | `f1_<class>` | F1 of one class. | Shows which class the synthetic data gets wrong. |
 | `tsts_*` | **Train on synthetic, test on synthetic**: the same classifier fitted and scored inside the synthetic data (80/20 split; the train copy is split by patient). | Not ranked. TSTS far above TSTR means the synthetic data holds a pattern that real rows don't share; TSTS near chance means the generator lost the target. |
+| `tstr_gap_*`, `tsts_gap_*`, `transfer_gap_*` | The **transfer gap**, in kappa and in macro AUPRC: how far the synthetic-trained classifier's holdout score is from the real-trained one's, how far a score validated inside the synthetic data is from that model's score on real rows, and the sum of the two. | 0 is ideal. Not ranked by default. Compare with the `baseline_train_copy` row: even real rows show a `tsts_gap` of a few hundredths ([manual](user-manual.md#utility-holdout-tstr)). |
+
+Two diagnostics have tables of their own and no place in the ranking. **Ranking agreement** (`ranking_agreement.csv`) asks whether a panel of predictive models ranks on the synthetic data as it does on real data ([manual](user-manual.md#utility-does-model-ranking-carry-over)). **Feature-importance agreement** (`feature_importance_agreement.csv`) asks whether those models rely on the same features ([manual](user-manual.md#do-the-same-features-matter)). Read both against their ceiling, the agreement between samples of the real rows.
 
 ### Models trained on real vs synthetic (SynthEval)
 
@@ -157,10 +160,12 @@ Protected columns are set in `data.protected_columns`, and the groups of a numer
 | `equal_opportunity` | Difference in true-positive rate (recall) between a group and everyone else, as above. | Not ranked. |
 | `equalized_odds` | Mean of the differences in true-positive and false-positive rates, as above. | Not ranked. |
 | `log_disparity_mean_abs` | How far each protected subgroup x outcome share drifts from its real share, in log-odds, averaged (Bhanot et al. 2021). | 0 is ideal. |
+| `log_disparity_median_abs` | The same, as a median, so a few extreme subgroups don't move it. | 0 is ideal. Not ranked. |
+| `log_disparity_synthetic_only_row_share` | Share of synthetic rows in subgroup x outcome combinations that no real row has. | 0 is ideal. Not ranked. |
 | `log_disparity_share_significant` | Share of subgroups whose drift is significant after Benjamini-Hochberg correction. | 0 is ideal. |
 | `subgroup_distance_mia_auc_gap` | Fairness of privacy: `distance_mia_auc` computed inside each protected group, then the largest difference between two groups of the same protected column. | 0 is ideal (every group equally exposed). Not ranked. |
 | `subgroup_distance_mia_auc_max` | The most exposed protected group's `distance_mia_auc`. | 0.5 is ideal. Not ranked. |
 
 The three gap metrics need a two-class target and a two-group protected column. For a target with 3 or more classes they run once per class against the rest. A protected column with more than two groups is compared one group against the rest (each group with at least 5% of the rows) and the gaps are averaged; a numeric protected column such as birth year is cut into the bins you set in `data.protected_bins`, each bin then being a group (a numeric protected column without bins stops the run when the data is loaded). The `sp_*`, `eo_*` and `eqo_*` columns hold the gap of each group.
 
-The two subgroup privacy metrics use the same groups (two-valued columns contribute both values). They are reported but not ranked: a copy of train leaks in every group alike, so its gap is near 0, just like an independent draw's, and the worst group mostly repeats the overall `distance_mia_auc`, which is already ranked under privacy. Read them next to `distance_mia_auc`: a model with a low overall AUC but a large gap leaks mainly for one group. `privacy_subgroups.csv` has each group's AUC with its standard error and patient counts; small groups give noisy AUCs, and groups under 10 patients on either side are left out.
+The two subgroup privacy metrics use the same groups (two-valued columns contribute both values). They are reported but not ranked: a copy of train leaks in every group alike, so its gap is near 0, just like an independent draw's, and the worst group mostly repeats the overall `distance_mia_auc`, which is already ranked under privacy. Read them next to `distance_mia_auc`: a model with a low overall AUC but a large gap leaks mainly for one group. `privacy_subgroups.csv` has each group's AUC with its standard error and patient counts; small groups give noisy AUCs, groups under 10 patients on either side get none, and groups under `disclosure.min_cell_count` patients (5 by default) are left out of the file.

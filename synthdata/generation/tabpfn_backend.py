@@ -104,7 +104,7 @@ def _patch_use_classifier_nan_bug():
     the class in place since there's no supported extension point.
 
     Tracking: distinct from the categorical-inference bug fixed by upstream
-    PRs #326/#312 (see ``/memories/repo/synthdata-tabpfn-notes.md``) -- this
+    PRs #326/#312 -- this
     is `TabPFNUnsupervisedModel.use_classifier_` in
     ``tabpfn_extensions/unsupervised/unsupervised.py``, still present as of
     the git-main commit this repo pins in ``pyproject.toml``

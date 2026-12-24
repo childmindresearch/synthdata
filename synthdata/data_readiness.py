@@ -166,29 +166,22 @@ def _split_rows(dataset: Dataset) -> dict:
     return splits
 
 
-def assess(dataset: Dataset, cfg: DataReadinessConfig, min_cell_count: int = 5) -> pd.DataFrame:
-    """Every finding of the readiness check on ``dataset``'s train split.
+def assess_with_levels(
+    dataset: Dataset, cfg: DataReadinessConfig, min_cell_count: int = 5
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Every finding of the readiness check on ``dataset``'s train split, and the levels
+    behind them with exact row counts.
 
     Missingness indicators (``<column>__missing``) are left out: they are
     derived from columns checked here (``heavy_missingness`` covers them), and
     columns missing together give identical indicators that would read as
     duplicates to drop.
 
-    No level is named and a count under ``min_cell_count`` rows reads ``<k``
-    (``disclosure.min_cell_count``); :func:`assess_with_levels` also returns
-    the levels and their exact counts.
-    """
-    return assess_with_levels(dataset, cfg, min_cell_count)[0]
-
-
-def assess_with_levels(
-    dataset: Dataset, cfg: DataReadinessConfig, min_cell_count: int = 5
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """:func:`assess`'s findings, and the levels behind them with exact row counts.
-
-    The second table (:data:`LEVEL_COLUMNS`) has one row per level of a
-    ``rare_categories``, ``unseen_category`` or ``small_group`` finding. It
-    quotes real values and small counts, so it is written to its own file.
+    The findings name no level, and a count under ``min_cell_count`` rows
+    reads ``<k`` (``disclosure.min_cell_count``). The second table
+    (:data:`LEVEL_COLUMNS`) has one row per level of a ``rare_categories``,
+    ``unseen_category`` or ``small_group`` finding. It quotes real values and
+    small counts, so it is written to its own file.
     """
     train = dataset.train_df
     indicators = set(getattr(dataset, "missing_indicator_columns", {}) or {})

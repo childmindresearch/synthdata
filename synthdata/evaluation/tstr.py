@@ -29,9 +29,7 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 
-from synthdata.utils import category_labels, get_logger
-
-logger = get_logger(__name__)
+from synthdata.utils import category_labels
 
 #: Fixed evaluator, as in the feat branch: small, shallow, deterministic.
 #: ``evaluation.xgboost_params`` overrides any of these keys.

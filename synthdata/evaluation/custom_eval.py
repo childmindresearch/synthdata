@@ -26,7 +26,6 @@ from synthdata.evaluation.baselines import baseline_name
 from synthdata.evaluation.catalog import (
     FAIRNESS_GAPS_NAME,
     HOLDOUT_CORRELATION_NAME,
-    LOG_DISPARITY_METRICS,
     TSTR_NAME,
     resolve_selection,
 )
@@ -145,10 +144,6 @@ def build_log_disparity_summary_table(reports: dict[str, dict]) -> pd.DataFrame:
             "log_disparity_synthetic_only_row_share": stats.get("synthetic_only_row_share"),
         }
     return pd.DataFrame.from_dict(rows, orient="index")
-
-
-#: True => lower is "better" (orient as -value for ranking); mirrors LOG_DISPARITY_METRICS.
-LOG_DISPARITY_MINIMIZE = dict(LOG_DISPARITY_METRICS)
 
 
 #: Share of each synthetic dataset held back to score its TSTS fit.
@@ -277,24 +272,6 @@ def dataset_tstr_scores(
     if own is None:
         return DatasetTSTRScores(tstr)
     return DatasetTSTRScores(tstr, *own)
-
-
-def tstr_and_tsts_scores(
-    synthetic_df: pd.DataFrame,
-    test_df: pd.DataFrame,
-    target: str,
-    nominal_columns: list,
-    classes: list,
-    seeds: list,
-    groups: pd.Series | None = None,
-    ordinal: bool = False,
-    xgb_params: dict | None = None,
-) -> tuple[TSTRScores, TSTRScores | None]:
-    """The ``tstr`` and ``tsts`` scores of :func:`dataset_tstr_scores`."""
-    fits = dataset_tstr_scores(
-        synthetic_df, test_df, target, nominal_columns, classes, seeds, groups, ordinal, xgb_params
-    )
-    return fits.tstr, fits.tsts
 
 
 def _tsts_scores(

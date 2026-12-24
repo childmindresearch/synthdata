@@ -472,12 +472,6 @@ def cache_is_trusted(output_dir, name: str, path) -> tuple[bool, str]:
     )
 
 
-def recorded_sha256(output_dir, name: str) -> str | None:
-    """The SHA-256 recorded for the synthetic CSV ``name``, or None."""
-    record = read_record(output_dir) or {}
-    return record.get("datasets", {}).get(name, {}).get("sha256")
-
-
 def in_latest_run(record: dict, name: str) -> bool:
     """Whether the set ``name`` (``<model>[_hpo]__rep<n>``) is one the latest run asks for.
 
