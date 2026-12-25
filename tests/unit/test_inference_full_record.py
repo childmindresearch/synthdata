@@ -206,7 +206,7 @@ def test_the_ranking_gives_it_a_scale_and_its_sampling_noise():
     spec = primary.resolve_primary([METRIC], table, pd.DataFrame(columns=["direction"]))
     assert spec.signs[column] == -1.0
     rows = primary.holdout_rows(
-        np.arange(N), None, None, {"attacks": pd.DataFrame(attacks)}, ordinal=False
+        np.arange(N), None, None, {"attacks": pd.DataFrame(attacks)}, target_order=None
     )
     assert primary.noise_models(spec, rows, names) == {METRIC: primary.NOISE_ATTACK}
     draws = primary.bootstrap_draws(table, spec, {"privacy": 1.0}, rows, 300, seed=0)

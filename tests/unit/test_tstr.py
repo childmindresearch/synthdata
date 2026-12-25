@@ -131,11 +131,14 @@ def test_kappa_matches_sklearn_and_weights_ordinal_errors_by_distance():
     assert _kappa(np.zeros(5, int), np.zeros(5, int), 2, False) == 0.0
 
 
-def test_target_classes_orders_an_ordinal_target_numerically():
-    from synthdata.evaluation.tstr import target_classes
+def test_an_ordinal_target_is_ranked_in_its_declared_order():
+    from synthdata.evaluation.tstr import class_ranks, target_classes
 
     codes = pd.Series([10, 2, 1, 2, None])
-    assert target_classes(codes, ordinal=True) == [1, 2, 10]
+    # Classes are listed by label; the order lives in the ranks.
+    assert target_classes(codes) == [1, 10, 2]
+    assert class_ranks([1, 10, 2], [1, 2, 10]).tolist() == [0, 2, 1]
+    assert class_ranks([1, 10, 2], None) is None
     assert target_classes(pd.Series(["b", "a"])) == ["a", "b"]
 
 

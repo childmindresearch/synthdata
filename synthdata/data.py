@@ -143,6 +143,16 @@ class Dataset:
     #: Raw values (``full_df`` index) of columns so often missing that only
     #: their indicator is imputed and generated; empty frame when none.
     indicator_only_values: pd.DataFrame = dataclasses.field(default_factory=pd.DataFrame)
+    #: ``{column: labels from low to high}`` of every column whose labels were
+    #: replaced by their position when the data was loaded. Unlike
+    #: ``ordinal_category_orders`` it also lists the columns that keep only
+    #: their indicator, which the released synthetic data holds again, and
+    #: leaves out those whose labels are the positions (``[0, 1, 2]``).
+    encoded_ordinal_orders: dict = dataclasses.field(default_factory=dict)
+    #: The target's values from low to high when it is declared ordinal, else
+    #: ``None``. The target is not listed in ``ordinal_columns``, which holds
+    #: features only, and keeps its own values when a variable schema is used.
+    target_order: list | None = None
     #: User-facing copies with configured ordinal labels restored.
     full_imputed_decoded_df: pd.DataFrame | None = None
     train_imputed_decoded_df: pd.DataFrame | None = None
@@ -234,6 +244,19 @@ class Dataset:
     def decode_ordinal_frame(self, df: pd.DataFrame) -> pd.DataFrame:
         """Restore configured ordinal labels in a model-space DataFrame."""
         return decode_ordinal_columns(df, self.ordinal_category_orders)
+
+    def protected_group_names(self) -> dict:
+        """``{column: {group: name}}`` for the protected ordinal columns.
+
+        The fairness and privacy metrics form their groups on codes; this
+        gives each group its readable name (:func:`ordinal_group_names`).
+        """
+        orders = self.ordinal_category_orders
+        return {
+            column: ordinal_group_names(orders[column], self.protected_bins.get(column))
+            for column in self.protected_columns
+            if column in orders
+        }
 
     @property
     def target_is_categorical(self) -> bool:
@@ -595,6 +618,39 @@ def encode_ordinal_columns(df: pd.DataFrame, ordinal_categories: dict) -> pd.Dat
     return out
 
 
+def level_key(value):
+    """``value`` in a form that is equal for the same level read in different ways.
+
+    A level written 1 in the variable schema can be 1, 1.0 or "1" in a frame,
+    depending on the column's type and on whether it was read back from a CSV.
+    """
+    text = str(value)
+    if text in ("True", "False"):
+        return float(text == "True")
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
+def ordinal_target_order(values: pd.Series, order: list) -> list:
+    """``order``, the target's declared levels, after checking that it lists every value.
+
+    The same rule as for an ordinal feature (:func:`encode_ordinal_columns`):
+    a value without a declared place stops the load, because no distance to
+    the other classes is defined for it.
+    """
+    known = {level_key(level) for level in order}
+    unknown = [v for v in values.dropna().unique().tolist() if level_key(v) not in known]
+    if unknown:
+        raise ValueError(
+            f"The ordinal_order of the target column {values.name!r} does not include observed "
+            f"value(s) {sorted(unknown, key=str)}; every value present in the data must be "
+            f"listed in its order (declared: {order})."
+        )
+    return list(order)
+
+
 def decode_ordinal_columns(df: pd.DataFrame, ordinal_categories: dict) -> pd.DataFrame:
     """Restore ordinal labels from their zero-based model-space codes.
 
@@ -632,6 +688,57 @@ def decode_ordinal_columns(df: pd.DataFrame, ordinal_categories: dict) -> pd.Dat
 
         out[col] = codes.map(dict(enumerate(categories)))
     return out
+
+
+def restore_ordinal_labels(df: pd.DataFrame, ordinal_categories: dict) -> pd.DataFrame:
+    """``df`` with the source's labels in place of ordinal codes, ready to be shared.
+
+    :func:`decode_ordinal_columns` for the listed columns that ``df`` has.
+    The labels are stored as objects, so a whole-number label in a column
+    with blanks is written as ``1``, not ``1.0``.
+    """
+    orders = {c: labels for c, labels in ordinal_categories.items() if c in df.columns}
+    # Only for its checks: a code without a label raises.
+    decode_ordinal_columns(df, orders)
+    out = df.copy()
+    for column, labels in orders.items():
+        codes = pd.to_numeric(df[column])
+        out[column] = pd.Series(
+            [None if pd.isna(code) else labels[int(code)] for code in codes],
+            index=df.index,
+            dtype=object,
+        )
+    return out
+
+
+def ordinal_group_names(labels: list, edges: list | None = None) -> dict[str, str]:
+    """Readable names of the groups formed on an ordinal column's codes.
+
+    ``labels`` is the column's ``ordinal_order`` and ``edges`` its
+    ``protected_bins``, if any. The keys are the groups as the metrics write
+    them: the code (``"6"`` or ``"6.0"``) or, with edges, the bin label of
+    ``generate_bin_labels`` (``"5-5"``). A bin of one level gets that level's
+    label, a wider one ``"<lowest> to <highest>"``. Empty when two groups
+    would get the same name, so that they stay apart under their codes.
+    """
+    from synthdata.log_disparity.metric_log_disparity import generate_bin_labels
+
+    texts = [str(label) for label in labels]
+    if edges is None:
+        if len(set(texts)) < len(texts):
+            return {}
+        by_code = {str(code): text for code, text in enumerate(texts)}
+        return by_code | {str(float(code)): text for code, text in enumerate(texts)}
+    names = {}
+    for i, group in enumerate(generate_bin_labels(list(edges))):
+        low, high = edges[i], edges[i + 1]
+        # Upper edge included, the first bin also its lower edge, as in the metrics.
+        inside = [t for c, t in enumerate(texts) if low < c <= high or (i == 0 and c == low)]
+        if not inside:
+            names[group] = f"no level ({group})"
+        else:
+            names[group] = inside[0] if len(inside) == 1 else f"{inside[0]} to {inside[-1]}"
+    return names if len(set(names.values())) == len(names) else {}
 
 
 _IDENTIFIER_NAME = re.compile(
@@ -1282,6 +1389,7 @@ def load_dataset(cfg: Config) -> Dataset:
     modeling_columns = feature_columns + [target_column]
     variable_schema = {}
     variable_schema_fingerprint = None
+    target_order = None
 
     if cfg.data.variable_schema_path:
         variable_schema, variable_schema_fingerprint = load_variable_schema(
@@ -1292,6 +1400,9 @@ def load_dataset(cfg: Config) -> Dataset:
         )
         if ordinal_orders:
             df = encode_ordinal_columns(df, ordinal_orders)
+        declared = variable_schema[target_column]["ordinal_order"]
+        if declared is not None:
+            target_order = ordinal_target_order(df[target_column], declared)
     else:
         # Legacy explicit lists remain readable so existing recorded experiments
         # can be reproduced. New datasets must use variable_schema_path; no
@@ -1302,9 +1413,23 @@ def load_dataset(cfg: Config) -> Dataset:
                 "may temporarily provide an explicit data.nominal_columns list together with "
                 "data.ordinal_columns, but automatic type inference is not supported."
             )
-        if cfg.data.ordinal_column_categories:
-            df = encode_ordinal_columns(df, cfg.data.ordinal_column_categories)
+        ordinal_orders = dict(cfg.data.ordinal_column_categories)
+        if ordinal_orders:
+            df = encode_ordinal_columns(df, ordinal_orders)
         ordinal_columns = [c for c in cfg.data.ordinal_columns if c in feature_columns]
+        if target_column in ordinal_orders:
+            # Encoded above, unlike a target declared in a variable schema.
+            target_order = list(range(len(ordinal_orders[target_column])))
+        elif target_column in cfg.data.ordinal_columns:
+            levels = df[target_column].dropna().unique().tolist()
+            if any(isinstance(level_key(level), str) for level in levels):
+                logger.warning(
+                    "data.ordinal_columns lists the target %r, but its text values have no known "
+                    "order without data.ordinal_column_categories: it is scored as nominal",
+                    target_column,
+                )
+            else:
+                target_order = sorted(levels, key=level_key)
         nominal_columns = [
             c
             for c in cfg.data.nominal_columns
@@ -1492,6 +1617,13 @@ def load_dataset(cfg: Config) -> Dataset:
         missing_indicator_columns=missing_indicator_columns,
         missing_block_columns=missing_block_columns,
         indicator_only_values=indicator_only_values,
+        encoded_ordinal_orders={
+            column: list(labels)
+            for column, labels in ordinal_orders.items()
+            # As text, because False == 0 in Python.
+            if [str(label) for label in labels] != [str(code) for code in range(len(labels))]
+        },
+        target_order=target_order,
     )
 
     paths = dataset.paths()

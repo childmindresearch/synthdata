@@ -83,7 +83,7 @@ def _raw(tstr_result: dict) -> pd.DataFrame:
 
 def _rows(tstr_result: dict) -> primary.HoldoutRows:
     keys = np.arange(tstr_result["holdout_rows"])
-    return primary.holdout_rows(keys, tstr_result, None, None, ordinal=False)
+    return primary.holdout_rows(keys, tstr_result, None, None, target_order=None)
 
 
 class TestTables:
@@ -321,7 +321,7 @@ def test_a_failed_reference_fit_costs_the_gap_only(make_dataset, monkeypatch, ca
     assert not set(transfer_gap.GAP_METRICS) & set(table.columns)
     assert (
         primary.holdout_rows(
-            np.arange(len(dataset.test_df)), result, None, None, False
+            np.arange(len(dataset.test_df)), result, None, None, None
         ).reference_proba
         is None
     )

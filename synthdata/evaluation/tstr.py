@@ -29,6 +29,7 @@ from sklearn.metrics import (
     roc_auc_score,
 )
 
+from synthdata.data import level_key
 from synthdata.utils import category_labels
 
 #: Fixed evaluator, as in the feat branch: small, shallow, deterministic.
@@ -104,6 +105,15 @@ def _macro_auroc(y_true: np.ndarray, proba: np.ndarray) -> float:
     return float(np.mean([roc_auc_score(y_true == i, proba[:, i]) for i in scored]))
 
 
+def _class_kappa(
+    y_true: np.ndarray, y_pred: np.ndarray, n_classes: int, ranks: np.ndarray | None
+) -> float:
+    """Kappa of class codes; quadratic weights on ``ranks`` (:func:`class_ranks`) if given."""
+    if ranks is None:
+        return _kappa(y_true, y_pred, n_classes, False)
+    return _kappa(ranks[y_true], ranks[y_pred], int(ranks.max()) + 1, True)
+
+
 def _macro_f1(y_true: np.ndarray, y_pred: np.ndarray, n_classes: int) -> float:
     return float(
         f1_score(y_true, y_pred, labels=range(n_classes), average="macro", zero_division=0)
@@ -141,7 +151,7 @@ def chance_scores(score_df: pd.DataFrame, target_column: str, classes: list) -> 
     }
 
 
-def _bootstrap_draws(y_true, proba, n_classes, n_bootstrap, seed, ordinal=False) -> dict:
+def _bootstrap_draws(y_true, proba, n_classes, n_bootstrap, seed, ranks=None) -> dict:
     """Stratified bootstrap scores (``{score: array}``) of the threshold and ranking scores."""
     rng = np.random.default_rng(seed)
     by_class = [np.flatnonzero(y_true == i) for i in np.unique(y_true)]
@@ -160,7 +170,7 @@ def _bootstrap_draws(y_true, proba, n_classes, n_bootstrap, seed, ordinal=False)
         draws["macro_auprc"].append(_macro_auprc(y, p))
         draws["macro_auroc"].append(_macro_auroc(y, p))
         draws["balanced_accuracy"].append(balanced_accuracy_score(y, y_pred[idx]))
-        draws["kappa"].append(_kappa(y, y_pred[idx], n_classes, ordinal))
+        draws["kappa"].append(_class_kappa(y, y_pred[idx], n_classes, ranks))
     return {name: np.asarray(values, dtype=float) for name, values in draws.items()}
 
 
@@ -228,13 +238,23 @@ def _encode(
     return x_train, x_test
 
 
-def target_classes(values: pd.Series, ordinal: bool = False) -> list:
-    """The target's classes in a fixed order: low to high for an ordinal
-    target (stored as integer codes in its declared order), else by label."""
-    present = values.dropna().unique().tolist()
-    if ordinal:
-        return sorted(present, key=float)
-    return sorted(present, key=str)
+def target_classes(values: pd.Series) -> list:
+    """The target's classes in a fixed order (by label)."""
+    return sorted(values.dropna().unique().tolist(), key=str)
+
+
+def class_ranks(classes: list, order: list | None) -> np.ndarray | None:
+    """Each class's position in ``order``, an ordinal target's levels from low to high.
+
+    None for a nominal target (``order`` None). Positions count every declared
+    level, so a level without rows still keeps its neighbours two steps apart.
+    The order is applied to the scores only: the classifier's class numbers
+    follow ``classes``, so it is the same fit whether or not an order is declared.
+    """
+    if order is None:
+        return None
+    position = {level_key(level): i for i, level in enumerate(order)}
+    return np.array([position[level_key(c)] for c in classes])
 
 
 def _label_codes(values: pd.Series, classes: list) -> pd.Series:
@@ -307,7 +327,7 @@ def tstr_scores(
     seeds: list,
     n_bootstrap: int = 0,
     groups: dict | None = None,
-    ordinal: bool = False,
+    target_order: list | None = None,
     xgb_params: dict | None = None,
     keep_rows: bool = False,
 ) -> TSTRScores:
@@ -319,8 +339,8 @@ def tstr_scores(
     are dropped. Rows are weighted by inverse class frequency
     (``compute_sample_weight("balanced")``), so every class counts equally.
     ``n_bootstrap`` > 0 adds bootstrap standard errors (``boot_se``).
-    ``ordinal``: the target's classes are ordered and ``classes`` lists them
-    low to high, so kappa uses quadratic weights.
+    ``target_order``: an ordinal target's levels from low to high
+    (``Dataset.target_order``); kappa then uses quadratic weights.
     ``groups`` (``{column: labels aligned with score_df}``) adds the macro
     AUPRC within each group (``group_auprc``), from the first seed's fit.
     ``xgb_params`` overrides keys of :data:`XGB_PARAMS` (see :func:`tstr_xgb_params`).
@@ -330,6 +350,7 @@ def tstr_scores(
         fit_df, score_df, target_column, nominal_columns, classes, xgb_params
     )
 
+    ranks = class_ranks(classes, target_order)
     f1s, auprcs, aurocs, balanced, kappas, per_class = [], [], [], [], [], []
     first_proba = None
     for seed in seeds:
@@ -340,7 +361,7 @@ def tstr_scores(
             f1_score(y_true, y_pred, labels=range(len(classes)), average=None, zero_division=0)
         )
         balanced.append(balanced_accuracy_score(y_true, y_pred))
-        kappas.append(_kappa(y_true, y_pred, len(classes), ordinal))
+        kappas.append(_class_kappa(y_true, y_pred, len(classes), ranks))
         auprcs.append(_macro_auprc(y_true, proba))
         aurocs.append(_macro_auroc(y_true, proba))
         if first_proba is None:
@@ -349,7 +370,7 @@ def tstr_scores(
         raise ValueError("TSTR needs at least one seed")
 
     boot_draws = (
-        _bootstrap_draws(y_true, first_proba, len(classes), n_bootstrap, seeds[0], ordinal)
+        _bootstrap_draws(y_true, first_proba, len(classes), n_bootstrap, seeds[0], ranks)
         if n_bootstrap > 0
         else {}
     )

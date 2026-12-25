@@ -495,7 +495,7 @@ def run_evaluation(
                 tstr_result,
                 fairness_gap_result,
                 privacy_result,
-                ordinal=dataset.target_column in dataset.ordinal_columns,
+                target_order=dataset.target_order,
                 correlation_result=correlation_result,
             )
 

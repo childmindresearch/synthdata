@@ -577,7 +577,7 @@ def run_feature_importance(
     target = dataset.target_column
     train_df = dataset.require_imputed(dataset.train_imputed_df, "train_imputed_df")
     test_df = dataset.test_imputed_df
-    classes = target_classes(train_df[target], target in dataset.ordinal_columns)
+    classes = target_classes(train_df[target])
     patient_ids = dataset.patient_ids
     if reference_rows is None:
         reference_rows = len(train_df)

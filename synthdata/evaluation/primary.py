@@ -45,6 +45,7 @@ from scipy.stats import norm
 from synthdata.evaluation.association import AssociationRows, second_order_draws
 from synthdata.evaluation.catalog import HOLDOUT_CORRELATION_METRIC, METRIC_TYPES
 from synthdata.evaluation.transfer_gap import GAP_METRICS, centred_gap_draws, split_metric
+from synthdata.evaluation.tstr import class_ranks
 from synthdata.utils import get_logger, split_replicate_name
 
 logger = get_logger(__name__)
@@ -428,7 +429,8 @@ class HoldoutRows:
     #: TSTR: class codes of the holdout rows and each replicate's first-seed probabilities.
     y_true: np.ndarray | None = None
     proba: dict = dataclasses.field(default_factory=dict)
-    ordinal: bool = False
+    #: Position of each class in an ordinal target's order (``tstr.class_ranks``), else None.
+    class_ranks: np.ndarray | None = None
     #: Fairness: the real-trained classifier's holdout classes, the group masks
     #: (``{(column, group): bool array}``) and each replicate's predicted classes.
     real_pred: np.ndarray | None = None
@@ -644,6 +646,14 @@ def weighted_kappa(y: np.ndarray, pred: np.ndarray, n_classes: int, ordinal: boo
     return np.nan_to_num(kappa, nan=0.0)
 
 
+def _weighted_class_kappa(rows: HoldoutRows, y, pred, n_classes: int, w) -> np.ndarray:
+    """:func:`weighted_kappa` of class codes, by declared position for an ordinal target."""
+    ranks = rows.class_ranks
+    if ranks is None:
+        return weighted_kappa(y, pred, n_classes, False, w)
+    return weighted_kappa(ranks[y], ranks[pred], int(ranks.max()) + 1, True, w)
+
+
 def weighted_dp_gap_error(syn_pred, real_pred, masks: dict, n_classes: int, w, min_rows: int):
     """Mean |synthetic - real| demographic parity gap per row of ``w``
     (fairness_gaps.gap_errors on a resample; group and rest need ``min_rows``)."""
@@ -671,7 +681,7 @@ def _metric_draws(rows: HoldoutRows, metric: str, name: str, w_hold, w_member, m
     if metric == "tstr_kappa" and name in rows.proba:
         proba = rows.proba[name]
         pred = proba.argmax(axis=1)
-        return weighted_kappa(rows.y_true, pred, proba.shape[1], rows.ordinal, w_hold)
+        return _weighted_class_kappa(rows, rows.y_true, pred, proba.shape[1], w_hold)
     if (
         metric == "demographic_parity_gap_error"
         and name in rows.syn_pred
@@ -698,7 +708,7 @@ def _holdout_score(rows: HoldoutRows, score: str, y, proba, w) -> np.ndarray:
     """Macro AUPRC or Cohen's kappa of one set of scored rows on each resample."""
     if score == "macro_auprc":
         return weighted_macro_auprc(y, proba, w)
-    return weighted_kappa(y, proba.argmax(axis=1), proba.shape[1], rows.ordinal, w)
+    return _weighted_class_kappa(rows, y, proba.argmax(axis=1), proba.shape[1], w)
 
 
 def _own_row_weights(rows: HoldoutRows, name: str, seed: int, start: int, b: int) -> np.ndarray:
@@ -975,11 +985,14 @@ def holdout_rows(
     tstr_result: dict | None,
     fairness_result: dict | None,
     privacy_result: dict | None,
-    ordinal: bool,
+    target_order: list | None,
     correlation_result: dict | None = None,
 ) -> HoldoutRows:
     """Collect the per-row outputs the evaluators kept (see :class:`HoldoutRows`)."""
-    rows = HoldoutRows(holdout_keys=np.asarray(holdout_keys), ordinal=ordinal)
+    rows = HoldoutRows(
+        holdout_keys=np.asarray(holdout_keys),
+        class_ranks=class_ranks((tstr_result or {}).get("classes") or [], target_order),
+    )
     for name, scores in ((tstr_result or {}).get("scores") or {}).items():
         if getattr(scores, "holdout_proba", None) is not None:
             rows.y_true = scores.holdout_labels

@@ -133,7 +133,7 @@ def transfer_gap_scores(
     classes: list,
     seeds: list,
     groups: pd.Series | None = None,
-    ordinal: bool = False,
+    target_order: list | None = None,
     xgb_params: dict | None = None,
 ) -> dict:
     """The transfer gap of one dataset: :func:`score_values` of its four fits.
@@ -154,7 +154,7 @@ def transfer_gap_scores(
         nominal_columns,
         classes,
         seeds,
-        ordinal=ordinal,
+        target_order=target_order,
         xgb_params=xgb_params,
     )
     fits = dataset_tstr_scores(
@@ -165,7 +165,7 @@ def transfer_gap_scores(
         classes,
         seeds,
         groups,
-        ordinal=ordinal,
+        target_order=target_order,
         xgb_params=xgb_params,
     )
     return score_values(reference, fits.tstr, fits.tsts, fits.part_tstr)

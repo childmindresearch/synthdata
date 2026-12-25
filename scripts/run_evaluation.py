@@ -145,6 +145,7 @@ def main() -> None:
             dataset.full_df,
             list(dataset.train_imputed_df.columns),
             set(synthetic_datasets),
+            dataset.encoded_ordinal_orders,
         )
     except ExternalDatasetError as exc:
         raise SystemExit(str(exc)) from exc
